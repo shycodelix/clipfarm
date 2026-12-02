@@ -24,6 +24,10 @@ pub struct AppConfig {
     /// service on loopback; this only exists so a bundled copy can win.
     #[serde(default)]
     pub ollama: Option<PathBuf>,
+    /// The palette clipfarm last used. `None` means the dark room, which is the
+    /// default the screenshots and the product were designed in.
+    #[serde(default)]
+    pub dark: Option<bool>,
     /// Local-only assistant. Any non-loopback endpoint is rejected at call time.
     #[serde(default = "default_llm_endpoint")]
     pub llm_endpoint: String,
@@ -56,6 +60,7 @@ impl Default for AppConfig {
             whisper_cli: None,
             whisper_model: None,
             ollama: None,
+            dark: None,
             llm_endpoint: default_llm_endpoint(),
             llm_model: default_llm_model(),
             llm_enabled: false,

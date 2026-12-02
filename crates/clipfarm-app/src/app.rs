@@ -17,6 +17,7 @@ use clipfarm_core::AppConfig;
 use egui::{Color32, Context, Layout, Margin, RichText, ScrollArea, Sense, TextureHandle, Ui};
 use uuid::Uuid;
 
+use crate::clips_view::{ClipFilter, ClipSort};
 use crate::palette;
 use crate::theme::{self, Palette};
 
@@ -145,14 +146,17 @@ pub struct ClipfarmApp {
     /// Frame preview per clip: where in the clip, and the texture it produced.
     frame_at: HashMap<Uuid, f32>,
     frame_previews: HashMap<Uuid, TextureHandle>,
+    /// Search, switches and order for the clips room.
+    clip_filter: ClipFilter,
 }
 
 impl ClipfarmApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = AppConfig::load();
         let preflight = tools::check_runtime_dependencies(&config);
+        let dark = config.dark.unwrap_or(true);
         let mut app = Self {
-            dark: true,
+            dark,
             screen: Screen::Farm,
             project: None,
             projects: Vec::new(),
@@ -183,6 +187,7 @@ impl ClipfarmApp {
             palette_selected: 0,
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
+            clip_filter: ClipFilter::default(),
         };
         app.refresh_projects();
         app.observe = observe::Store::new(app.config.observe_enabled).ok();
@@ -867,6 +872,22 @@ impl ClipfarmApp {
             }
         }
         ui.add_space(24.0);
+        ui.add_space(14.0);
+        let theme_label = if self.dark { "Light room" } else { "Dark room" };
+        if theme::quiet(ui, p, theme_label).clicked() {
+            self.dark = !self.dark;
+            self.config.dark = Some(self.dark);
+            let _ = self.config.save();
+        }
+        ui.horizontal(|ui| {
+            theme::chip(ui, p.card_alt, p.ink, "⌘K");
+            ui.label(
+                RichText::new("anything at all")
+                    .size(10.5)
+                    .color(p.faint),
+            );
+        });
+        ui.add_space(18.0);
         theme::kicker(ui, p, "Today's grain");
         ui.add_space(4.0);
         let clips = self
@@ -1376,6 +1397,48 @@ impl ClipfarmApp {
             return;
         }
 
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.clip_filter.query)
+                    .hint_text("search titles, captions, hooks…")
+                    .desired_width(220.0),
+            );
+            ui.checkbox(
+                &mut self.clip_filter.only_unexported,
+                RichText::new("unexported").size(11.5),
+            );
+            ui.checkbox(
+                &mut self.clip_filter.only_captions_off,
+                RichText::new("captions off").size(11.5),
+            );
+            ui.label(RichText::new("sort").size(10.5).color(p.faint));
+            for sort in ClipSort::ALL {
+                let selected = self.clip_filter.sort == sort;
+                if ui
+                    .selectable_label(selected, RichText::new(sort.label()).size(11.0))
+                    .clicked()
+                {
+                    self.clip_filter.sort = sort;
+                }
+            }
+            if self.clip_filter.active() && theme::quiet(ui, p, "Clear").clicked() {
+                self.clip_filter = ClipFilter::default();
+            }
+        });
+        ui.add_space(4.0);
+
+        let visible = self
+            .project
+            .as_ref()
+            .map(|project| self.clip_filter.order(&project.clips))
+            .unwrap_or_default();
+        let total = self
+            .project
+            .as_ref()
+            .map(|project| project.clips.len())
+            .unwrap_or(0);
+
         ui.horizontal_top(|ui| {
             // Clip grid.
             let grid_width = (ui.available_width() - 352.0).max(480.0);
@@ -1384,9 +1447,35 @@ impl ClipfarmApp {
                 .max_height(ui.available_height() - 8.0)
                 .show(ui, |ui| {
                     ui.set_width(grid_width);
+                    if visible.is_empty() {
+                        theme::flat_frame(p).show(ui, |ui| {
+                            ui.label(
+                                RichText::new("No clip matches that filter.")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(p.ink),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{total} clips are in the barn; clear the filter to see them."
+                                ))
+                                .size(12.0)
+                                .color(p.muted),
+                            );
+                        });
+                    } else if self.clip_filter.active() {
+                        ui.label(
+                            RichText::new(format!("{} of {total} clips", visible.len()))
+                                .size(10.5)
+                                .color(p.faint),
+                        );
+                    }
                     ui.horizontal_wrapped(|ui| {
                         let clips = self.project.as_ref().unwrap().clips.clone();
-                        for (index, clip) in clips.iter().enumerate() {
+                        for index in visible {
+                            let Some(clip) = clips.get(index) else {
+                                continue;
+                            };
                             if self.clip_card(ui, p, clip, index, index == self.selected) {
                                 self.selected = index;
                                 self.refine_log.clear();
@@ -2687,6 +2776,35 @@ impl eframe::App for ClipfarmApp {
             }
             if nav[3] {
                 self.screen = Screen::Tuning;
+            }
+            // In the clips room, arrows walk the filtered list rather than the
+            // plan order, so a search does not strand the selection.
+            if self.screen == Screen::Clips && self.project.is_some() {
+                let (left, right) = ctx.input(|input| {
+                    (
+                        input.key_pressed(egui::Key::ArrowLeft),
+                        input.key_pressed(egui::Key::ArrowRight),
+                    )
+                });
+                if left || right {
+                    let visible = self
+                        .project
+                        .as_ref()
+                        .map(|project| self.clip_filter.order(&project.clips))
+                        .unwrap_or_default();
+                    if let Some(position) =
+                        visible.iter().position(|index| *index == self.selected)
+                    {
+                        if left && position > 0 {
+                            self.selected = visible[position - 1];
+                        }
+                        if right && position + 1 < visible.len() {
+                            self.selected = visible[position + 1];
+                        }
+                    } else if let Some(first) = visible.first() {
+                        self.selected = *first;
+                    }
+                }
             }
             if export && self.project.is_some() {
                 self.start_export(ExportKind::Rendered);
