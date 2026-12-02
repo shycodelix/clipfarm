@@ -20,7 +20,7 @@ use clipfarm_core::AppConfig;
 use egui::{Color32, Context, Layout, Margin, RichText, ScrollArea, Sense, TextureHandle, Ui};
 use uuid::Uuid;
 
-use crate::clips_view::{ClipFilter, ClipSort};
+use clipfarm_core::filter::{ClipFilter, ClipSort};
 use crate::palette;
 use crate::theme::{self, Palette};
 
@@ -3271,11 +3271,12 @@ impl ClipfarmApp {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             return;
         };
-        let sort = match value.get("sort").and_then(|sort| sort.as_str()) {
-            Some("hook") => ClipSort::Hook,
-            Some("length") => ClipSort::Length,
-            _ => ClipSort::Plan,
-        };
+        let sort = ClipSort::parse(
+            value
+                .get("sort")
+                .and_then(|sort| sort.as_str())
+                .unwrap_or_default(),
+        );
         self.clip_filter = ClipFilter {
             query: value
                 .get("query")

@@ -9,6 +9,7 @@ pub mod binaries;
 pub mod captions;
 pub mod config;
 pub mod export;
+pub mod filter;
 pub mod ingest;
 pub mod llm;
 pub mod media;

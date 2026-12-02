@@ -37,6 +37,7 @@ progress through a callback.
 | `ingest` | local files, yt-dlp download with progress, title capture |
 | `analyze` | candidate windows, scoring, clip construction, transcript-aware hooks |
 | `captions` | line grouping, filler removal, SRT rendering |
+| `filter` | the clips view: search, unexported / captions-off switches, plan / hook / length order |
 | `metadata` | offline titles/captions/hashtags + optional local-LLM polish |
 | `trends` | bundled niche/platform profiles, override feed, save |
 | `refine` | natural-language instruction → explicit `RefineOp`s |

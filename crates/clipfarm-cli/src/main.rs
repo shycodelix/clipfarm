@@ -3,7 +3,8 @@ use chrono::Local;
 use clap::{Parser, Subcommand, ValueEnum};
 use clipfarm_core::analyze::AnalyzeOptions;
 use clipfarm_core::export::ExportOptions;
-use clipfarm_core::model::{Clip, ClipStatus, ExportKind, Niche, Platform};
+use clipfarm_core::filter::{clip_text, ClipFilter, ClipSort};
+use clipfarm_core::model::{ClipStatus, ExportKind, Niche, Platform};
 use clipfarm_core::pipeline;
 use clipfarm_core::project::{self, data_dir};
 use clipfarm_core::refine;
@@ -200,6 +201,29 @@ enum ClipSortArg {
     Hook,
     /// Longest clip first.
     Length,
+}
+
+impl ClipSortArg {
+    /// The engine's sort, so the CLI order is the clips room order.
+    fn into_sort(self) -> ClipSort {
+        match self {
+            ClipSortArg::Plan => ClipSort::Plan,
+            ClipSortArg::Hook => ClipSort::Hook,
+            ClipSortArg::Length => ClipSort::Length,
+        }
+    }
+}
+
+/// The filter a CLI listing prints: the search, the unexported switch and the
+/// order. The app's saved view is not read here, on purpose — a script should
+/// print exactly what it asked for.
+fn listing_filter(search: Option<&str>, unexported: bool, sort: ClipSortArg) -> ClipFilter {
+    ClipFilter {
+        query: search.unwrap_or_default().to_string(),
+        only_unexported: unexported,
+        only_captions_off: false,
+        sort: sort.into_sort(),
+    }
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -454,24 +478,8 @@ fn run() -> Result<()> {
             } else {
                 ExportKind::Rendered
             };
-            let indices: Vec<usize> = project
-                .clips
-                .iter()
-                .enumerate()
-                .filter(|(_, clip)| {
-                    if unexported && !clip.exports.is_empty() {
-                        return false;
-                    }
-                    match &search {
-                        Some(query) => clipfarm_core::util::matches_words(
-                            query,
-                            &clip_text(clip),
-                        ),
-                        None => true,
-                    }
-                })
-                .map(|(index, _)| index)
-                .collect();
+            let indices = listing_filter(search.as_deref(), unexported, ClipSortArg::Plan)
+                .order(&project.clips);
             if indices.is_empty() {
                 println!(
                     "\n  No clip matches that. {} clips in the project.\n",
@@ -868,58 +876,17 @@ fn repair(config: &AppConfig) -> Result<()> {
     Ok(())
 }
 
-/// The text a search is matched against: the same four fields the clips room
-/// searches, so the CLI and the app agree on what "matches".
-fn clip_text(clip: &Clip) -> String {
-    format!(
-        "{} {} {} {}",
-        clip.title,
-        clip.caption,
-        clip.hook,
-        clip.hashtags.join(" ")
-    )
-}
-
 /// Print the clips a search, the unexported switch and the order select,
-/// numbered by plan position. The matcher is the one the clips room uses.
+/// numbered by plan position. The filter and its matcher live in the engine, so
+/// this is the same list the clips room draws.
 fn print_clips_filtered(
     project: &Project,
     query: Option<&str>,
     unexported: bool,
     sort: ClipSortArg,
 ) {
-    let mut indices: Vec<usize> = project
-        .clips
-        .iter()
-        .enumerate()
-        .filter(|(_, clip)| {
-            if unexported && !clip.exports.is_empty() {
-                return false;
-            }
-            match query {
-                Some(query) => clipfarm_core::util::matches_words(query, &clip_text(clip)),
-                None => true,
-            }
-        })
-        .map(|(index, _)| index)
-        .collect();
-    match sort {
-        ClipSortArg::Plan => {}
-        ClipSortArg::Hook => indices.sort_by(|a, b| {
-            project.clips[*b]
-                .score
-                .partial_cmp(&project.clips[*a].score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.cmp(b))
-        }),
-        ClipSortArg::Length => indices.sort_by(|a, b| {
-            project.clips[*b]
-                .duration()
-                .partial_cmp(&project.clips[*a].duration())
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.cmp(b))
-        }),
-    }
+    let filter = listing_filter(query, unexported, sort);
+    let indices = filter.order(&project.clips);
     if indices.is_empty() {
         println!(
             "\n  Nothing matches. {} clips in the project.\n",
@@ -927,7 +894,7 @@ fn print_clips_filtered(
         );
         return;
     }
-    if query.is_some() || unexported || sort != ClipSortArg::Plan {
+    if filter.active() || sort != ClipSortArg::Plan {
         println!("\n  {} of {} clips\n", indices.len(), project.clips.len());
     } else {
         println!(
