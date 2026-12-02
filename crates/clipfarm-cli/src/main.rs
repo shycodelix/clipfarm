@@ -521,7 +521,7 @@ fn run() -> Result<()> {
                 );
                 return Ok(());
             }
-            let outcomes = clipfarm_core::export_indices(
+            let report = clipfarm_core::export_batch(
                 &tools,
                 &mut project,
                 &indices,
@@ -529,14 +529,22 @@ fn run() -> Result<()> {
                 quality.into(),
                 &mut |fraction, message| progress("export", fraction, message),
             )?;
-            for outcome in &outcomes {
+            for outcome in &report.outcomes {
                 println!("  ✓ {}", outcome.path.display());
             }
+            for (index, reason) in &report.failures {
+                println!("  ✗ clip {}: {reason}", index + 1);
+            }
             println!(
-                "\n  {} of {} clip(s) exported{}.\n",
-                outcomes.len(),
+                "\n  {} of {} clip(s) exported{}{}.\n",
+                report.exported(),
                 project.clips.len(),
-                if raw { " as raw trims" } else { " as shorts" }
+                if raw { " as raw trims" } else { " as shorts" },
+                if report.failed() > 0 {
+                    format!(", {} failed", report.failed())
+                } else {
+                    String::new()
+                }
             );
             Ok(())
         }

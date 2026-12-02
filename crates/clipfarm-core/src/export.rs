@@ -508,6 +508,89 @@ pub fn export_indices(
 /// back onto a time, so the step lives here rather than being repeated.
 pub const STRIP_STEP_SECONDS: f64 = 0.4;
 
+/// What a batch export did: the clips that landed and the ones that did not.
+#[derive(Debug, Clone, Default)]
+pub struct BatchReport {
+    pub outcomes: Vec<ExportOutcome>,
+    /// The plan index and a one-line reason, for the clips that failed.
+    pub failures: Vec<(usize, String)>,
+}
+
+impl BatchReport {
+    pub fn exported(&self) -> usize {
+        self.outcomes.len()
+    }
+
+    pub fn failed(&self) -> usize {
+        self.failures.len()
+    }
+
+    /// A line for the toast: "9 exported, 1 failed — could not read clip 7".
+    pub fn summary(&self, raw: bool) -> String {
+        let label = if raw { "raw trims" } else { "shorts" };
+        match self.failures.first() {
+            Some((index, reason)) => format!(
+                "{} exported as {label}, {} failed (clip {}: {reason}).",
+                self.outcomes.len(),
+                self.failures.len(),
+                index + 1
+            ),
+            None => format!("{} clip(s) exported as {label}.", self.outcomes.len()),
+        }
+    }
+}
+
+/// Export a batch and keep going when one clip fails: a single unreadable clip
+/// must not strand the other eleven. Every clip that lands is recorded and saved,
+/// so an interrupted batch leaves an honest project behind.
+pub fn export_batch(
+    tools: &Tools,
+    project: &mut Project,
+    indices: &[usize],
+    kind: ExportKind,
+    quality: Quality,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<BatchReport> {
+    let total = indices.len();
+    if total == 0 {
+        return Err(anyhow!("Nothing to export."));
+    }
+    let mut report = BatchReport::default();
+    for (position, index) in indices.iter().enumerate() {
+        let overall = |fraction: f32| (position as f32 + fraction) / total as f32;
+        let Some(clip) = project.clips.get(*index).cloned() else {
+            report
+                .failures
+                .push((*index, "the clip disappeared mid-export".to_string()));
+            continue;
+        };
+        let output = crate::pipeline::export_path(project, &clip, *index, kind);
+        let options = ExportOptions {
+            kind,
+            output,
+            quality,
+        };
+        let mut local = |fraction: f32, message: &str| progress(overall(fraction), message);
+        match export_clip(tools, project, &clip, &options, &mut local) {
+            Ok(outcome) => {
+                if let Some(slot) = project.clips.get_mut(*index) {
+                    record_export(slot, &outcome);
+                }
+                report.outcomes.push(outcome);
+            }
+            Err(error) => {
+                progress(overall(1.0), &format!("clip {} failed", index + 1));
+                report.failures.push((*index, format!("{error:#}")));
+            }
+        }
+        if let Err(error) = crate::project::save_project(project) {
+            progress(overall(1.0), &format!("exported, but could not save: {error}"));
+        }
+    }
+    progress(1.0, &report.summary(kind == ExportKind::Raw));
+    Ok(report)
+}
+
 /// Grab a short strip of frames from the playhead forward, so an in-point can be
 /// picked by eye without rendering the clip. Returns the paths in order.
 pub fn preview_strip(

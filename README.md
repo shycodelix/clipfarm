@@ -205,10 +205,10 @@ The app has four rooms:
   whisper model, update yt-dlp, render every clip, prune previews.
 
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
-is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `K`/`R` and `⌘/Ctrl+Z` /
-`⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`, `⌘/Ctrl+N`,
-`⌘/Ctrl+R`, `←/→` in the clips room, `Esc`), and the light/dark room switch in
-the sidebar is remembered in `config.json`.
+is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`R` and
+`⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`,
+`⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Esc`), and the light/dark room
+switch in the sidebar is remembered in `config.json`.
 
 ## Install
 

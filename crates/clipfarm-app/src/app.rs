@@ -101,6 +101,7 @@ enum JobEvent {
     ModelReady(PathBuf),
     Batch {
         clips: usize,
+        failed: usize,
         kind: ExportKind,
     },
     Frame(Box<(Uuid, PathBuf)>),
@@ -166,6 +167,8 @@ pub struct ClipfarmApp {
     /// The last few palette commands, most recent last, shown first so the thing
     /// someone does twice is one keystroke away.
     palette_recent: Vec<String>,
+    /// `?` shows the shortcut list, drawn from `crate::shortcuts::SHORTCUTS`.
+    help_open: bool,
     /// Frame preview per clip: where in the clip, the texture it produced, and
     /// the strip of frames around the playhead.
     frame_at: HashMap<Uuid, f32>,
@@ -219,6 +222,7 @@ impl ClipfarmApp {
             palette_selected: 0,
             focus_search: false,
             palette_recent: Vec::new(),
+            help_open: false,
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
@@ -712,7 +716,11 @@ impl ClipfarmApp {
                     self.toast(format!("Whisper model ready: {}", path.display()), true);
                     finished = true;
                 }
-                JobEvent::Batch { clips, kind } => {
+                JobEvent::Batch {
+                    clips,
+                    failed,
+                    kind,
+                } => {
                     self.refresh_projects();
                     if let Some(project) = self.project.as_ref() {
                         let selector = project.id.to_string();
@@ -725,7 +733,16 @@ impl ClipfarmApp {
                     } else {
                         "shorts"
                     };
-                    self.toast(format!("{clips} clip(s) exported as {label}."), true);
+                    if failed > 0 {
+                        self.toast(
+                            format!(
+                                "{clips} exported as {label}; {failed} failed. The reason is on the clip."
+                            ),
+                            false,
+                        );
+                    } else {
+                        self.toast(format!("{clips} clip(s) exported as {label}."), true);
+                    }
                     finished = true;
                 }
                 JobEvent::Frame(payload) => {
@@ -1377,13 +1394,15 @@ impl ClipfarmApp {
                         .size(12.5)
                         .strong()
                         .color(p.ink),
-                );
+                )
+                .on_hover_text(clip.title.as_str());
                 if !clip.hook.is_empty() && clip.hook != clip.title {
                     ui.label(
                         RichText::new(compact(&clip.hook, 62))
                             .size(11.0)
                             .color(p.muted),
-                    );
+                    )
+                    .on_hover_text(clip.hook.as_str());
                 }
             })
             .response;
@@ -2399,20 +2418,7 @@ impl ClipfarmApp {
         );
         ui.add_space(12.0);
         theme::kicker(ui, p, "Shortcuts");
-        for (keys, action) in [
-            ("⌘/Ctrl + K", "anything at all · command palette"),
-            ("⌘/Ctrl + F", "search the clip grid"),
-            ("/", "search the clip grid (no modifier)"),
-            ("K / R", "keep or reject the selected clip"),
-            ("⌘/Ctrl + Z", "undo the last clip edit"),
-            ("⇧⌘/Ctrl + Z", "redo it"),
-            ("←/→", "walk the filtered clips"),
-            ("⌘/Ctrl + 1…4", "switch rooms"),
-            ("⌘/Ctrl + E", "render the selected clip"),
-            ("⌘/Ctrl + N", "start a new harvest"),
-            ("⌘/Ctrl + R", "re-check tools"),
-            ("Esc", "dismiss the toast"),
-        ] {
+        for (keys, action) in crate::shortcuts::SHORTCUTS {
             ui.horizontal(|ui| {
                 theme::chip(ui, p.card_alt, p.ink, keys);
                 ui.label(RichText::new(action).size(11.0).color(p.muted));
@@ -2860,11 +2866,13 @@ impl ClipfarmApp {
             preview: false,
         });
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<usize> {
+            let result = (|| -> anyhow::Result<clipfarm_core::BatchReport> {
                 let tools = Tools::discover(&config)?;
-                let outcomes = clipfarm_core::export_all(
+                let indices: Vec<usize> = (0..snapshot.clips.len()).collect();
+                clipfarm_core::export_batch(
                     &tools,
                     &mut snapshot,
+                    &indices,
                     kind,
                     quality,
                     &mut |fraction, message| {
@@ -2874,11 +2882,14 @@ impl ClipfarmApp {
                             message: message.to_string(),
                         });
                     },
-                )?;
-                Ok(outcomes.len())
+                )
             })();
             let event = match result {
-                Ok(clips) => JobEvent::Batch { clips, kind },
+                Ok(report) => JobEvent::Batch {
+                    clips: report.exported(),
+                    failed: report.failed(),
+                    kind,
+                },
                 Err(error) => JobEvent::Failed(format!("{error:#}")),
             };
             let _ = tx.send(event);
@@ -3125,9 +3136,9 @@ impl ClipfarmApp {
             preview: false,
         });
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<usize> {
+            let result = (|| -> anyhow::Result<clipfarm_core::BatchReport> {
                 let tools = Tools::discover(&config)?;
-                let outcomes = clipfarm_core::export_indices(
+                clipfarm_core::export_batch(
                     &tools,
                     &mut snapshot,
                     &indices,
@@ -3140,12 +3151,12 @@ impl ClipfarmApp {
                             message: message.to_string(),
                         });
                     },
-                )?;
-                Ok(outcomes.len())
+                )
             })();
             let event = match result {
-                Ok(clips) => JobEvent::Batch {
-                    clips,
+                Ok(report) => JobEvent::Batch {
+                    clips: report.exported(),
+                    failed: report.failed(),
                     kind: ExportKind::Rendered,
                 },
                 Err(error) => JobEvent::Failed(format!("{error:#}")),
@@ -3288,6 +3299,38 @@ impl ClipfarmApp {
         let view = View::load(id);
         self.clip_filter = view.filter();
         self.frame_at = view.frames.into_iter().collect();
+    }
+
+    /// `?` draws the shortcut list over the room; Esc closes it. The rows come
+    /// from the same table Tuning shows, so the overlay cannot drift.
+    fn help(&mut self, ctx: &Context, p: &Palette) {
+        if !self.help_open {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("shortcut-help"))
+            .fixed_pos(egui::pos2(0.0, 0.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_width(screen.width());
+                ui.add_space((screen.height() * 0.14).max(24.0));
+                ui.horizontal(|ui| {
+                    ui.add_space((screen.width() * 0.24).max(12.0));
+                    theme::card_frame(p).show(ui, |ui| {
+                        ui.set_width((screen.width() * 0.44).clamp(320.0, 620.0));
+                        theme::kicker(ui, p, "Keyboard");
+                        ui.add_space(6.0);
+                        for (keys, action) in crate::shortcuts::SHORTCUTS {
+                            ui.horizontal(|ui| {
+                                theme::chip(ui, p.card_alt, p.ink, keys);
+                                ui.label(RichText::new(action).size(11.0).color(p.muted));
+                            });
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Esc closes this").size(10.0).color(p.faint));
+                    });
+                });
+            });
     }
 
     fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette) {
@@ -3498,15 +3541,19 @@ impl eframe::App for ClipfarmApp {
                     self.mark_selected(ClipStatus::Rejected);
                 }
             }
-            if ctx.input(|input| input.key_pressed(egui::Key::Slash)) {
+            if ctx.input(|input| input.key_pressed(egui::Key::Slash) && !input.modifiers.shift) {
                 self.screen = Screen::Clips;
                 self.focus_search = true;
+            }
+            if ctx.input(|input| input.modifiers.shift && input.key_pressed(egui::Key::Slash)) {
+                self.help_open = !self.help_open;
             }
             if export && self.project.is_some() {
                 self.start_export(ExportKind::Rendered);
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !self.palette_open {
                 self.toasts.clear();
+                self.help_open = false;
             }
         }
 
@@ -3572,6 +3619,7 @@ impl eframe::App for ClipfarmApp {
 
         // Drawn last, above every panel and room.
         self.palette(ctx, &p);
+        self.help(ctx, &p);
 
         if self.last_screen != self.screen {
             if self.last_screen == Screen::Clips {

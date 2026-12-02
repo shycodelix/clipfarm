@@ -2,6 +2,7 @@
 
 mod app;
 mod palette;
+mod shortcuts;
 mod theme;
 
 fn main() -> eframe::Result<()> {
