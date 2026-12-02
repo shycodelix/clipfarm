@@ -187,9 +187,10 @@ The app has four rooms:
   matches, hook scores, inline title/caption editing, arrow-key navigation through
   the filtered list, refine chat, caption/vertical toggles, a frame-accurate grab
   at any point in the clip, one button that renders the whole harvest, raw and
-  rendered export, and `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` over the explicit edits (refine,
-  in-point, keep/reject, bulk style, trend style). The filter is remembered per
-  harvest in `<data>/views/` and "Reset the clips view" clears it.
+  rendered export, and `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` over every explicit edit —
+  refine, in-point, keep/reject, bulk style, trend style, and typed titles or
+  captions (one undo step per typing burst, named in the palette). The filter is
+  remembered per harvest in `<data>/views/` and "Reset the clips view" clears it.
 - **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
   feeds. Apply a caption style to the whole harvest.
 - **Tuning** — tool discovery, binary paths, local-model switch, data locations and

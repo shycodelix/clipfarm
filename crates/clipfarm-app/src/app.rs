@@ -168,9 +168,12 @@ pub struct ClipfarmApp {
     clip_filter: ClipFilter,
     /// Snapshots taken before an explicit edit, so Cmd/Ctrl+Z can put a clip back.
     /// A project is small JSON, so whole snapshots are cheaper than an op log and
-    /// cannot half-apply.
-    undo_stack: Vec<Project>,
-    redo_stack: Vec<Project>,
+    /// cannot half-apply. The label is what the palette and toast show.
+    undo_stack: Vec<(String, Project)>,
+    redo_stack: Vec<(String, Project)>,
+    /// A title/caption field is focused and its step is already on the stack, so
+    /// one typing burst is one undo step rather than one per keystroke.
+    typing_undo: bool,
 }
 
 impl ClipfarmApp {
@@ -216,6 +219,7 @@ impl ClipfarmApp {
             clip_filter: ClipFilter::default(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            typing_undo: false,
         };
         app.refresh_projects();
         app.observe = observe::Store::new(app.config.observe_enabled).ok();
@@ -615,6 +619,7 @@ impl ClipfarmApp {
                     self.clip_filter = ClipFilter::default();
                     self.undo_stack.clear();
                     self.redo_stack.clear();
+                    self.typing_undo = false;
                     self.refresh_projects();
                     self.toast(format!("{clips} clips from “{name}”. Go be picky."), true);
                     let _ = self.record_event(observe::Event {
@@ -820,6 +825,7 @@ impl ClipfarmApp {
                 self.load_filter(id);
                 self.undo_stack.clear();
                 self.redo_stack.clear();
+                self.typing_undo = false;
                 self.screen = Screen::Clips;
             }
             Err(error) => self.toast(format!("{error:#}"), false),
@@ -861,7 +867,7 @@ impl ClipfarmApp {
         if instruction.is_empty() {
             return;
         }
-        self.push_undo();
+        self.push_undo("refine");
         let llm = if self.config.llm_allowed() {
             Some((
                 self.config.llm_endpoint.as_str(),
@@ -1415,6 +1421,8 @@ impl ClipfarmApp {
         let mut do_reject = false;
         let mut do_style = false;
         let mut do_render_matches = false;
+        let mut begin_typing = false;
+        let mut end_typing = false;
         let mut do_reanalyze = false;
         let mut do_refine = false;
         let mut dirty = false;
@@ -1667,14 +1675,18 @@ impl ClipfarmApp {
                                 theme::kicker(ui, p, "Title");
                                 if let Some(project) = self.project.as_mut() {
                                     if let Some(clip) = project.clips.get_mut(self.selected) {
-                                        if ui
-                                            .add(
-                                                egui::TextEdit::multiline(&mut clip.title)
-                                                    .desired_rows(2)
-                                                    .desired_width(f32::INFINITY),
-                                            )
-                                            .changed()
-                                        {
+                                        let response = ui.add(
+                                            egui::TextEdit::multiline(&mut clip.title)
+                                                .desired_rows(2)
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        if response.gained_focus() {
+                                            begin_typing = true;
+                                        }
+                                        if response.lost_focus() {
+                                            end_typing = true;
+                                        }
+                                        if response.changed() {
                                             dirty = true;
                                         }
                                     }
@@ -1683,14 +1695,18 @@ impl ClipfarmApp {
                                 theme::kicker(ui, p, "Caption on the post");
                                 if let Some(project) = self.project.as_mut() {
                                     if let Some(clip) = project.clips.get_mut(self.selected) {
-                                        if ui
-                                            .add(
-                                                egui::TextEdit::multiline(&mut clip.caption)
-                                                    .desired_rows(2)
-                                                    .desired_width(f32::INFINITY),
-                                            )
-                                            .changed()
-                                        {
+                                        let response = ui.add(
+                                            egui::TextEdit::multiline(&mut clip.caption)
+                                                .desired_rows(2)
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        if response.gained_focus() {
+                                            begin_typing = true;
+                                        }
+                                        if response.lost_focus() {
+                                            end_typing = true;
+                                        }
+                                        if response.changed() {
                                             dirty = true;
                                         }
                                         ui.label(
@@ -1913,6 +1929,16 @@ impl ClipfarmApp {
                 });
         });
 
+        // One typing burst is one undo step: snapshot when a title or caption
+        // field gains focus, and start a new step when focus leaves.
+        if begin_typing && !self.typing_undo {
+            self.push_undo("title or caption");
+            self.typing_undo = true;
+        }
+        if end_typing {
+            self.typing_undo = false;
+        }
+
         if dirty {
             self.save();
         }
@@ -2018,7 +2044,7 @@ impl ClipfarmApp {
             if self.project.is_some()
                 && theme::secondary(ui, p, "Apply this caption style to every clip").clicked()
             {
-                self.push_undo();
+                self.push_undo("caption style across the harvest");
                 if let Some(project) = self.project.as_mut() {
                     for clip in &mut project.clips {
                         clip.settings.caption_style = current.caption_style;
@@ -2546,16 +2572,20 @@ impl ClipfarmApp {
                 hint: "clear search, filters and sort".into(),
                 command: PaletteCommand::ResetView,
             });
-            entries.push(PaletteEntry {
-                label: "Undo the last clip edit".into(),
-                hint: "Cmd/Ctrl+Z".into(),
-                command: PaletteCommand::Undo,
-            });
-            entries.push(PaletteEntry {
-                label: "Redo the clip edit".into(),
-                hint: "Shift+Cmd/Ctrl+Z".into(),
-                command: PaletteCommand::Redo,
-            });
+            if let Some((label, _)) = self.undo_stack.last() {
+                entries.push(PaletteEntry {
+                    label: format!("Undo: {label}"),
+                    hint: "Cmd/Ctrl+Z".into(),
+                    command: PaletteCommand::Undo,
+                });
+            }
+            if let Some((label, _)) = self.redo_stack.last() {
+                entries.push(PaletteEntry {
+                    label: format!("Redo: {label}"),
+                    hint: "Shift+Cmd/Ctrl+Z".into(),
+                    command: PaletteCommand::Redo,
+                });
+            }
         }
         entries.push(PaletteEntry {
             label: "Prune previews".into(),
@@ -2921,7 +2951,11 @@ impl ClipfarmApp {
             self.toast("Nothing matches the filter.", false);
             return;
         }
-        self.push_undo();
+        self.push_undo(if status == ClipStatus::Rejected {
+            "reject"
+        } else {
+            "keep"
+        });
         let Some(project) = self.project.as_mut() else {
             return;
         };
@@ -2960,7 +2994,7 @@ impl ClipfarmApp {
         else {
             return;
         };
-        self.push_undo();
+        self.push_undo("caption style");
         let Some(project) = self.project.as_mut() else {
             return;
         };
@@ -3049,12 +3083,13 @@ impl ClipfarmApp {
     }
 
     /// Snapshot the project before a mutating edit, so Cmd/Ctrl+Z can put it
-    /// back. Capped so a long session cannot grow without bound.
-    fn push_undo(&mut self) {
+    /// back. `label` is what the palette and the toast say ("refine", "in-point",
+    /// "keep 6"). Capped so a long session cannot grow without bound.
+    fn push_undo(&mut self, label: &str) {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        self.undo_stack.push(project.clone());
+        self.undo_stack.push((label.to_string(), project.clone()));
         if self.undo_stack.len() > 20 {
             self.undo_stack.remove(0);
         }
@@ -3062,38 +3097,38 @@ impl ClipfarmApp {
     }
 
     fn undo(&mut self) {
-        let Some(previous) = self.undo_stack.pop() else {
+        let Some((label, previous)) = self.undo_stack.pop() else {
             self.toast("Nothing to undo yet.", false);
             return;
         };
         if let Some(current) = self.project.replace(previous) {
-            self.redo_stack.push(current);
+            self.redo_stack.push((label.clone(), current));
         }
         if let Some(project) = self.project.as_mut() {
             let _ = project::save_project(project);
         }
-        self.toast("Undone. The cut is back to how it was.", true);
+        self.toast(format!("Undone: {label}."), true);
     }
 
     fn redo(&mut self) {
-        let Some(next) = self.redo_stack.pop() else {
+        let Some((label, next)) = self.redo_stack.pop() else {
             self.toast("Nothing to redo.", false);
             return;
         };
         if let Some(current) = self.project.replace(next) {
-            self.undo_stack.push(current);
+            self.undo_stack.push((label.clone(), current));
         }
         if let Some(project) = self.project.as_mut() {
             let _ = project::save_project(project);
         }
-        self.toast("Redone.", true);
+        self.toast(format!("Redone: {label}."), true);
     }
 
     /// Clicking a strip frame moves the in-point by that frame's offset, so a cut
     /// is picked by eye instead of by typing a number.
     fn move_in_point(&mut self, frame: usize) {
         let shift = frame as f64 * clipfarm_core::export::STRIP_STEP_SECONDS;
-        self.push_undo();
+        self.push_undo("in-point");
         let Some(project) = self.project.as_mut() else {
             return;
         };
@@ -3128,7 +3163,11 @@ impl ClipfarmApp {
         if clip.status == status {
             return;
         }
-        self.push_undo();
+        self.push_undo(if status == ClipStatus::Rejected {
+            "reject"
+        } else {
+            "keep"
+        });
         let Some(project) = self.project.as_mut() else {
             return;
         };
