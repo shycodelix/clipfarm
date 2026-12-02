@@ -3,7 +3,7 @@ use chrono::Local;
 use clap::{Parser, Subcommand, ValueEnum};
 use clipfarm_core::analyze::AnalyzeOptions;
 use clipfarm_core::export::ExportOptions;
-use clipfarm_core::model::{ExportKind, Niche, Platform};
+use clipfarm_core::model::{Clip, ExportKind, Niche, Platform};
 use clipfarm_core::pipeline;
 use clipfarm_core::project::{self, data_dir};
 use clipfarm_core::refine;
@@ -77,6 +77,9 @@ enum Command {
         /// Print the whole project as JSON.
         #[arg(long)]
         json: bool,
+        /// Only clips whose title, caption, hook or hashtags contain every word.
+        #[arg(long)]
+        search: Option<String>,
     },
     /// Adjust a clip with a plain-English instruction.
     Refine {
@@ -149,6 +152,8 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Forget the saved clips view (search, filters, order, frame position).
+    ViewReset,
     /// Open the desktop app on a project (prints the path in headless builds).
     Open { project: Option<String> },
     /// Where clipfarm keeps projects, exports and config.
@@ -268,14 +273,23 @@ fn run() -> Result<()> {
             print_clips(&project);
             Ok(())
         }
-        Command::Clips { project, json } => {
+        Command::Clips {
+            project,
+            json,
+            search,
+        } => {
             let project = project::load_project(&project)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&project)?);
                 return Ok(());
             }
-            print_clips(&project);
-            Ok(())
+            match search {
+                Some(query) => print_matching_clips(&project, &query),
+                None => {
+                    print_clips(&project);
+                    Ok(())
+                }
+            }
         }
         Command::Refine {
             project,
@@ -390,13 +404,7 @@ fn run() -> Result<()> {
                     match &search {
                         Some(query) => clipfarm_core::util::matches_words(
                             query,
-                            &format!(
-                                "{} {} {} {}",
-                                clip.title,
-                                clip.caption,
-                                clip.hook,
-                                clip.hashtags.join(" ")
-                            ),
+                            &clip_text(clip),
                         ),
                         None => true,
                     }
@@ -460,6 +468,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Prune { dry_run } => prune(dry_run),
+        Command::ViewReset => view_reset(),
         Command::Open { project } => open_app(project),
     }
 }
@@ -745,6 +754,77 @@ fn repair(config: &AppConfig) -> Result<()> {
         adopted.len(),
         data_dir().join("bin").display()
     );
+    Ok(())
+}
+
+/// The text a search is matched against: the same four fields the clips room
+/// searches, so the CLI and the app agree on what "matches".
+fn clip_text(clip: &Clip) -> String {
+    format!(
+        "{} {} {} {}",
+        clip.title,
+        clip.caption,
+        clip.hook,
+        clip.hashtags.join(" ")
+    )
+}
+
+/// Print only the clips a search picks, numbered by their plan position.
+fn print_matching_clips(project: &Project, query: &str) -> Result<()> {
+    let indices: Vec<usize> = project
+        .clips
+        .iter()
+        .enumerate()
+        .filter(|(_, clip)| clipfarm_core::util::matches_words(query, &clip_text(clip)))
+        .map(|(index, _)| index)
+        .collect();
+    if indices.is_empty() {
+        println!(
+            "\n  No clip matches `{query}`. {} clips in the project.\n",
+            project.clips.len()
+        );
+        return Ok(());
+    }
+    println!(
+        "\n  {} of {} clips match `{query}`\n",
+        indices.len(),
+        project.clips.len()
+    );
+    println!(
+        "  {:<4} {:<44} {:>6} {:>6} {:<8}",
+        "#", "TITLE", "LENGTH", "SCORE", "HOOK"
+    );
+    for index in indices {
+        let Some(clip) = project.clips.get(index) else {
+            continue;
+        };
+        println!(
+            "  {:<4} {:<44} {:>6} {:>5.0}  {}",
+            index + 1,
+            truncate(&clip.title, 44),
+            format!("{:.1}s", clip.duration()),
+            clip.score,
+            truncate(&clip.hook, 38)
+        );
+    }
+    println!();
+    Ok(())
+}
+
+fn view_reset() -> Result<()> {
+    let directory = project::view_dir();
+    match std::fs::remove_dir_all(&directory) {
+        Ok(()) => println!("\n  ✓ view state cleared ({})\n", directory.display()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            println!("\n  Nothing saved yet.\n")
+        }
+        Err(error) => {
+            return Err(anyhow::anyhow!(
+                "Could not clear {}: {error}",
+                directory.display()
+            ))
+        }
+    }
     Ok(())
 }
 

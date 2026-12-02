@@ -127,6 +127,7 @@ cargo run --release -p clipfarm-cli -- ingest ~/Videos/interview.mp4 \
   --niche podcast --platform tiktok --clips 6
 
 cargo run --release -p clipfarm-cli -- clips <project-id>
+cargo run --release -p clipfarm-cli -- clips <project-id> --search "mara"
 cargo run --release -p clipfarm-cli -- refine <project-id> 1 "make it 30 seconds, tighter"
 cargo run --release -p clipfarm-cli -- export <project-id> 1 --raw
 cargo run --release -p clipfarm-cli -- export <project-id> 1
@@ -144,6 +145,7 @@ cargo run --release -p clipfarm-cli -- repair
 cargo run --release -p clipfarm-cli -- open <project-id>
 cargo run --release -p clipfarm-cli -- update-ytdlp
 cargo run --release -p clipfarm-cli -- prune --dry-run
+cargo run --release -p clipfarm-cli -- view-reset
 
 # Several inputs at once, and machine-readable listings for scripts and CI
 cargo run --release -p clipfarm-cli -- ingest a.mp4 b.mp4 --niche podcast --json
@@ -288,7 +290,7 @@ pretend to know today's meme.
 | Exports | `<data>/exports/<project-slug>/` |
 | Config | `<data>/config.json` |
 | Trend overrides | `<data>/trends.json` |
-| Per-harvest clips view (search, filters, order) | `<data>/views/<project-uuid>.json` |
+| Per-harvest clips view (search, filters, order, frame position) | `<data>/views/<project-uuid>.json` |
 
 `<data>` is the OS data directory (`~/Library/Application Support/clipfarm` on macOS,
 `%APPDATA%\clipfarm` on Windows, `~/.local/share/clipfarm` on Linux), unless

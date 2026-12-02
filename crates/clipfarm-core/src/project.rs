@@ -200,6 +200,12 @@ pub fn prepare_export_dir(project: &Project) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Per-harvest view state (search, switches, order, frame position). Kept out of
+/// the project JSON so the project schema stays the durable thing.
+pub fn view_dir() -> PathBuf {
+    data_dir().join("views")
+}
+
 /// Delete every preview file, returning `(files removed, bytes reclaimed)`.
 /// Projects, downloaded media and exports are never touched.
 pub fn prune_previews() -> Result<(usize, u64)> {

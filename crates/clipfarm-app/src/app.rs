@@ -114,6 +114,9 @@ struct Toast {
 pub struct ClipfarmApp {
     dark: bool,
     screen: Screen,
+    /// The room shown last frame, so leaving the clips room flushes its view
+    /// state even when the search field never lost focus.
+    last_screen: Screen,
     project: Option<Project>,
     projects: Vec<ProjectSummary>,
     projects_error: Option<String>,
@@ -169,6 +172,7 @@ impl ClipfarmApp {
         let mut app = Self {
             dark,
             screen: Screen::Farm,
+            last_screen: Screen::Farm,
             project: None,
             projects: Vec::new(),
             projects_error: None,
@@ -2739,6 +2743,9 @@ impl ClipfarmApp {
             .join(format!("{}-frame.png", &clip_id.to_string()[..8]));
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
+        // The chosen frame is view state: remember it now, so a grab that fails
+        // still returns to the same place next time.
+        self.save_filter();
         self.job = Some(Job {
             label: "Frame".into(),
             stage: "preview".into(),
@@ -2827,6 +2834,7 @@ impl ClipfarmApp {
         let directory = project::data_dir().join("previews");
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
+        self.save_filter();
         self.job = Some(Job {
             label: "Strip".into(),
             stage: "preview".into(),
@@ -2987,18 +2995,24 @@ impl ClipfarmApp {
     /// View state lives beside the project, not inside it: reopening a harvest
     /// keeps last turn's search without changing the project schema.
     fn view_path(id: Uuid) -> PathBuf {
-        project::data_dir().join("views").join(format!("{id}.json"))
+        project::view_dir().join(format!("{id}.json"))
     }
 
     fn save_filter(&self) {
         let Some(project) = self.project.as_ref() else {
             return;
         };
+        let frames: serde_json::Map<String, serde_json::Value> = self
+            .frame_at
+            .iter()
+            .map(|(id, at)| (id.to_string(), serde_json::json!(at)))
+            .collect();
         let payload = serde_json::json!({
             "query": self.clip_filter.query,
             "only_unexported": self.clip_filter.only_unexported,
             "only_captions_off": self.clip_filter.only_captions_off,
             "sort": self.clip_filter.sort.label(),
+            "frames": frames,
         });
         let path = Self::view_path(project.id);
         if let Some(parent) = path.parent() {
@@ -3036,6 +3050,13 @@ impl ClipfarmApp {
                 .unwrap_or(false),
             sort,
         };
+        if let Some(frames) = value.get("frames").and_then(|frames| frames.as_object()) {
+            for (id, at) in frames {
+                if let (Ok(id), Some(at)) = (Uuid::parse_str(id), at.as_f64()) {
+                    self.frame_at.insert(id, at as f32);
+                }
+            }
+        }
     }
 
     fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette) {
@@ -3282,6 +3303,13 @@ impl eframe::App for ClipfarmApp {
 
         // Drawn last, above every panel and room.
         self.palette(ctx, &p);
+
+        if self.last_screen != self.screen {
+            if self.last_screen == Screen::Clips {
+                self.save_filter();
+            }
+            self.last_screen = self.screen;
+        }
     }
 }
 
