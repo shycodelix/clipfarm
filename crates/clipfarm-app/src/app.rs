@@ -67,6 +67,8 @@ enum PaletteCommand {
     KeepFiltered,
     RejectFiltered,
     StyleFiltered,
+    RenderMatches,
+    ResetView,
     PrunePreviews,
     RefreshProjects,
 }
@@ -1388,6 +1390,7 @@ impl ClipfarmApp {
         let mut do_keep = false;
         let mut do_reject = false;
         let mut do_style = false;
+        let mut do_render_matches = false;
         let mut do_reanalyze = false;
         let mut do_refine = false;
         let mut dirty = false;
@@ -1450,14 +1453,14 @@ impl ClipfarmApp {
 
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.clip_filter.query)
-                        .hint_text("search titles, captions, hooks…")
-                        .desired_width(200.0),
-                )
-                .changed()
-            {
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut self.clip_filter.query)
+                    .hint_text("search titles, captions, hooks…")
+                    .desired_width(200.0),
+            );
+            // The list filters live; the file is written when focus leaves, so a
+            // search is not a disk write per keystroke.
+            if search.lost_focus() {
                 filter_changed = true;
             }
             if ui
@@ -1502,6 +1505,9 @@ impl ClipfarmApp {
                 }
                 if theme::quiet(ui, p, "Style these").clicked() {
                     do_style = true;
+                }
+                if theme::quiet(ui, p, "Render these").clicked() {
+                    do_render_matches = true;
                 }
             }
         });
@@ -1901,6 +1907,9 @@ impl ClipfarmApp {
         if do_style {
             self.style_filtered();
         }
+        if do_render_matches {
+            self.start_export_filtered();
+        }
         if let Some(kind) = do_export {
             self.start_export(kind);
         }
@@ -2037,6 +2046,7 @@ impl ClipfarmApp {
         let mut recheck = false;
         let mut download_model = false;
         let mut adopt_tools = false;
+        let mut update_ytdlp = false;
         for problem in &self.preflight.problems {
             ui.label(
                 RichText::new(format!("! {}", compact(problem, 300)))
@@ -2157,6 +2167,9 @@ impl ClipfarmApp {
                 if theme::secondary(ui, p, "Download ggml-base.en.bin").clicked() {
                     download_model = true;
                 }
+                if theme::secondary(ui, p, "Update yt-dlp").clicked() {
+                    update_ytdlp = true;
+                }
                 if theme::quiet(ui, p, "Copy the tools clipfarm found into <data>/bin").clicked() {
                     adopt_tools = true;
                 }
@@ -2237,6 +2250,9 @@ impl ClipfarmApp {
         });
         if download_model {
             self.start_model_download();
+        }
+        if update_ytdlp {
+            self.start_ytdlp_update();
         }
         if adopt_tools {
             self.adopt_tools();
@@ -2473,7 +2489,17 @@ impl ClipfarmApp {
                     hint: "apply the niche caption style".into(),
                     command: PaletteCommand::StyleFiltered,
                 });
+                entries.push(PaletteEntry {
+                    label: format!("Render the {shown} filtered clip(s)"),
+                    hint: "every match, in order".into(),
+                    command: PaletteCommand::RenderMatches,
+                });
             }
+            entries.push(PaletteEntry {
+                label: "Reset the clips view".into(),
+                hint: "clear search, filters and sort".into(),
+                command: PaletteCommand::ResetView,
+            });
         }
         entries.push(PaletteEntry {
             label: "Prune previews".into(),
@@ -2517,6 +2543,8 @@ impl ClipfarmApp {
             PaletteCommand::KeepFiltered => self.apply_bulk(ClipStatus::Kept),
             PaletteCommand::RejectFiltered => self.apply_bulk(ClipStatus::Rejected),
             PaletteCommand::StyleFiltered => self.style_filtered(),
+            PaletteCommand::RenderMatches => self.start_export_filtered(),
+            PaletteCommand::ResetView => self.reset_view(),
             PaletteCommand::PrunePreviews => self.prune_previews(),
             PaletteCommand::RefreshProjects => self.refresh_projects(),
         }
@@ -2889,6 +2917,71 @@ impl ClipfarmApp {
             ),
             Err(error) => self.toast(format!("Could not save: {error}"), false),
         }
+    }
+
+    /// Render only the clips the filter shows, in the filtered order.
+    fn start_export_filtered(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let indices = self.clip_filter.order(&project.clips);
+        if indices.is_empty() {
+            self.toast("Nothing matches the filter.", false);
+            return;
+        }
+        let count = indices.len();
+        let mut snapshot = project.clone();
+        let config = self.config.clone();
+        let quality = self.quality;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "Rendering matches".into(),
+            stage: "export".into(),
+            message: format!("{count} clip(s), in order"),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+        });
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<usize> {
+                let tools = Tools::discover(&config)?;
+                let outcomes = clipfarm_core::export_indices(
+                    &tools,
+                    &mut snapshot,
+                    &indices,
+                    ExportKind::Rendered,
+                    quality,
+                    &mut |fraction, message| {
+                        let _ = tx.send(JobEvent::Progress {
+                            stage: "export".into(),
+                            fraction,
+                            message: message.to_string(),
+                        });
+                    },
+                )?;
+                Ok(outcomes.len())
+            })();
+            let event = match result {
+                Ok(clips) => JobEvent::Batch {
+                    clips,
+                    kind: ExportKind::Rendered,
+                },
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
+    }
+
+    fn reset_view(&mut self) {
+        self.clip_filter = ClipFilter::default();
+        self.frame_previews.clear();
+        self.frame_strips.clear();
+        self.save_filter();
+        self.toast("View reset: every clip, plan order.", true);
     }
 
     /// View state lives beside the project, not inside it: reopening a harvest

@@ -29,8 +29,8 @@ pub mod vad;
 pub use analyze::{plan_clips, AnalyzeOptions, PlanOutcome};
 pub use config::AppConfig;
 pub use export::{
-    export_all, preview_frame, preview_strip, export_clip, sidecar_subtitles, ExportOptions,
-    ExportOutcome, Quality,
+    export_all, export_indices, preview_frame, preview_strip, export_clip, sidecar_subtitles,
+    ExportOptions, ExportOutcome, Quality,
 };
 pub use model::{
     Caption, CaptionStyle, Clip, ClipSettings, ExportKind, MediaInfo, Niche, Platform, Project,

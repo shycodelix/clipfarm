@@ -131,8 +131,9 @@ cargo run --release -p clipfarm-cli -- refine <project-id> 1 "make it 30 seconds
 cargo run --release -p clipfarm-cli -- export <project-id> 1 --raw
 cargo run --release -p clipfarm-cli -- export <project-id> 1
 
-# Every clip in one go, and one exact frame to check a cut
+# Every clip in one go, or just the ones a search picks
 cargo run --release -p clipfarm-cli -- export-all <project-id>
+cargo run --release -p clipfarm-cli -- export-all <project-id> --search "mara" --unexported
 cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
 
 # Whisper weights on demand, and a portable copy of the tools you already have
@@ -171,11 +172,11 @@ The app has four rooms:
   and ceiling, start the harvest.
 - **The clips** — thumbnail grid with search, unexported / captions-off filters and
   hook or length ordering, a frame strip at the playhead to pick an in-point, bulk
-  keep / reject / style for everything that matches, hook scores, inline
+  keep / reject / style / render for everything that matches, hook scores, inline
   title/caption editing, arrow-key navigation through the filtered list, refine
   chat, caption/vertical toggles, a frame-accurate grab at any point in the clip,
   one button that renders the whole harvest, raw and rendered export. The filter is
-  remembered per harvest in `<data>/views/`.
+  remembered per harvest in `<data>/views/` and "Reset the clips view" clears it.
 - **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
   feeds. Apply a caption style to the whole harvest.
 - **Tuning** — tool discovery, binary paths, local-model switch, data locations and

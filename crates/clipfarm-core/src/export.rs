@@ -453,29 +453,43 @@ pub fn export_all(
     quality: Quality,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<Vec<ExportOutcome>> {
-    let total = project.clips.len();
-    if total == 0 {
+    let indices: Vec<usize> = (0..project.clips.len()).collect();
+    if indices.is_empty() {
         return Err(anyhow!("This project has no clips yet."));
     }
-    let ids: Vec<uuid::Uuid> = project.clips.iter().map(|clip| clip.id).collect();
+    export_indices(tools, project, &indices, kind, quality, progress)
+}
+
+/// Export the given plan indices, in order, saving after each clip so a failure
+/// half-way keeps the record of what already landed. Used by "render every
+/// clip", "render the matches" and `clipfarm export-all`.
+pub fn export_indices(
+    tools: &Tools,
+    project: &mut Project,
+    indices: &[usize],
+    kind: ExportKind,
+    quality: Quality,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<Vec<ExportOutcome>> {
+    let total = indices.len();
+    if total == 0 {
+        return Err(anyhow!("Nothing to export."));
+    }
     let mut outcomes = Vec::new();
-    for (index, id) in ids.iter().enumerate() {
-        let clip = project
-            .clips
-            .iter()
-            .find(|clip| clip.id == *id)
-            .cloned()
-            .ok_or_else(|| anyhow!("Clip {id} disappeared mid-export."))?;
-        let output = crate::pipeline::export_path(project, &clip, index, kind);
+    for (position, index) in indices.iter().enumerate() {
+        let Some(clip) = project.clips.get(*index).cloned() else {
+            continue;
+        };
+        let output = crate::pipeline::export_path(project, &clip, *index, kind);
         let options = ExportOptions {
             kind,
             output,
             quality,
         };
-        let overall = |fraction: f32| (index as f32 + fraction) / total as f32;
+        let overall = |fraction: f32| (position as f32 + fraction) / total as f32;
         let mut report = |fraction: f32, message: &str| progress(overall(fraction), message);
         let outcome = export_clip(tools, project, &clip, &options, &mut report)?;
-        if let Some(slot) = project.clips.iter_mut().find(|clip| clip.id == *id) {
+        if let Some(slot) = project.clips.get_mut(*index) {
             record_export(slot, &outcome);
         }
         if let Err(error) = crate::project::save_project(project) {
@@ -486,7 +500,7 @@ pub fn export_all(
         }
         outcomes.push(outcome);
     }
-    progress(1.0, "every clip is out");
+    progress(1.0, "every selected clip is out");
     Ok(outcomes)
 }
 

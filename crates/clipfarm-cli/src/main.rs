@@ -116,6 +116,12 @@ enum Command {
         raw: bool,
         #[arg(long, value_enum, default_value_t = QualityArg::Balanced)]
         quality: QualityArg,
+        /// Only clips whose title, caption, hook or hashtags contain every word.
+        #[arg(long)]
+        search: Option<String>,
+        /// Only clips that have no export yet.
+        #[arg(long)]
+        unexported: bool,
     },
     /// Grab one exact frame from a clip, to check a cut without rendering it.
     Frame {
@@ -363,6 +369,8 @@ fn run() -> Result<()> {
             project,
             raw,
             quality,
+            search,
+            unexported,
         } => {
             let tools = Tools::discover(&config)?;
             let mut project = project::load_project(&project)?;
@@ -371,9 +379,41 @@ fn run() -> Result<()> {
             } else {
                 ExportKind::Rendered
             };
-            let outcomes = clipfarm_core::export_all(
+            let indices: Vec<usize> = project
+                .clips
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| {
+                    if unexported && !clip.exports.is_empty() {
+                        return false;
+                    }
+                    match &search {
+                        Some(query) => clipfarm_core::util::matches_words(
+                            query,
+                            &format!(
+                                "{} {} {} {}",
+                                clip.title,
+                                clip.caption,
+                                clip.hook,
+                                clip.hashtags.join(" ")
+                            ),
+                        ),
+                        None => true,
+                    }
+                })
+                .map(|(index, _)| index)
+                .collect();
+            if indices.is_empty() {
+                println!(
+                    "\n  No clip matches that. {} clips in the project.\n",
+                    project.clips.len()
+                );
+                return Ok(());
+            }
+            let outcomes = clipfarm_core::export_indices(
                 &tools,
                 &mut project,
+                &indices,
                 kind,
                 quality.into(),
                 &mut |fraction, message| progress("export", fraction, message),
@@ -382,8 +422,9 @@ fn run() -> Result<()> {
                 println!("  ✓ {}", outcome.path.display());
             }
             println!(
-                "\n  {} clip(s) exported{}.\n",
+                "\n  {} of {} clip(s) exported{}.\n",
                 outcomes.len(),
+                project.clips.len(),
                 if raw { " as raw trims" } else { " as shorts" }
             );
             Ok(())

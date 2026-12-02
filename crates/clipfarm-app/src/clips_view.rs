@@ -117,13 +117,10 @@ pub fn passes_switches(
 }
 
 /// Every whitespace-separated word of `query` must appear in `haystack`,
-/// ignoring case. An empty query matches everything.
+/// ignoring case. Delegates to the engine so the clips room and
+/// `clipfarm export-all --search` cannot disagree on what matches.
 pub fn matches_query(query: &str, haystack: &str) -> bool {
-    let haystack = haystack.to_ascii_lowercase();
-    query
-        .split_whitespace()
-        .map(|word| word.to_ascii_lowercase())
-        .all(|word| haystack.contains(&word))
+    clipfarm_core::util::matches_words(query, haystack)
 }
 
 #[cfg(test)]

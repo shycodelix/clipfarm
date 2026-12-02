@@ -133,6 +133,18 @@ pub fn ensure_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path).with_context(|| format!("Could not create {}", path.display()))
 }
 
+/// Every whitespace-separated word of `query` must appear in `haystack`,
+/// ignoring case. An empty query matches everything. Shared by the clips room
+/// filter and `clipfarm export-all --search`, so a search behaves the same
+/// wherever it is typed.
+pub fn matches_words(query: &str, haystack: &str) -> bool {
+    let haystack = haystack.to_ascii_lowercase();
+    query
+        .split_whitespace()
+        .map(|word| word.to_ascii_lowercase())
+        .all(|word| haystack.contains(&word))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +153,15 @@ mod tests {
     fn slugify_keeps_it_readable() {
         assert_eq!(slugify("Mara Chen — Interview!", 40), "mara-chen-interview");
         assert_eq!(slugify("***", 10), "");
+    }
+
+    #[test]
+    fn words_match_as_substrings() {
+        assert!(matches_words("mara chen", "Mara Chen — Interview!"));
+        assert!(matches_words("MARA", "Mara Chen — Interview!"));
+        assert!(!matches_words("mara gaming", "Mara Chen — Interview!"));
+        assert!(matches_words("", "anything"));
+        assert!(matches_words("   ", "anything"));
     }
 
     #[test]
