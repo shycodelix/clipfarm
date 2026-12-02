@@ -4,39 +4,50 @@
 
 | Target | UI status | Packaging | Runtime prerequisites |
 | --- | --- | --- | --- |
-| macOS 12+ (arm64, x86_64) | egui/eframe, Metal/GL via `glow` | `.dmg` via cargo-packager | FFmpeg (Homebrew or bundled); optional whisper.cpp/yt-dlp |
-| Windows 10+ (x64, arm64) | egui/eframe, Direct3D/GL | `.msi` / NSIS `.exe` | FFmpeg on PATH (winget/choco/manual); optional tools |
-| Linux (x64, arm64) | egui/eframe, X11/Wayland, GL | `.deb`, `.AppImage` | FFmpeg; `libxkbcommon`, Wayland/X11 libs for the window |
+| macOS 12+ (arm64, x86_64) | egui/eframe, Metal/GL via `glow` | `.dmg` via cargo-packager | FFmpeg, ffprobe, yt-dlp bundled; optional whisper.cpp/Ollama |
+| Windows 10+ (x64, arm64) | egui/eframe, Direct3D/GL | `.msi` / NSIS `.exe` | FFmpeg, ffprobe, yt-dlp bundled; optional tools |
+| Linux (x64, arm64) | egui/eframe, X11/Wayland, GL | `.deb`, `.AppImage` | FFmpeg, ffprobe, yt-dlp bundled; `libxkbcommon`, Wayland/X11 libs for the window |
 
-clipfarm bundles **FFmpeg, ffprobe and yt-dlp** inside the Linux and Windows installers
-(as external binaries shipped by cargo-packager), and prefers the bundled copy at runtime
-before falling back to PATH or an explicit config path. The app still diagnoses missing or
-misconfigured tools in **Tuning** and `clipfarm doctor`.
+clipfarm bundles **FFmpeg, ffprobe and yt-dlp** inside the Linux, Windows and macOS
+installers (as external binaries shipped by cargo-packager), and resolves the bundled
+copy before `<data>/bin`, an explicit config path or `PATH`. The app still diagnoses
+missing or misconfigured tools in **Tuning** and with `clipfarm doctor`, which now also
+works when nothing is installed. The staging, packaging and resolution contract is in
+[BINARIES.md](BINARIES.md).
 
 **What is bundled:**
-- Linux + Windows: FFmpeg (GPL static build from a **pinned** BtbN/FFmpeg-Builds auto-build
-  release, libass included for burned-in captions), ffprobe, and the yt-dlp standalone
-  executable. Each binary is fetched and SHA-256-verified against the upstream release
-  checksums in CI before packaging. The FFmpeg release is pinned (`FFMPEG_RELEASE` in
-  `.github/workflows/release.yml`) so installer contents are reproducible; bump that variable
-  to pull in a newer build.
-  - Pinned release: `autobuild-2026-11-19-12-39` (newest BtbN auto-build that has a stable
-    `autobuild-*` named tag).
-  - A newer FFmpeg build exists behind BtbN's floating `latest` tag, but `latest` moves over
-    time and its assets use different names, so we do **not** pin to it on purpose. If you want
-    to accept that drift, set `FFMPEG_RELEASE=latest` and switch the asset names to the
-    `ffmpeg-master-latest-*` form; otherwise leave the pin on the newest named auto-build and
-    bump `FFMPEG_RELEASE` when BtbN publishes a newer `autobuild-*` tag.
-- macOS: FFmpeg is **not yet bundled**. BtbN/FFmpeg-Builds does not ship macOS builds, so
-  macOS keeps the Homebrew fallback until a macOS static source is pinned and a macOS runner
-  is available. The runtime resolver already prefers a bundled copy when present, so the
-  macOS path is ready once the binary is supplied.
 
-**What is still optional (not bundled into the installer):**
-- whisper.cpp binary + model weights — too large and too build-dependent to bake into the
-  installer. The app downloads a small model in-app on first use (one-click), and falls back
-  to VAD-only when no whisper is available.
-- Ollama / local LLM — auto-detected on the loopback, never bundled.
+| Platform | FFmpeg + ffprobe | yt-dlp | Licence notices |
+| --- | --- | --- | --- |
+| Windows (x64) | BtbN/FFmpeg-Builds static **GPL** build (libass, libx264) | `yt-dlp.exe` release | `licenses/` in the install root |
+| Linux (x64, arm64) | BtbN/FFmpeg-Builds static **GPL** build (libass, libx264) | `yt-dlp_linux[_aarch64]` | `usr/lib/clipfarm/licenses/` |
+| macOS (arm64, x64) | `descriptinc/ffmpeg-ffprobe-static` release `b6.1.2-rc.1` | `yt-dlp_macos` | `clipfarm.app/Contents/Resources/licenses/` |
+
+Everything is pinned in [`scripts/binaries.manifest.json`](../scripts/binaries.manifest.json)
+and staged by `scripts/fetch-binaries.mjs`, which renames each file to
+`<tool>-<target-triple>[.exe]`, marks POSIX copies executable, and verifies it before
+packaging:
+
+- FFmpeg and yt-dlp are checked against the SHA-256 file published with the exact
+  release they come from, and the build fails on a mismatch;
+- the macOS FFmpeg builds publish no checksums, so they are pinned by an immutable
+  release tag and their hashes are recorded once with `--write-lock`; `--strict`
+  refuses any entry that has no verification source at all;
+- the staged FFmpeg must report `libass`, and the freshly built CLI then has to
+  resolve every tool as `bundled` next to the staged files, or the release stops.
+
+**What is still optional (detected, not bundled):**
+
+- whisper.cpp binary + model weights — the current release publishes source only, and
+  the weights are hundreds of megabytes. clipfarm runs VAD-only without them, and a
+  locally built binary can be staged with
+  `node scripts/fetch-binaries.mjs --stage whisper-cli=./whisper-cli`.
+- Ollama / local LLM — a machine-wide service on loopback with its own installer. The
+  resolver and the preflight check find it and report where they looked; it is never
+  duplicated inside the app installer.
+
+Both entries exist in the manifest with `"enabled": false` and a note, so turning one
+on is a manifest edit rather than new code.
 
 ### Linux build prerequisites
 
@@ -162,10 +173,19 @@ on `workflow_dispatch`. For each platform/target/format in the matrix it:
 
 1. checks out the repo,
 2. installs the Rust toolchain for that target,
-3. installs platform prerequisites (FFmpeg + windowing libs),
+3. installs platform prerequisites (windowing libs; no system FFmpeg on purpose),
 4. builds `clipfarm-cli` and `clipfarm-app` in release mode for the target,
-5. runs `cargo packager` for the chosen format into `dist/`,
-6. uploads `dist/` as a workflow artifact named `clipfarm-<format>-<target>`.
+5. stages and verifies the bundled runtime binaries with
+   `node scripts/fetch-binaries.mjs --target <triple> --dest target/<triple>/release --strict`,
+6. runs `target/<triple>/release/clipfarm doctor --json` next to the staged files and
+   fails the release unless every required tool resolves as `bundled` with `libass`,
+7. runs `cargo packager` for the chosen format into `dist/`, with the binaries and the
+   licence notices in the generated `Packager.toml`,
+8. uploads `dist/` as a workflow artifact named `clipfarm-<format>-<target>`.
+
+The macOS legs are marked `optional` in the matrix: they build and attach when a macOS
+runner is available, and an unavailable runner no longer blocks the Windows and Linux
+installers or the release itself.
 
 When the trigger is a tag, the `attach` job downloads all installer artifacts, flattens
 them into a single directory, and attaches every file to the GitHub Release. Artifacts are

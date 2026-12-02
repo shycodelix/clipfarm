@@ -5,6 +5,7 @@
 //! requires a network is an explicitly configured, local-only Ollama endpoint.
 
 pub mod analyze;
+pub mod binaries;
 pub mod captions;
 pub mod config;
 pub mod export;
@@ -13,6 +14,7 @@ pub mod llm;
 pub mod media;
 pub mod metadata;
 pub mod model;
+pub mod models;
 pub mod observe;
 pub mod pipeline;
 pub mod project;
@@ -25,13 +27,17 @@ pub mod vad;
 
 pub use analyze::{plan_clips, AnalyzeOptions, PlanOutcome};
 pub use config::AppConfig;
-pub use export::{export_clip, sidecar_subtitles, ExportOptions, ExportOutcome, Quality};
+pub use export::{
+    export_all, preview_frame, export_clip, sidecar_subtitles, ExportOptions, ExportOutcome, Quality,
+};
 pub use model::{
     Caption, CaptionStyle, Clip, ClipSettings, ExportKind, MediaInfo, Niche, Platform, Project,
     Source, SourceKind, Transcript, Word, MAX_CLIP_SECONDS,
 };
 pub use project::{data_dir, load_project, new_project, save_project};
-pub use tools::{ToolSource, Tools};
+pub use tools::{
+    check_runtime_dependencies, Capabilities, Inventory, Preflight, ToolSource, Tools,
+};
 
 /// Friendly one-line product promise used by the CLI and the UI.
 pub const TAGLINE: &str = "Long video in. Shorts out. No cloud, no credits.";

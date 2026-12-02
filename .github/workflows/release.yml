@@ -1,10 +1,16 @@
 name: release
 
 # Build platform installers on every tag and on workflow_dispatch. Each installer
-# ships the desktop app and the `clipfarm` CLI so the CLI is available from the
-# install location on every platform. Windows keeps its Start menu/Desktop shortcuts
-# and uninstaller; macOS ships the CLI inside the .app bundle (Contents/MacOS/clipfarm)
-# and Linux puts the CLI under /usr/bin so it is on PATH after install.
+# ships the desktop app, the `clipfarm` CLI, and the runtime binaries a clip
+# needs — FFmpeg, ffprobe and yt-dlp — staged by scripts/fetch-binaries.mjs from
+# the pinned sources in scripts/binaries.manifest.json.
+#
+# The staging step is the only place binaries are fetched, and it verifies every
+# one of them: SHA-256 against the upstream checksum file where the project
+# publishes one, or a pinned immutable release tag (the macOS FFmpeg builds, which
+# publish no checksums; record their hashes once with `--write-lock` to upgrade
+# them). The step right after it runs the freshly built CLI with the resolver, so
+# a release cannot ship with a "FFmpeg not detected" surprise.
 on:
   workflow_dispatch:
   push:
@@ -15,26 +21,13 @@ permissions:
   packages: write
 
 jobs:
-  # Linux + Windows are required for a release. Each installer ships the desktop app,
-  # the `clipfarm` CLI, and the bundled runtime dependencies (FFmpeg, ffprobe and
-  # yt-dlp) as external binaries, verified against upstream checksums before
-  # packaging.
-  #
-  # Bundling plan:
-  #   - Linux + Windows: FFmpeg (BtbN/FFmpeg-Builds, GPL static, libass included)
-  #     from a pinned auto-build release + ffprobe + yt-dlp standalone, fetched and
-  #     SHA-256 verified per target. Pinning the FFmpeg release makes installer
-  #     contents reproducible; bump FFMPEG_RELEASE when you want a newer build.
-  #   - macOS: intentionally not built in this workflow. BtbN does not ship macOS
-  #     builds, and shared GitHub macOS runners are intermittently unavailable, so
-  #     macOS was dropped from the release matrix as a live blocker. macOS parity
-  #     (DMG + bundled FFmpeg/ffprobe/yt-dlp, or a clean install path) is a
-  #     deferred follow-up; the runtime resolver (config.rs) already prefers a
-  #     bundled copy when present, so the app side is ready once a macOS static
-  #     source is pinned and a macOS runner is available.
   installers:
     name: build (${{ matrix.display }})
     runs-on: ${{ matrix.runner }}
+    # The macOS legs are built and attached when a runner is available. Marking
+    # them optional keeps an unavailable macOS runner from failing the Windows
+    # and Linux installers, and therefore the whole release.
+    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,11 +36,31 @@ jobs:
             runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             formats: deb
+            optional: false
 
           - display: Windows NSIS (x86_64)
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             formats: nsis
+            optional: false
+
+          - display: Linux .deb (arm64)
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            formats: deb
+            optional: true
+
+          - display: macOS .dmg (Apple silicon)
+            runner: macos-14
+            target: aarch64-apple-darwin
+            formats: dmg
+            optional: true
+
+          - display: macOS .dmg (Intel)
+            runner: macos-13
+            target: x86_64-apple-darwin
+            formats: dmg
+            optional: true
 
     steps:
       - uses: actions/checkout@v4
@@ -58,195 +71,63 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Fetch and verify the bundled runtime dependencies so cargo-packager can
-      # find them as externalBinaries. FFmpeg/ffprobe come from BtbN/FFmpeg-Builds
-      # (Linux + Windows only); yt-dlp comes from the yt-dlp standalone releases.
-      # Both are verified against the upstream release checksums before packaging.
-      - name: Build release binaries
-        run: cargo build --release --target ${{ matrix.target }} -p clipfarm-cli -p clipfarm-app
-
-      # Fetch and verify the bundled runtime dependencies AFTER the release build so
-      # the freshly compiled target dir is not clobbered before cargo-packager sees it.
-      # cargo-packager places each external binary into the app package using the
-      # platform conventions and the triple-suffixed names it expects:
-      #   Linux:   usr/bin/<name>-<triple>   (.deb)
-      #   Windows: $INSTDIR/<name>-<triple>.exe   (NSIS, next to the app .exe)
-      #   macOS:   <app>.app/Contents/MacOS/<name>-<triple>
-      # The names below are WITHOUT the target-triple suffix: cargo-packager appends
-      # `-<target-triple>` (and `.exe` on Windows) automatically when it looks for the
-      # file in the binaries directory.
-      - name: Bundle runtime dependencies (Linux)
-        if: runner.os == 'Linux'
-        env:
-          TARGET: ${{ matrix.target }}
-          FFMPEG_SOURCE: BtbN/FFmpeg-Builds
-          FFMPEG_RELEASE: autobuild-2026-11-19-12-39   # pinned auto-build (master snapshot, GPL)
-          FFMPEG_VARIANT: gpl                             # static GPL build (libx264, libx265, libass)
-          YT_DLP_VERSION: 2026.10.26                      # pinned yt-dlp standalone release
-        run: |
-          set -euo pipefail
-          BINARIES_DIR="target/${TARGET}/release"
-          mkdir -p "$BINARIES_DIR"
-
-          # ---- FFmpeg / ffprobe ----
-          # Determine the BtbN asset name for this target. The pinned release
-          # uses snapshot-style names (ffmpeg-N-<count>-g<hash>-<arch>-<variant>.tar.xz).
-          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
-            FFMPEG_ARCHIVE="ffmpeg-N-129130-gcd39c36377-linux64-gpl.tar.xz"
-          elif [[ "$TARGET" == aarch64-unknown-linux-gnu ]]; then
-            FFMPEG_ARCHIVE="ffmpeg-N-129130-gcd39c36377-linuxarm64-gpl.tar.xz"
-          else
-            echo "ERROR: unsupported Linux target $TARGET"; exit 1
-          fi
-          FFMPEG_URL="https://github.com/${FFMPEG_SOURCE}/releases/download/${FFMPEG_RELEASE}/${FFMPEG_ARCHIVE}"
-
-          echo "Fetching FFmpeg archive: $FFMPEG_ARCHIVE"
-          curl -fsSL --max-time 1800 -o "/tmp/${FFMPEG_ARCHIVE}" "$FFMPEG_URL"
-
-          # Verify against the upstream checksums.sha256 for the pinned release.
-          # BtbN's checksums.sha256 uses standard sha256sum format
-          # (<hash>  <filename>); verify only the archive we actually downloaded.
-          curl -fsSL --max-time 60 -o /tmp/checksums.sha256 \
-            "https://github.com/${FFMPEG_SOURCE}/releases/download/${FFMPEG_RELEASE}/checksums.sha256"
-          EXPECTED=$(grep -F "$FFMPEG_ARCHIVE" /tmp/checksums.sha256 | awk '{print $1}')
-          if [[ -z "$EXPECTED" ]]; then
-            echo "ERROR: checksum entry not found for $FFMPEG_ARCHIVE in checksums.sha256"; exit 1
-          fi
-          ACTUAL=$(sha256sum "/tmp/$FFMPEG_ARCHIVE" | awk '{print $1}')
-          if [[ "$EXPECTED" != "$ACTUAL" ]]; then
-            echo "ERROR: FFmpeg archive checksum mismatch (expected $EXPECTED, got $ACTUAL)"; exit 1
-          fi
-
-          # Extract and place into the binaries dir with the triple-suffixed name
-          # that cargo-packager expects for externalBinaries.
-          TMPDIR=$(mktemp -d)
-          tar -xf "/tmp/${FFMPEG_ARCHIVE}" -C "$TMPDIR"
-          FFMPEG_ROOT=$(find "$TMPDIR" -maxdepth 1 -type d | tail -n 1)
-          cp "$FFMPEG_ROOT/bin/ffmpeg"   "$BINARIES_DIR/ffmpeg-${TARGET}"
-          cp "$FFMPEG_ROOT/bin/ffprobe" "$BINARIES_DIR/ffprobe-${TARGET}"
-          chmod +x "$BINARIES_DIR/ffmpeg-${TARGET}" "$BINARIES_DIR/ffprobe-${TARGET}"
-
-          # Confirm the build actually includes libass (needed for burned-in
-          # captions). If it does not, fail the build rather than ship a caption-
-          # incapable FFmpeg.
-          if ! "$BINARIES_DIR/ffmpeg-${TARGET}" -version 2>/dev/null | grep -qi libass; then
-            echo "ERROR: bundled FFmpeg does not include libass"; exit 1
-          fi
-          echo "FFmpeg: $("$BINARIES_DIR/ffmpeg-${TARGET}" -version 2>/dev/null | head -1)"
-
-          # ---- yt-dlp ----
-          if [[ "$TARGET" == x86_64-unknown-linux-gnu ]]; then
-            YT_DLP_BINARY="yt-dlp_linux"
-          elif [[ "$TARGET" == aarch64-unknown-linux-gnu ]]; then
-            YT_DLP_BINARY="yt-dlp_linux_aarch64"
-          else
-            echo "ERROR: unsupported Linux target $TARGET for yt-dlp"; exit 1
-          fi
-          YT_DLP_URL="https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/${YT_DLP_BINARY}"
-
-          echo "Fetching yt-dlp: $YT_DLP_BINARY"
-          curl -fsSL --max-time 600 -o "/tmp/${YT_DLP_BINARY}" "$YT_DLP_URL"
-
-          # Verify against the yt-dlp release SHA2-256SUMS file.
-          curl -fsSL --max-time 60 -o /tmp/SHA2-256SUMS \
-            "https://github.com/yt-dlp/yt-dlp/releases/download/${YT_DLP_VERSION}/SHA2-256SUMS"
-          # SHA2-256SUMS uses standard sha256sum format (<hash>  <filename>).
-          EXPECTED=$(awk -v bin="$YT_DLP_BINARY" '$2 == bin {print $1; exit}' /tmp/SHA2-256SUMS)
-          ACTUAL=$(sha256sum "/tmp/${YT_DLP_BINARY}" | awk '{print $1}')
-          if [[ -z "$EXPECTED" || "$EXPECTED" != "$ACTUAL" ]]; then
-            echo "ERROR: yt-dlp checksum mismatch (expected $EXPECTED, got $ACTUAL)"; exit 1
-          fi
-
-          cp "/tmp/${YT_DLP_BINARY}" "$BINARIES_DIR/yt-dlp-${TARGET}"
-          chmod +x "$BINARIES_DIR/yt-dlp-${TARGET}"
-          echo "yt-dlp: $("$BINARIES_DIR/yt-dlp-${TARGET}" --version 2>/dev/null)"
-
-      - name: Bundle runtime dependencies (Windows)
-        if: runner.os == 'Windows'
-        env:
-          TARGET: ${{ matrix.target }}
-          FFMPEG_SOURCE: BtbN/FFmpeg-Builds
-          FFMPEG_RELEASE: autobuild-2026-11-19-12-39   # pinned auto-build (master snapshot, GPL)
-          FFMPEG_VARIANT: gpl                             # static GPL build (libx264, libx265, libass)
-          YT_DLP_VERSION: 2026.10.26                      # pinned yt-dlp standalone release
-        run: |
-          $ErrorActionPreference = "Stop"
-          $Target = "$env:TARGET"
-          $BinariesDir = "target/$Target/release"
-          New-Item -ItemType Directory -Force -Path $BinariesDir | Out-Null
-
-          # ---- FFmpeg / ffprobe ----
-          if ($Target -eq "x86_64-pc-windows-msvc") {
-            $Archive = "ffmpeg-N-129130-gcd39c36377-win64-gpl.zip"
-          } else {
-            throw "unsupported Windows target $Target"
-          }
-          $Url = "https://github.com/$env:FFmpeg_SOURCE/releases/download/$env:FFMPEG_RELEASE/$Archive"
-          Write-Host "Fetching FFmpeg archive: $Archive"
-          Invoke-WebRequest -Uri $Url -OutFile "$env:TEMP/$Archive" -TimeoutSec 1800
-
-          # Verify against upstream checksums.sha256 for the pinned release.
-          # BtbN's checksums.sha256 uses standard sha256sum format
-          # (<hash>  <filename>); extract the hash for the archive we downloaded.
-          Invoke-WebRequest -Uri "https://github.com/$env:FFmpeg_SOURCE/releases/download/$env:FFMPEG_RELEASE/checksums.sha256" -OutFile "$env:TEMP/checksums.sha256" -TimeoutSec 60
-          $Expected = (Select-String -Path "$env:TEMP/checksums.sha256" -Pattern $Archive).Line
-          if (-not $Expected) { throw "checksum entry not found for $Archive in checksums.sha256" }
-          $ExpectedHash = $Expected.Split(" ")[0].ToLower()
-          $ActualHash = (Get-FileHash "$env:TEMP/$Archive" -Algorithm SHA256).Hash.ToLower()
-          if ($ExpectedHash -ne $ActualHash) { throw "FFmpeg archive checksum mismatch" }
-
-          $TmpDir = Join-Path $env:TEMP "ffmpeg-extract"
-          if (Test-Path $TmpDir) { Remove-Item $TmpDir -Recurse -Force }
-          Expand-Archive -Path "$env:TEMP/$Archive" -DestinationPath $TmpDir -Force
-          $FfmpegRoot = (Get-ChildItem $TmpDir -Directory | Select-Object -Last 1).FullName
-          Copy-Item (Join-Path $FfmpegRoot "bin\ffmpeg.exe")   (Join-Path $BinariesDir "ffmpeg-${Target}.exe")
-          Copy-Item (Join-Path $FfmpegRoot "bin\ffprobe.exe") (Join-Path $BinariesDir "ffprobe-${Target}.exe")
-
-          # Confirm libass is present.
-          $FiltersOut = & (Join-Path $BinariesDir "ffmpeg-${Target}.exe") -filters *>&1 | Out-String
-          if ($FiltersOut -notmatch "libass") { throw "bundled FFmpeg does not include libass" }
-          Write-Host "FFmpeg: $($FiltersOut -split "`n" | Select-Object -First 1)"
-
-          # ---- yt-dlp ----
-          $YtDlpBinary = "yt-dlp.exe"
-          $YtDlpUrl = "https://github.com/yt-dlp/yt-dlp/releases/download/${env:YT_DLP_VERSION}/$YtDlpBinary"
-          Write-Host "Fetching yt-dlp: $YtDlpBinary"
-          Invoke-WebRequest -Uri $YtDlpUrl -OutFile "$env:TEMP/$YtDlpBinary" -TimeoutSec 600
-          # yt-dlp publishes SHA2-256SUMS with per-file sha256 lines.
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/download/${env:YT_DLP_VERSION}/SHA2-256SUMS" -OutFile "$env:TEMP/yt-dlp-sums" -TimeoutSec 60
-          # SHA2-256SUMS uses standard sha256sum format (<hash>  <filename>).
-          $YtExpected = (Select-String -Path "$env:TEMP/yt-dlp-sums" -Pattern $YtDlpBinary).Line
-          if (-not $YtExpected) { throw "checksum entry not found for $YtDlpBinary in SHA2-256SUMS" }
-          $YtExpectedHash = $YtExpected.Split(" ")[0].ToLower()
-          $YtActualHash = (Get-FileHash "$env:TEMP/$YtDlpBinary" -Algorithm SHA256).Hash.ToLower()
-          if ($YtExpectedHash -ne $YtActualHash) { throw "yt-dlp checksum mismatch" }
-
-          Copy-Item "$env:TEMP/$YtDlpBinary" (Join-Path $BinariesDir "yt-dlp-${Target}.exe")
-          Write-Host "yt-dlp: $(& (Join-Path $BinariesDir "yt-dlp-${Target}.exe") --version 2>$null)"
-
+      # No system FFmpeg here on purpose: the staged, bundled copy is what ships
+      # and what the resolver check below has to find.
       - name: Prereqs (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libxkbcommon-dev libwayland-dev libx11-dev
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev
 
-      - name: Prereqs (Windows)
-        if: runner.os == 'Windows'
+      - name: Build release binaries
+        run: cargo build --release --target ${{ matrix.target }} -p clipfarm-cli -p clipfarm-app
+
+      # Fetch, verify, extract and rename every bundled runtime binary into the
+      # packager's binaries directory as `<tool>-<target-triple>[.exe]`.
+      # `--strict` refuses an entry that has no checksum at all.
+      - name: Stage bundled runtime binaries
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # The installer bundles FFmpeg, ffprobe and yt-dlp, so no system FFmpeg
-          # is required to build or package the installer. This line is intentionally
-          # a no-op leftover from before bundling; keep it only so `choco` is not
-          # fetched by accident on windows-latest. Do NOT install FFmpeg here.
-          Write-Host "Windows bundles its own FFmpeg/ffprobe/yt-dlp; no system FFmpeg required."
+          node scripts/fetch-binaries.mjs \
+            --target "$TARGET" \
+            --dest "target/$TARGET/release" \
+            --profile core \
+            --strict
 
+      # The proof: run the app's own resolver next to the staged files. It must
+      # report the required tools as `bundled`, and the FFmpeg build must carry
+      # libass. Anything else fails the release here, not on a user's machine.
+      - name: Prove the app resolves the bundled tools
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          BINARIES_DIR="target/${TARGET}/release"
+          CLIPFARM="$BINARIES_DIR/clipfarm"
+          if [[ "$TARGET" == *windows* ]]; then CLIPFARM="$CLIPFARM.exe"; fi
+          "$CLIPFARM" doctor --json | tee "$BINARIES_DIR/doctor.json"
+          grep -q '"ready": true' "$BINARIES_DIR/doctor.json"
+          grep -q '"source": "bundled"' "$BINARIES_DIR/doctor.json"
+          if grep -q '"libass": true' "$BINARIES_DIR/doctor.json"; then
+            echo "libass present: captions can be burned in"
+          elif [[ "$TARGET" == *apple* ]]; then
+            # The pinned macOS FFmpeg build is not ours to configure; without
+            # libass a rendered clip still exports with an SRT sidecar.
+            echo "::warning::this macOS FFmpeg has no libass; captions ship as an SRT sidecar"
+          else
+            echo "ERROR: the bundled FFmpeg has no libass"
+            exit 1
+          fi
 
       - name: Version from tag
         id: version
         shell: bash
         run: |
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            # v0.2.0 -> 0.2.0
             ver="${GITHUB_REF_NAME#v}"
           else
             ver="0.0.0-dev"
@@ -274,14 +155,23 @@ jobs:
             { path = "clipfarm" },
           PACKAGER_EOF
 
-          # Add external binaries to the config with their triple-suffixed names.
-          # These files are placed into the binaries-dir by the "Bundle runtime
-          # dependencies" step above.
+          # The staged runtime binaries, with their triple-suffixed names. This is
+          # cargo-packager's equivalent of Tauri's bundle.externalBin.
           for name in ffmpeg ffprobe yt-dlp; do
             echo "            { path = \"${name}-${TARGET}\" }," >> Packager.toml
           done
-          # Close the binaries array.
           echo "          ]" >> Packager.toml
+
+          # Licence notices for the bundled open-source binaries, plus the record
+          # of exactly which release each one came from.
+          cat >> Packager.toml << PACKAGER_EOF
+          resources = [
+            { src = "licenses/FFMPEG-LICENSE.md", target = "licenses/FFMPEG-LICENSE.md" },
+            { src = "licenses/THIRD-PARTY.md", target = "licenses/THIRD-PARTY.md" },
+            { src = "${BINARIES_DIR}/clipfarm-binaries.json", target = "licenses/clipfarm-binaries.json" },
+          ]
+          PACKAGER_EOF
+
           cat Packager.toml
 
           cargo packager --release \
@@ -308,24 +198,50 @@ jobs:
             echo "Binaries directory not found: $BINARIES_DIR"
           fi
           echo
+          echo '=== Doctor report ==='
+          cat "$BINARIES_DIR/doctor.json" 2>/dev/null || echo 'doctor.json not found'
+          echo
           echo "Package version: ${{ steps.version.outputs.version }}"
           echo "GitHub ref: ${{ github.ref }}"
           echo "Is tag: ${{ startsWith(github.ref, 'refs/tags/') }}"
 
       - name: Rebuild .deb with dpkg-deb (cargo-packager ar header fix)
         if: matrix.formats == 'deb'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          STAGING=$(find crates/clipfarm-app/dist/.cargo-packager/deb dist/.cargo-packager/deb -type d -name "*amd64*" -o -name "*$(echo ${{ matrix.target }} | tr '-' '_')*" 2>/dev/null | head -1)
+          ARCH=$(echo "$TARGET" | cut -d- -f1)
+          STAGING=$(find crates/clipfarm-app/dist/.cargo-packager/deb dist/.cargo-packager/deb -type d -name "*${ARCH}*" 2>/dev/null | head -1)
           if [ -z "$STAGING" ]; then echo "ERROR: staging dir not found"; exit 1; fi
           echo "Staging: $STAGING"
+          # The bundled binaries and licence notices are already inside the staging
+          # tree, so the rebuilt package keeps them.
+          ls -la "$STAGING/data/usr/bin" || true
           mkdir -p rebuilt/DEBIAN
           cp "$STAGING/control/control" rebuilt/DEBIAN/
           cp "$STAGING/control/md5sums" rebuilt/DEBIAN/
           cp -r "$STAGING/data" rebuilt/
           dpkg-deb --build rebuilt dist/clipfarm-${{ matrix.target }}.deb
-          # Remove the raw cargo-packager .deb so only the dpkg-deb-rebuilt
-          # package is uploaded (avoids shipping two .debs with similar names).
           rm -f dist/clipfarm-app_*.deb
+
+      # Do not trust the packager config: look inside the finished package. If a
+      # runtime binary or a licence notice is missing, this fails here instead of
+      # on the first clip someone tries on a fresh install.
+      - name: Check the .deb carries the bundled binaries
+        if: matrix.formats == 'deb'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          DEB=$(ls dist/*.deb | head -1)
+          echo "Inspecting $DEB"
+          dpkg-deb -c "$DEB" | tee deb-contents.txt
+          grep -qE "usr/bin/ffmpeg-${TARGET}$" deb-contents.txt
+          grep -qE "usr/bin/ffprobe-${TARGET}$" deb-contents.txt
+          grep -qE "usr/bin/yt-dlp-${TARGET}$" deb-contents.txt
+          grep -q "FFMPEG-LICENSE.md" deb-contents.txt
 
       - name: Guard for non-tag runs
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

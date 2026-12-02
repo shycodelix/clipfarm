@@ -22,7 +22,7 @@ long VOD ──► speech/VAD ──► clip planning ──► review ──┬
 
 | Platform | Link |
 | --- | --- |
-| **macOS** (Apple silicon & Intel, `.dmg`) | _Coming soon_ — queued in CI (macOS runners unavailable at the moment; FFmpeg will be bundled once a macOS static source is pinned) |
+| **macOS** (Apple silicon & Intel, `.dmg`) | built by CI when a macOS runner is available (unsigned until signing secrets are set); FFmpeg, ffprobe and yt-dlp are bundled |
 | **Windows** (NSIS installer, `.exe`) | [clipfarm-app_0.2.1_x64-setup.exe](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-app_0.2.1_x64-setup.exe) |
 | **Linux** (Debian/Ubuntu, `.deb`) | [clipfarm-x86_64-unknown-linux-gnu.deb](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-x86_64-unknown-linux-gnu.deb) |
 
@@ -30,16 +30,20 @@ Past releases are in [Releases](https://github.com/shycodelix/clipfarm/releases)
 
 ### What the installers include
 
-Each installer ships the **`clipfarm`** CLI as well as the desktop app. Linux and Windows
-also bundle the runtime dependencies so most users do not install anything else by hand:
+Each installer ships the **`clipfarm`** CLI, the desktop app, and the runtime binaries a
+clip needs, so nobody installs FFmpeg, edits `PATH` or hits "FFmpeg not detected":
 
-- **Windows** — CLI added to PATH during install; Start menu and Desktop shortcuts;
-  built-in uninstaller. FFmpeg, ffprobe and yt-dlp ship inside the install.
+- **Windows** — CLI next to the app; Start menu and Desktop shortcuts; built-in
+  uninstaller. FFmpeg, ffprobe and yt-dlp ship inside the install.
 - **Linux** — CLI at `/usr/bin/clipfarm` (and `/usr/bin/clipfarm-app`); desktop entry.
-  FFmpeg, ffprobe and yt-dlp ship inside the package and are on PATH after install.
-- **macOS** — CLI lives inside the `.app` bundle at `clipfarm.app/Contents/MacOS/clipfarm`
-  (run it from Terminal, or add a symlink). FFmpeg is not yet bundled; install it with
-  Homebrew (`brew install ffmpeg`) for now.
+  FFmpeg, ffprobe and yt-dlp ship inside the package next to the app binaries.
+- **macOS** — the `.app` bundle carries the CLI, FFmpeg, ffprobe and yt-dlp in
+  `clipfarm.app/Contents/MacOS/`, plus the licence notices in `Contents/Resources/`.
+
+The bundled binaries are pinned, SHA-256-verified against the upstream release
+checksums where the project publishes them, and the app resolves them before `PATH`.
+`clipfarm doctor` prints the path and origin of every tool; see
+[docs/BINARIES.md](docs/BINARIES.md) for the staging, packaging and resolution contract.
 
 ## Screenshots
 
@@ -88,21 +92,29 @@ Both rooms in both palettes, rendered from the real app (headless Linux, 1440×9
 
 | Tool | Needed? | Notes |
 | --- | --- | --- |
-| **FFmpeg + ffprobe** | required | Bundled in the Linux + Windows installers (pinned GPL static build with libass for captions). On macOS, `brew install ffmpeg` until a bundled macOS build is available. |
-| **yt-dlp** | for URLs | Bundled in the Linux + Windows installers. On macOS, `brew install yt-dlp` until bundled.
-| **whisper.cpp** | optional | Word-level captions. Without it clipfarm runs VAD-only. Needs a `ggml-*.bin` model. |
-| **Ollama** (or any loopback OpenAI-ish JSON endpoint) | optional | Local title/refine assistance. Off by default. |
+| **FFmpeg + ffprobe** | required | Bundled in every installer (Windows, Linux and macOS; pinned GPL static build with libass for captions). Only a source build needs its own. |
+| **yt-dlp** | for URLs | Bundled in every installer. |
+| **whisper.cpp** | optional | Word-level captions. Without it clipfarm runs VAD-only. Needs a `ggml-*.bin` model in `<data>/models`. |
+| **Ollama** (or any loopback OpenAI-ish JSON endpoint) | optional | Local title/refine assistance. Off by default; detected, never bundled. |
 | **Rust 1.80+** | build only | `rustup` installs it. |
 
-If you use the installers above, FFmpeg, ffprobe and yt-dlp are already bundled — no manual install needed. For building from source or on macOS, install FFmpeg:
+If you use the installers above, FFmpeg, ffprobe and yt-dlp are already bundled — no manual install needed. A source build (and, on the host, the test suite) still uses the system FFmpeg:
 
 ```bash
 # macOS
 brew install ffmpeg
-# Windows (only if not using the installer)
+# Windows
 winget install Gyan.FFmpeg        # or: choco install ffmpeg
-# Debian / Ubuntu (only if not using the .deb)
+# Debian / Ubuntu
 sudo apt install ffmpeg
+```
+
+To build installers from a checkout, stage the bundled binaries first (one command,
+no dependencies beyond Node 18):
+
+```bash
+node scripts/fetch-binaries.mjs --target $TARGET --dest target/$TARGET/release
+# or: pnpm binaries:fetch / npm run binaries:fetch
 ```
 
 ### Use the CLI
@@ -118,6 +130,14 @@ cargo run --release -p clipfarm-cli -- clips <project-id>
 cargo run --release -p clipfarm-cli -- refine <project-id> 1 "make it 30 seconds, tighter"
 cargo run --release -p clipfarm-cli -- export <project-id> 1 --raw
 cargo run --release -p clipfarm-cli -- export <project-id> 1
+
+# Every clip in one go, and one exact frame to check a cut
+cargo run --release -p clipfarm-cli -- export-all <project-id>
+cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
+
+# Whisper weights on demand, and a portable copy of the tools you already have
+cargo run --release -p clipfarm-cli -- models --download
+cargo run --release -p clipfarm-cli -- repair
 ```
 
 The first run prints the project id. Everything lands in the clipfarm data directory
@@ -152,7 +172,7 @@ GitHub Releases:
 
 | Platform | Format | Notes |
 | --- | --- | --- |
-| macOS | `.dmg` | Apple silicon and Intel; FFmpeg recommended via Homebrew |
+| macOS | `.dmg` | Apple silicon and Intel; FFmpeg, ffprobe and yt-dlp bundled |
 | Windows | NSIS `.exe` | Per-user installer with Start menu/Desktop shortcuts and an uninstaller |
 | Linux | `.deb` | System package with a desktop entry |
 
@@ -253,26 +273,40 @@ Environment variables win over `config.json`:
 | Variable | Purpose |
 | --- | --- |
 | `CLIPFARM_HOME` | Data directory |
-| `CLIPFARM_FFMPEG`, `CLIPFARM_FFPROBE` | Explicit binary paths |
+| `CLIPFARM_FFMPEG`, `CLIPFARM_FFPROBE` | Explicit binary paths (`…_PATH` also works); win over the bundled copy |
 | `CLIPFARM_YTDLP` | yt-dlp path |
-| `CLIPFARM_WHISPER` | whisper.cpp CLI (`whisper-cli` or `main`) |
+| `CLIPFARM_WHISPER` | whisper.cpp CLI (`whisper-cli`, `whisper-cpp` or `main`) |
 | `CLIPFARM_WHISPER_MODEL` | `ggml-base.en.bin`, `ggml-small.en.bin`, … |
+| `CLIPFARM_OLLAMA` | Portable `ollama` binary (the service is normally machine-wide) |
 | `OLLAMA_HOST` | Local assistant endpoint (loopback only) |
 | `CLIPFARM_LLM_MODEL` | Model name, default `llama3.2` |
+
+Without an override, every tool resolves as **bundled copy → `<data>/bin` → `PATH`**.
+`clipfarm doctor --json` shows each resolved path, its origin, and every candidate it
+checked.
 
 ## Tests
 
 ```bash
 cargo fmt --check
-cargo test --workspace            # 36 unit tests + engine tests
+cargo test --workspace            # unit tests + engine tests
+
+# Binary resolution: override → bundled → <data>/bin → PATH, no FFmpeg needed
+cargo test -p clipfarm-core --test binary_resolution
 
 # Real FFmpeg pipeline: ingest → VAD → plan → thumbnails → raw + 1080×1920 export
 CLIPFARM_TEST_FFMPEG=/path/to/ffmpeg cargo test -p clipfarm-core --test ffmpeg_pipeline -- --nocapture
 ```
 
-The integration test generates a 36-second 720p fixture with alternating speech and
-silence, proves every planned clip is ≤60s, checks thumbnails, exports a raw trim and a
-1080×1920 render, and asserts a 61-second clip is rejected.
+The resolution test builds temp directories with fake `ffmpeg-<triple>` sidecars and
+proves the search order, so "FFmpeg not detected" regressions fail in CI. The pipeline
+test generates a 36-second 720p fixture with alternating speech and silence, proves every
+planned clip is ≤60s, checks thumbnails, exports a raw trim and a 1080×1920 render, and
+asserts a 61-second clip is rejected.
+
+CI also stages the real bundled binaries for `x86_64-unknown-linux-gnu` and runs the
+resolver next to them, which is the same check the release workflow does before
+packaging.
 
 The desktop UI is compile-checked in CI. Headless Linux runners cannot open a window,
 so the UI needs a manual visual pass on a machine with a display (see the honest status
@@ -291,8 +325,13 @@ in [docs/PLATFORM.md](docs/PLATFORM.md#verification-status)).
   in-point. Use a rendered clip when frame accuracy matters.
 - **Captions need libass.** Without it, rendered clips still export and an `.srt`
   sidecar is written.
-- **Previewing a cut renders a small file and opens it in your system player.** There
-  is no in-app, frame-accurate video preview yet; that is the next milestone.
+- **Previewing a cut is a frame, not a player.** `clipfarm frame <project> <clip> --at 4.5`
+  extracts that exact frame from the source (`-ss` before `-i`, so it is frame-accurate)
+  and writes a PNG. A scrubbable in-app player is the next milestone.
+- **yt-dlp is updated by replacing the bundled copy, not from inside the app yet.** The
+  pinned release is verified in CI; an in-app updater needs its `SHA2-256SUMS` parsed and
+  hashed in Rust first. `clipfarm repair` copies the tools you already have into
+  `<data>/bin`, so a moved or upgraded app keeps working.
 - **Mobile is not shipped.** The core is portable, but the desktop UI and binary
   dependencies are not. See [docs/PLATFORM.md](docs/PLATFORM.md#mobile-feasibility).
 
@@ -304,14 +343,20 @@ clipfarm/
 ├─ build/icon.png              app icon (generated by scripts/make-icon.py)
 ├─ crates/
 │  ├─ clipfarm-core/           engine: ingest, VAD, whisper, planning, metadata,
-│  │                           trends, refine, FFmpeg export, project store
+│  │  │                        trends, refine, FFmpeg export, project store
+│  │  └─ src/binaries.rs       the one place a tool path is decided
 │  ├─ clipfarm-cli/            `clipfarm` command line
 │  └─ clipfarm-app/            Rust desktop UI (egui/eframe)
 ├─ docs/
 │  ├─ ARCHITECTURE.md          data flow, invariants, extension points
+│  ├─ BINARIES.md              binary staging, packaging and resolution contract
 │  └─ PLATFORM.md              packaging, OS prerequisites, mobile feasibility
-├─ .github/workflows/          CI and installer builds
-└─ scripts/make-icon.py
+├─ licenses/                   notices for the bundled FFmpeg/ffprobe/yt-dlp
+├─ scripts/
+│  ├─ binaries.manifest.json   pinned versions, assets and checksum sources
+│  ├─ fetch-binaries.mjs       stage + verify + triple-rename the bundled binaries
+│  └─ make-icon.py
+└─ .github/workflows/          CI and installer builds
 ```
 
 ## Credits

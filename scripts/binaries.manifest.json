@@ -1,0 +1,296 @@
+{
+  "$comment": "Pinned sources for the runtime binaries clipfarm stages into its native installers. Every entry is fetched by scripts/fetch-binaries.mjs, verified, renamed to `<tool>-<target-triple>[.exe]` and written to the packager's binaries directory. Bump a version here, rerun `node scripts/fetch-binaries.mjs --target <triple>`, and commit the manifest change.",
+  "schema": 1,
+  "profiles": {
+    "core": "FFmpeg + ffprobe + yt-dlp: everything one clip needs.",
+    "full": "The core trio plus whisper.cpp and Ollama where an upstream binary exists."
+  },
+  "targets": {
+    "x86_64-unknown-linux-gnu": { "os": "linux", "exeSuffix": "" },
+    "aarch64-unknown-linux-gnu": { "os": "linux", "exeSuffix": "" },
+    "x86_64-pc-windows-msvc": { "os": "windows", "exeSuffix": ".exe" },
+    "aarch64-apple-darwin": { "os": "macos", "exeSuffix": "" },
+    "x86_64-apple-darwin": { "os": "macos", "exeSuffix": "" }
+  },
+  "entries": [
+    {
+      "id": "ffmpeg-linux-x64",
+      "tool": "ffmpeg",
+      "targets": ["x86_64-unknown-linux-gnu"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "github-release",
+        "repo": "FFmpeg-Builds/FFmpeg-Builds",
+        "release": "latest",
+        "assetPatterns": [
+          "^ffmpeg-n[0-9.]+-latest-linux64-gpl(-[0-9.]+)?\\.tar\\.xz$",
+          "^ffmpeg-master-latest-linux64-gpl\\.tar\\.xz$"
+        ],
+        "checksumsUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+        "format": "tar.xz",
+        "member": "bin/ffmpeg"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "libass" }
+    },
+    {
+      "id": "ffprobe-linux-x64",
+      "tool": "ffprobe",
+      "targets": ["x86_64-unknown-linux-gnu"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "github-release",
+        "repo": "FFmpeg-Builds/FFmpeg-Builds",
+        "release": "latest",
+        "assetPatterns": [
+          "^ffmpeg-n[0-9.]+-latest-linux64-gpl(-[0-9.]+)?\\.tar\\.xz$",
+          "^ffmpeg-master-latest-linux64-gpl\\.tar\\.xz$"
+        ],
+        "checksumsUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+        "format": "tar.xz",
+        "member": "bin/ffprobe"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "ffprobe version" }
+    },
+    {
+      "id": "ffmpeg-linux-arm64",
+      "tool": "ffmpeg",
+      "targets": ["aarch64-unknown-linux-gnu"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "github-release",
+        "repo": "FFmpeg-Builds/FFmpeg-Builds",
+        "release": "latest",
+        "assetPatterns": [
+          "^ffmpeg-n[0-9.]+-latest-linuxarm64-gpl(-[0-9.]+)?\\.tar\\.xz$",
+          "^ffmpeg-master-latest-linuxarm64-gpl\\.tar\\.xz$"
+        ],
+        "checksumsUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+        "format": "tar.xz",
+        "member": "bin/ffmpeg"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "libass" }
+    },
+    {
+      "id": "ffprobe-linux-arm64",
+      "tool": "ffprobe",
+      "targets": ["aarch64-unknown-linux-gnu"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "github-release",
+        "repo": "FFmpeg-Builds/FFmpeg-Builds",
+        "release": "latest",
+        "assetPatterns": [
+          "^ffmpeg-n[0-9.]+-latest-linuxarm64-gpl(-[0-9.]+)?\\.tar\\.xz$",
+          "^ffmpeg-master-latest-linuxarm64-gpl\\.tar\\.xz$"
+        ],
+        "checksumsUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+        "format": "tar.xz",
+        "member": "bin/ffprobe"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "ffprobe version" }
+    },
+    {
+      "id": "ffmpeg-windows-x64",
+      "tool": "ffmpeg",
+      "targets": ["x86_64-pc-windows-msvc"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "github-release",
+        "repo": "FFmpeg-Builds/FFmpeg-Builds",
+        "release": "latest",
+        "assetPatterns": [
+          "^ffmpeg-n[0-9.]+-latest-win64-gpl(-[0-9.]+)?\\.zip$",
+          "^ffmpeg-master-latest-win64-gpl\\.zip$"
+        ],
+        "checksumsUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+        "format": "zip",
+        "member": "bin/ffmpeg.exe"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "libass" }
+    },
+    {
+      "id": "ffprobe-windows-x64",
+      "tool": "ffprobe",
+      "targets": ["x86_64-pc-windows-msvc"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "github-release",
+        "repo": "FFmpeg-Builds/FFmpeg-Builds",
+        "release": "latest",
+        "assetPatterns": [
+          "^ffmpeg-n[0-9.]+-latest-win64-gpl(-[0-9.]+)?\\.zip$",
+          "^ffmpeg-master-latest-win64-gpl\\.zip$"
+        ],
+        "checksumsUrl": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+        "format": "zip",
+        "member": "bin/ffprobe.exe"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "ffprobe version" }
+    },
+    {
+      "id": "ffmpeg-macos-arm64",
+      "tool": "ffmpeg",
+      "targets": ["aarch64-apple-darwin"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "verification": "immutable-release",
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffmpeg-darwin-arm64",
+        "format": "binary"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "ffmpeg version" }
+    },
+    {
+      "id": "ffprobe-macos-arm64",
+      "tool": "ffprobe",
+      "targets": ["aarch64-apple-darwin"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "verification": "immutable-release",
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffprobe-darwin-arm64",
+        "format": "binary"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "ffprobe version" }
+    },
+    {
+      "id": "ffmpeg-macos-x64",
+      "tool": "ffmpeg",
+      "targets": ["x86_64-apple-darwin"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "verification": "immutable-release",
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffmpeg-darwin-x64",
+        "format": "binary"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "ffmpeg version" }
+    },
+    {
+      "id": "ffprobe-macos-x64",
+      "tool": "ffprobe",
+      "targets": ["x86_64-apple-darwin"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "verification": "immutable-release",
+      "license": "licenses/FFMPEG-LICENSE.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/descriptinc/ffmpeg-ffprobe-static/releases/download/b6.1.2-rc.1/ffprobe-darwin-x64",
+        "format": "binary"
+      },
+      "verify": { "args": ["-hide_banner", "-version"], "contains": "ffprobe version" }
+    },
+    {
+      "id": "yt-dlp-linux-x64",
+      "tool": "yt-dlp",
+      "targets": ["x86_64-unknown-linux-gnu"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/THIRD-PARTY.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_linux",
+        "checksumsUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS",
+        "format": "binary"
+      },
+      "verify": { "args": ["--version"], "contains": "2026.11.23" }
+    },
+    {
+      "id": "yt-dlp-linux-arm64",
+      "tool": "yt-dlp",
+      "targets": ["aarch64-unknown-linux-gnu"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/THIRD-PARTY.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_linux_aarch64",
+        "checksumsUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS",
+        "format": "binary"
+      },
+      "verify": { "args": ["--version"], "contains": "2026.11.23" }
+    },
+    {
+      "id": "yt-dlp-windows-x64",
+      "tool": "yt-dlp",
+      "targets": ["x86_64-pc-windows-msvc"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/THIRD-PARTY.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
+        "checksumsUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS",
+        "format": "binary"
+      },
+      "verify": { "args": ["--version"], "contains": "2026.11.23" }
+    },
+    {
+      "id": "yt-dlp-macos-arm64",
+      "tool": "yt-dlp",
+      "targets": ["aarch64-apple-darwin"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/THIRD-PARTY.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_macos",
+        "checksumsUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS",
+        "format": "binary"
+      },
+      "verify": { "args": ["--version"], "contains": "2026.11.23" }
+    },
+    {
+      "id": "yt-dlp-macos-x64",
+      "tool": "yt-dlp",
+      "targets": ["x86_64-apple-darwin"],
+      "profiles": ["core", "full"],
+      "enabled": true,
+      "license": "licenses/THIRD-PARTY.md",
+      "source": {
+        "type": "url",
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_macos",
+        "checksumsUrl": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/SHA2-256SUMS",
+        "format": "binary"
+      },
+      "verify": { "args": ["--version"], "contains": "2026.11.23" }
+    },
+    {
+      "id": "whisper-linux-x64",
+      "tool": "whisper-cli",
+      "targets": ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"],
+      "profiles": ["full"],
+      "enabled": false,
+      "note": "whisper.cpp v1.9.6 ships no downloadable release binaries (upstream publishes prebuilt artifacts only on nightly `bNNNN` tags). Build it locally and stage it with `node scripts/fetch-binaries.mjs --target <triple> --stage whisper-cli=/path/to/whisper-cli`. Model weights stay in <data>/models, never in the installer.",
+      "license": "licenses/THIRD-PARTY.md"
+    },
+    {
+      "id": "ollama-all",
+      "tool": "ollama",
+      "targets": ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"],
+      "profiles": ["full"],
+      "enabled": false,
+      "note": "Ollama is a machine-wide server with its own installer and multi-hundred-megabyte runtime, and clipfarm only talks to it over loopback. Install it from https://ollama.com/download; the resolver finds `ollama` on PATH or at CLIPFARM_OLLAMA. Enable this entry, pin a release and a checksum file, only if you really want it inside the installer.",
+      "license": "licenses/THIRD-PARTY.md"
+    }
+  ]
+}

@@ -7,7 +7,7 @@ use clipfarm_core::model::{ExportKind, Niche, Platform};
 use clipfarm_core::pipeline;
 use clipfarm_core::project::{self, data_dir};
 use clipfarm_core::refine;
-use clipfarm_core::tools::Tools;
+use clipfarm_core::tools::{self, Tools};
 use clipfarm_core::util::{human_bytes, human_duration};
 use clipfarm_core::{AppConfig, Project, MAX_CLIP_SECONDS};
 
@@ -26,8 +26,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check which local tools clipfarm can use.
-    Doctor,
+    /// Check which local tools clipfarm can use, and where each one was found.
+    Doctor {
+        /// Print the machine-readable preflight report (used by CI).
+        #[arg(long)]
+        json: bool,
+    },
     /// Ingest a file or URL, analyze it, and save a project.
     Ingest {
         /// Local file path or http(s) URL.
@@ -91,6 +95,33 @@ enum Command {
         #[arg(long)]
         niche: Option<String>,
     },
+    /// Export every clip in a project, in order.
+    ExportAll {
+        project: String,
+        /// Raw stream copies instead of rendered shorts.
+        #[arg(long)]
+        raw: bool,
+        #[arg(long, value_enum, default_value_t = QualityArg::Balanced)]
+        quality: QualityArg,
+    },
+    /// Grab one exact frame from a clip, to check a cut without rendering it.
+    Frame {
+        project: String,
+        clip: String,
+        /// Seconds from the clip's in-point.
+        #[arg(long, default_value_t = 0.0)]
+        at: f64,
+        /// Where to write the PNG (default: `<data>/previews/`).
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Show the whisper model, or download it into `<data>/models`.
+    Models {
+        #[arg(long)]
+        download: bool,
+    },
+    /// Copy the tools clipfarm found into `<data>/bin`, so they survive an upgrade.
+    Repair,
     /// Open the desktop app on a project (prints the path in headless builds).
     Open { project: Option<String> },
     /// Where clipfarm keeps projects, exports and config.
@@ -125,7 +156,7 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let config = AppConfig::load();
     match cli.command {
-        Command::Doctor => doctor(&config),
+        Command::Doctor { json } => doctor(&config, json),
         Command::Paths => {
             println!("data      {}", data_dir().display());
             println!("projects  {}", project::projects_dir().display());
@@ -276,6 +307,57 @@ fn run() -> Result<()> {
             println!("    {}\n", outcome.note);
             Ok(())
         }
+        Command::ExportAll {
+            project,
+            raw,
+            quality,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let mut project = project::load_project(&project)?;
+            let kind = if raw {
+                ExportKind::Raw
+            } else {
+                ExportKind::Rendered
+            };
+            let outcomes = clipfarm_core::export_all(
+                &tools,
+                &mut project,
+                kind,
+                quality.into(),
+                &mut |fraction, message| progress("export", fraction, message),
+            )?;
+            for outcome in &outcomes {
+                println!("  ✓ {}", outcome.path.display());
+            }
+            println!(
+                "\n  {} clip(s) exported{}.\n",
+                outcomes.len(),
+                if raw { " as raw trims" } else { " as shorts" }
+            );
+            Ok(())
+        }
+        Command::Frame {
+            project,
+            clip,
+            at,
+            out,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let project = project::load_project(&project)?;
+            let index = pipeline::find_clip_index(&project, &clip)?;
+            let short_id = project.clips[index].id.to_string()[..8].to_string();
+            let output = out.map(std::path::PathBuf::from).unwrap_or_else(|| {
+                data_dir()
+                    .join("previews")
+                    .join(format!("{short_id}-frame.png"))
+            });
+            let path =
+                clipfarm_core::preview_frame(&tools, &project, &project.clips[index], at, &output)?;
+            println!("\n  ✓ frame at {at:.2}s · {}\n", path.display());
+            Ok(())
+        }
+        Command::Models { download } => models_command(download),
+        Command::Repair => repair(&config),
         Command::Open { project } => {
             let hint = project
                 .as_deref()
@@ -336,47 +418,75 @@ fn analyze_project(
     Ok(())
 }
 
-fn doctor(config: &AppConfig) -> Result<()> {
+fn doctor(config: &AppConfig, json: bool) -> Result<()> {
+    let report = tools::check_runtime_dependencies(config);
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if report.ready {
+            return Ok(());
+        }
+        return Err(anyhow::anyhow!(
+            "{} required runtime dependenc{} missing.",
+            report.problems.len(),
+            if report.problems.len() == 1 { "y is" } else { "ies are" }
+        ));
+    }
+
     banner();
     println!("\n  Tool check\n");
-    match Tools::discover(config) {
-        Ok(tools) => {
-            for status in tools.status() {
-                let mark = if status.path.is_some() {
-                    "●"
-                } else if status.required {
-                    "✗"
-                } else {
-                    "○"
-                };
-                println!(
-                    "  {mark} {:<15} {:<42} {}",
-                    status.name,
-                    status
-                        .version
-                        .clone()
-                        .or_else(|| status.path.clone())
-                        .unwrap_or_else(|| "not found".into()),
-                    if status.path.is_some() {
-                        ""
-                    } else {
-                        &status.hint
-                    }
-                );
-            }
-            if tools.supports_subtitles() {
-                println!("\n  ● libass present — captions can be burned in.");
-            } else {
-                println!(
-                    "\n  ○ This FFmpeg has no libass; rendered clips ship with an SRT sidecar instead."
-                );
-            }
-        }
-        Err(error) => {
-            println!("  ✗ {error}");
-            println!("\n  Install FFmpeg, then re-run `clipfarm doctor`.");
-        }
+    for status in &report.tools {
+        let mark = if status.path.is_some() {
+            "●"
+        } else if status.required {
+            "✗"
+        } else {
+            "○"
+        };
+        let detail = match (&status.version, &status.path) {
+            (Some(version), Some(source)) => format!("{version}  ({source})"),
+            (Some(version), None) => version.clone(),
+            (None, Some(source)) => source.clone(),
+            (None, None) => "not found".into(),
+        };
+        println!(
+            "  {mark} {:<15} {:<42} {}",
+            status.name,
+            detail,
+            if status.path.is_some() { "" } else { &status.hint }
+        );
     }
+
+    if report.capabilities.libass {
+        println!("\n  ● libass present — captions can be burned in.");
+    } else {
+        println!("\n  ○ This FFmpeg has no libass; rendered clips ship with an SRT sidecar.");
+    }
+    match &report.capabilities.hardware_encoder {
+        Some(label) => println!("  ● hardware H.264: {label}"),
+        None => println!("  ○ no hardware H.264 here; libx264 does the encoding."),
+    }
+
+    if !report.ready {
+        println!();
+        for problem in &report.problems {
+            println!("  ✗ {problem}");
+        }
+        if !report.searched.is_empty() {
+            println!("\n  Searched:");
+            for path in report.searched.iter().take(10) {
+                println!("    {path}");
+            }
+            if report.searched.len() > 10 {
+                println!("    … and {} more", report.searched.len() - 10);
+            }
+        }
+        println!("\n  See docs/BINARIES.md, or reinstall clipfarm so the bundled copy is present.\n");
+        return Err(anyhow::anyhow!(
+            "FFmpeg and ffprobe are required before clipfarm can cut a clip."
+        ));
+    }
+
     println!(
         "\n  Local AI: {}",
         if config.llm_allowed() {
@@ -386,6 +496,57 @@ fn doctor(config: &AppConfig) -> Result<()> {
         }
     );
     println!("  Data:     {}\n", data_dir().display());
+    Ok(())
+}
+
+fn models_command(download: bool) -> Result<()> {
+    if !download {
+        match clipfarm_core::models::locate() {
+            Some(path) => println!("\n  ● whisper model {}\n", path.display()),
+            None => println!(
+                "\n  ○ No whisper model yet. Run `clipfarm models --download` for {} into {}.\n",
+                clipfarm_core::models::DEFAULT_MODEL,
+                data_dir().join("models").display()
+            ),
+        }
+        return Ok(());
+    }
+    let path = clipfarm_core::models::download(&mut |fraction, message| {
+        progress("model", fraction, message)
+    })?;
+    println!("\n  ✓ whisper model ready · {}\n", path.display());
+    Ok(())
+}
+
+/// Copy the tools that were found into `<data>/bin`, so a working setup stops
+/// depending on where the app happens to live.
+fn repair(config: &AppConfig) -> Result<()> {
+    let mut found = Vec::new();
+    for lookup in [
+        config.locate_ffmpeg(),
+        config.locate_ffprobe(),
+        config.locate_ytdlp(),
+    ] {
+        if let Some(hit) = lookup.found {
+            found.push(hit);
+        }
+    }
+    if found.is_empty() {
+        println!(
+            "\n  Nothing to copy yet. Install the tools (or reinstall clipfarm), \
+             then run `clipfarm repair`.\n"
+        );
+        return Ok(());
+    }
+    let adopted = clipfarm_core::binaries::adopt_all(&found)?;
+    for path in &adopted {
+        println!("  ✓ {}", path.display());
+    }
+    println!(
+        "\n  {} tool(s) copied into {}. Run `clipfarm doctor`.\n",
+        adopted.len(),
+        data_dir().join("bin").display()
+    );
     Ok(())
 }
 

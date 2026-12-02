@@ -10,7 +10,7 @@ use clipfarm_core::observe;
 use clipfarm_core::pipeline;
 use clipfarm_core::project::{self, ProjectSummary};
 use clipfarm_core::refine;
-use clipfarm_core::tools::{ToolStatus, Tools};
+use clipfarm_core::tools::{self, Preflight, Tools};
 use clipfarm_core::trends;
 use clipfarm_core::util::{human_bytes, human_duration};
 use clipfarm_core::AppConfig;
@@ -59,6 +59,7 @@ enum JobEvent {
         warnings: Vec<String>,
     },
     Exported(Box<ExportOutcome>),
+    ModelReady(PathBuf),
     Failed(String),
 }
 
@@ -84,8 +85,9 @@ pub struct ClipfarmApp {
     max_seconds: f64,
 
     config: AppConfig,
-    statuses: Vec<ToolStatus>,
-    tools_error: Option<String>,
+    /// Startup dependency check: every tool, the exact path it resolved to, and
+    /// what the bundled FFmpeg can do. Refreshed from Tuning.
+    preflight: Preflight,
 
     job: Option<Job>,
     rx: Option<Receiver<JobEvent>>,
@@ -108,10 +110,7 @@ pub struct ClipfarmApp {
 impl ClipfarmApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = AppConfig::load();
-        let (statuses, tools_error) = match Tools::discover(&config) {
-            Ok(tools) => (tools.status(), None),
-            Err(error) => (Vec::new(), Some(format!("{error}"))),
-        };
+        let preflight = tools::check_runtime_dependencies(&config);
         let mut app = Self {
             dark: true,
             screen: Screen::Farm,
@@ -126,8 +125,7 @@ impl ClipfarmApp {
             target_clips: 6,
             max_seconds: MAX_CLIP_SECONDS,
             config,
-            statuses,
-            tools_error,
+            preflight,
             job: None,
             rx: None,
             thumbnails: HashMap::new(),
@@ -613,6 +611,14 @@ impl ClipfarmApp {
                     });
                     finished = true;
                 }
+                JobEvent::ModelReady(path) => {
+                    self.recheck();
+                    self.toast(
+                        format!("Whisper model ready: {}", path.display()),
+                        true,
+                    );
+                    finished = true;
+                }
                 JobEvent::Failed(error) => {
                     let category = observe::FailureCategory::from_error_text(&error);
                     self.toast(error, false);
@@ -805,7 +811,7 @@ impl ClipfarmApp {
             );
         }
         ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
-            let (dot, label) = if self.tools_error.is_none() {
+            let (dot, label) = if self.preflight.ready {
                 (p.mint, "engines ready".to_string())
             } else {
                 (p.amber, "engine missing".to_string())
@@ -1697,30 +1703,32 @@ impl ClipfarmApp {
         );
         ui.add_space(14.0);
 
-        if let Some(error) = &self.tools_error {
+        let mut recheck = false;
+        let mut download_model = false;
+        let mut adopt_tools = false;
+        for problem in &self.preflight.problems {
             ui.label(
-                RichText::new(format!("! {error}"))
+                RichText::new(format!("! {}", compact(problem, 300)))
                     .size(12.0)
                     .color(p.amber),
             );
+        }
+        if !self.preflight.problems.is_empty() {
             ui.add_space(6.0);
         }
-        for status in &self.statuses {
+        for status in &self.preflight.tools {
             let good = status.path.is_some();
-            let mark = if good {
-                p.mint
-            } else {
-                p.amber
-            };
+            let mark = if good { p.mint } else { p.amber };
             let mut content = if good {
-                status.version.clone().unwrap_or_else(|| {
-                    status.path.clone().unwrap_or_else(|| "found".into())
-                })
+                status
+                    .version
+                    .clone()
+                    .unwrap_or_else(|| status.path.clone().unwrap_or_else(|| "found".into()))
             } else {
                 status.path.clone().unwrap_or_else(|| "missing".into())
             };
             if let Some(source) = status.source {
-                content = format!("{}  ({})", content, source);
+                content = format!("{}  ({})", compact(&content, 96), source);
             }
             theme::flat_frame(p).show(ui, |ui| {
                 ui.set_width(ui.available_width().min(880.0));
@@ -1730,9 +1738,34 @@ impl ClipfarmApp {
                     ui.label(RichText::new(content).size(11.0).color(p.muted));
                 });
                 if !good {
-                    ui.label(RichText::new(&status.hint).size(10.5).color(p.faint));
+                    ui.label(RichText::new(compact(&status.hint, 240)).size(10.5).color(p.faint));
                 }
             });
+        }
+        ui.horizontal(|ui| {
+            if theme::secondary(ui, p, "Re-check tools").clicked() {
+                recheck = true;
+            }
+            let capabilities = &self.preflight.capabilities;
+            ui.label(
+                RichText::new(format!(
+                    "{} · {}",
+                    if capabilities.libass {
+                        "libass: captions burn in"
+                    } else {
+                        "no libass: SRT sidecar"
+                    },
+                    match &capabilities.hardware_encoder {
+                        Some(label) => format!("encode: {label}"),
+                        None => "encode: libx264 (software)".to_string(),
+                    }
+                ))
+                .size(10.5)
+                .color(p.faint),
+            );
+        });
+        if recheck {
+            self.recheck();
         }
 
         ui.add_space(16.0);
@@ -1740,8 +1773,16 @@ impl ClipfarmApp {
             ui.set_width(ui.available_width().min(880.0));
             theme::kicker(ui, p, "Binary paths (blank = look on PATH)");
             {
-                let bundled = self.statuses.iter().any(|s| s.name == "FFmpeg" && s.source == Some("bundled"));
-                let yt_bundled = self.statuses.iter().any(|s| s.name == "yt-dlp" && s.source == Some("bundled"));
+                let bundled = self
+                    .preflight
+                    .tools
+                    .iter()
+                    .any(|s| s.name == "FFmpeg" && s.source == Some("bundled"));
+                let yt_bundled = self
+                    .preflight
+                    .tools
+                    .iter()
+                    .any(|s| s.name == "yt-dlp" && s.source == Some("bundled"));
                 if bundled {
                     let both = yt_bundled;
                     ui.horizontal(|ui| {
@@ -1781,6 +1822,14 @@ impl ClipfarmApp {
             field(ui, "yt-dlp", &mut self.config.yt_dlp);
             field(ui, "whisper.cpp", &mut self.config.whisper_cli);
             field(ui, "whisper model", &mut self.config.whisper_model);
+            ui.horizontal(|ui| {
+                if theme::secondary(ui, p, "Download ggml-base.en.bin").clicked() {
+                    download_model = true;
+                }
+                if theme::quiet(ui, p, "Copy the tools clipfarm found into <data>/bin").clicked() {
+                    adopt_tools = true;
+                }
+            });
             ui.add_space(10.0);
             theme::kicker(ui, p, "Local model (optional)");
             ui.checkbox(
@@ -1848,19 +1897,19 @@ impl ClipfarmApp {
             if theme::primary(ui, p, "Save tuning").clicked() {
                 match self.config.save() {
                     Ok(()) => {
-                        match Tools::discover(&self.config) {
-                            Ok(tools) => {
-                                self.statuses = tools.status();
-                                self.tools_error = None;
-                            }
-                            Err(error) => self.tools_error = Some(format!("{error}")),
-                        }
+                        self.recheck();
                         self.toast("Saved. The machines have been informed.", true);
                     }
                     Err(error) => self.toast(format!("Could not save: {error}"), false),
                 }
             }
         });
+        if download_model {
+            self.start_model_download();
+        }
+        if adopt_tools {
+            self.adopt_tools();
+        }
 
         ui.add_space(14.0);
         theme::kicker(ui, p, "Where things live");
@@ -1885,13 +1934,131 @@ impl ClipfarmApp {
         }
     }
 
+    /// Re-run the startup check: what the resolver can see, and what the bundled
+    /// FFmpeg can do. Called from Tuning and from the missing-tools banner.
+    fn recheck(&mut self) {
+        self.preflight = tools::check_runtime_dependencies(&self.config);
+    }
+
+    /// Shown above every room while a required binary is missing, so the first
+    /// harvest never fails with "FFmpeg not detected" half-way through.
+    fn health_banner(&mut self, ui: &mut Ui, p: &Palette) {
+        if self.preflight.ready {
+            return;
+        }
+        let mut recheck = false;
+        let mut adopt = false;
+        theme::card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(1020.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("●").size(10.0).color(p.amber));
+                ui.label(
+                    RichText::new("The bundled FFmpeg is not where clipfarm expects it.")
+                        .size(13.0)
+                        .strong()
+                        .color(p.ink),
+                );
+            });
+            for problem in self.preflight.problems.iter().take(2) {
+                ui.label(
+                    RichText::new(compact(problem, 260))
+                        .size(11.0)
+                        .color(p.muted),
+                );
+            }
+            ui.horizontal(|ui| {
+                if theme::secondary(ui, p, "Re-check tools").clicked() {
+                    recheck = true;
+                }
+                if theme::quiet(ui, p, "Copy the tools that already work").clicked() {
+                    adopt = true;
+                }
+                ui.label(
+                    RichText::new("Reinstall clipfarm, or set CLIPFARM_FFMPEG=/path/to/ffmpeg.")
+                        .size(10.5)
+                        .color(p.faint),
+                );
+            });
+        });
+        ui.add_space(10.0);
+        if recheck {
+            self.recheck();
+        }
+        if adopt {
+            self.adopt_tools();
+        }
+    }
+
+    /// Copy the tools that were found into `<data>/bin`, so a moved or upgraded
+    /// app keeps a setup that already worked.
+    fn adopt_tools(&mut self) {
+        let mut found = Vec::new();
+        for lookup in [
+            self.config.locate_ffmpeg(),
+            self.config.locate_ffprobe(),
+            self.config.locate_ytdlp(),
+        ] {
+            if let Some(hit) = lookup.found {
+                found.push(hit);
+            }
+        }
+        if found.is_empty() {
+            self.toast(
+                "Nothing to copy yet: install the tools or reinstall clipfarm.",
+                false,
+            );
+            return;
+        }
+        match clipfarm_core::binaries::adopt_all(&found) {
+            Ok(adopted) => {
+                self.recheck();
+                self.toast(
+                    format!(
+                        "{} tool(s) copied into the clipfarm data folder.",
+                        adopted.len()
+                    ),
+                    true,
+                );
+            }
+            Err(error) => self.toast(format!("Could not copy the tools: {error:#}"), false),
+        }
+    }
+
+    /// Fetch `ggml-base.en.bin` into `<data>/models` on a worker thread, with the
+    /// same progress channel a harvest uses.
+    fn start_model_download(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "Model".into(),
+            stage: "model".into(),
+            message: "asking Hugging Face for ggml-base.en.bin".into(),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+        });
+        std::thread::spawn(move || {
+            let result = clipfarm_core::models::download(&mut |fraction, message| {
+                let _ = tx.send(JobEvent::Progress {
+                    stage: "model".into(),
+                    fraction,
+                    message: message.to_string(),
+                });
+            });
+            let event = match result {
+                Ok(path) => JobEvent::ModelReady(path),
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
+    }
+
     fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette) {
         ui.horizontal(|ui| {
-            let dot = if self.tools_error.is_none() {
-                p.mint
-            } else {
-                p.amber
-            };
+            let dot = if self.preflight.ready { p.mint } else { p.amber };
             ui.label(RichText::new("●").size(9.0).color(dot));
             ui.label(
                 RichText::new(if self.job.is_some() {
@@ -2058,6 +2225,7 @@ impl eframe::App for ClipfarmApp {
             .show(ctx, |ui| {
                 ui.add_space(8.0);
                 self.topbar(ui, &p);
+                self.health_banner(ui, &p);
                 match self.screen {
                     Screen::Clips => self.screen_clips(ui, &p),
                     Screen::Farm => {

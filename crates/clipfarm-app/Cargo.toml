@@ -61,28 +61,38 @@ short-version = "${CARGO_PACKAGER_VERSION}"
 [target.'cfg(linux)'.package.metadata.packager]
 short-version = "${CARGO_PACKAGER_VERSION}"
 
-# Bundled runtime dependencies. The release workflow (.github/workflows/release.yml)
-# fetches and verifies these from upstream, places them into the binaries directory
-# with triple-suffixed names, and generates a Packager.toml that lists them in the
-# `binaries` array so cargo-packager includes them in the installer.
+# Bundled runtime dependencies. The release workflow
+# (.github/workflows/release.yml) runs scripts/fetch-binaries.mjs, which reads
+# scripts/binaries.manifest.json, verifies every download, places it into the
+# binaries directory with triple-suffixed names, and generates a Packager.toml
+# that lists them in the `binaries` array so cargo-packager includes them in the
+# installer.
+#
+# This is cargo-packager's equivalent of Tauri's `bundle.externalBin` and
+# `bundle.resources`; there are no capabilities or permissions to scope because a
+# native app that spawns processes has no IPC surface.
 #
 # The platform conventions for where the packager places each binary:
 #   macOS:   <app>.app/Contents/MacOS/<name>-<triple>
-#   Linux:   usr/bin/<name>-<triple>   (.deb; on install the plain Binary is what
-#            ends up on PATH, so the user-visible name is the plain one)
+#   Linux:   usr/bin/<name>-<triple>   (.deb)
 #   Windows: $INSTDIR/<name>-<triple>.exe   (next to the app .exe)
 #
-# The actual files are fetched and verified in CI from these sources:
-#   - FFmpeg/ffprobe:  BtbN/FFmpeg-Builds pinned release, GPL static build,
-#                       verified against that release's checksums.sha256. Linux and
-#                       Windows only; BtbN does not ship macOS builds.
-#   - yt-dlp:          yt-dlp standalone release, verified against the release
-#                       checksums.
+# Triple-suffixed names are deliberate: /usr/bin/ffmpeg would collide with the
+# distribution's ffmpeg package and make the .deb uninstallable beside it.
 #
-# macOS FFmpeg: BtbN does not ship macOS, so the macOS legs keep the existing
-# Homebrew fallback until a macOS runner is available and a macOS static source is
-# pinned. The runtime resolver (config.rs) already prefers a bundled copy when
-# present, so the macOS path is ready once the binary is supplied.
+# Sources, all pinned in scripts/binaries.manifest.json:
+#   - FFmpeg/ffprobe:  FFmpeg-Builds/FFmpeg-Builds GPL static builds for Linux
+#                       and Windows, verified against that release's
+#                       checksums.sha256; descriptinc/ffmpeg-ffprobe-static for
+#                       macOS (pinned immutable release, no published checksums).
+#   - yt-dlp:          the standalone release, verified against SHA2-256SUMS.
+#   - whisper.cpp / Ollama: present in the manifest but disabled — see
+#                       licenses/THIRD-PARTY.md for why, and docs/BINARIES.md for
+#                       how to stage either one.
+#
+# The runtime resolver (crates/clipfarm-core/src/binaries.rs) prefers these
+# bundled copies, then <data>/bin, then PATH; `clipfarm doctor` shows what it
+# found and where.
 #
 # NOTE: externalBinaries is NOT used directly because cargo-packager 0.11.x does
 # not resolve those names relative to --binaries-dir. Instead, the release workflow

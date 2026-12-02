@@ -394,6 +394,102 @@ pub fn record_export(clip: &mut Clip, outcome: &ExportOutcome) {
     clip.status = crate::model::ClipStatus::Exported;
 }
 
+/// Grab one exact frame, so a cut can be checked without rendering the whole
+/// clip. `at_seconds` is measured from the clip's in-point; the frame comes from
+/// the source media, so it is the real frame and not the nearest keyframe.
+pub fn preview_frame(
+    tools: &Tools,
+    project: &Project,
+    clip: &Clip,
+    at_seconds: f64,
+    output: &Path,
+) -> Result<PathBuf> {
+    let source = project
+        .source
+        .as_ref()
+        .ok_or_else(|| anyhow!("This project has no source media."))?;
+    if !source.path.is_file() {
+        return Err(anyhow!(
+            "Source media moved or disappeared: {}",
+            source.path.display()
+        ));
+    }
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let at = (clip.start + at_seconds.clamp(0.0, clip.duration())).max(0.0);
+    let args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-y".into(),
+        "-ss".into(),
+        format!("{at:.3}"),
+        "-i".into(),
+        source.path.display().to_string(),
+        "-frames:v".into(),
+        "1".into(),
+        "-vf".into(),
+        "scale='min(1080,iw)':-2".into(),
+        "-q:v".into(),
+        "2".into(),
+        output.display().to_string(),
+    ];
+    media::run_ffmpeg_with_progress(tools, &args, clip.duration(), &mut |_fraction, _message| {})?;
+    if !output.is_file() {
+        return Err(anyhow!(
+            "FFmpeg wrote no frame. Is there a picture at {at:.2}s?"
+        ));
+    }
+    Ok(output.to_path_buf())
+}
+
+/// Export every clip in order, saving after each one, so a failure half-way still
+/// leaves the project record honest. Overall progress is reported per clip.
+pub fn export_all(
+    tools: &Tools,
+    project: &mut Project,
+    kind: ExportKind,
+    quality: Quality,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<Vec<ExportOutcome>> {
+    let total = project.clips.len();
+    if total == 0 {
+        return Err(anyhow!("This project has no clips yet."));
+    }
+    let ids: Vec<uuid::Uuid> = project.clips.iter().map(|clip| clip.id).collect();
+    let mut outcomes = Vec::new();
+    for (index, id) in ids.iter().enumerate() {
+        let clip = project
+            .clips
+            .iter()
+            .find(|clip| clip.id == *id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Clip {id} disappeared mid-export."))?;
+        let output = crate::pipeline::export_path(project, &clip, index, kind);
+        let options = ExportOptions {
+            kind,
+            output,
+            quality,
+        };
+        let overall = |fraction: f32| (index as f32 + fraction) / total as f32;
+        let mut report = |fraction: f32, message: &str| progress(overall(fraction), message);
+        let outcome = export_clip(tools, project, &clip, &options, &mut report)?;
+        if let Some(slot) = project.clips.iter_mut().find(|clip| clip.id == *id) {
+            record_export(slot, &outcome);
+        }
+        if let Err(error) = crate::project::save_project(project) {
+            progress(
+                overall(1.0),
+                &format!("exported, but could not save: {error}"),
+            );
+        }
+        outcomes.push(outcome);
+    }
+    progress(1.0, "every clip is out");
+    Ok(outcomes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

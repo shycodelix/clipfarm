@@ -4,14 +4,16 @@ use std::process::{Command, Stdio};
 use anyhow::{anyhow, Context, Result};
 use serde::Serialize;
 
+use crate::binaries::{self, BinarySource, Lookup};
 use crate::config::AppConfig;
 use crate::util::{run_with_timeout, which};
 
 /// Where an external tool was found. Used by the UI to show whether clipfarm is
-/// using a bundled copy or a user/PATH install.
+/// using a bundled copy, a managed sidecar, or a user/PATH install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolSource {
     Bundled,
+    Managed,
     Path,
     Config,
 }
@@ -20,18 +22,75 @@ impl ToolSource {
     pub fn label(self) -> &'static str {
         match self {
             ToolSource::Bundled => "bundled",
+            ToolSource::Managed => "managed",
             ToolSource::Path => "PATH",
             ToolSource::Config => "config",
         }
     }
 }
 
+impl From<BinarySource> for ToolSource {
+    fn from(source: BinarySource) -> Self {
+        match source {
+            BinarySource::Override => ToolSource::Config,
+            BinarySource::Bundled => ToolSource::Bundled,
+            BinarySource::Managed => ToolSource::Managed,
+            BinarySource::Path => ToolSource::Path,
+        }
+    }
+}
 
-/// Discovered external tools. FFmpeg and ffprobe are required; yt-dlp, whisper.cpp
-/// and the local LLM endpoint are optional.
+/// Every binary the resolver looked for, with the origin. Lookups keep the paths
+/// that were tried, so a missing tool explains itself instead of failing later.
+#[derive(Debug, Clone, Default)]
+pub struct Inventory {
+    pub ffmpeg: Lookup,
+    pub ffprobe: Lookup,
+    pub yt_dlp: Lookup,
+    pub whisper: Lookup,
+    pub whisper_model: Option<PathBuf>,
+    pub ollama: Lookup,
+}
+
+impl Inventory {
+    pub fn locate(config: &AppConfig) -> Self {
+        Self {
+            ffmpeg: config.locate_ffmpeg(),
+            ffprobe: config.locate_ffprobe(),
+            yt_dlp: config.locate_ytdlp(),
+            whisper: config.locate_whisper(),
+            whisper_model: config.resolve_whisper_model(),
+            ollama: config.locate_ollama(),
+        }
+    }
+
+    /// Every candidate path that was checked, for `clipfarm doctor --json`.
+    pub fn searched(&self) -> Vec<String> {
+        let mut paths: Vec<String> = Vec::new();
+        for lookup in [
+            &self.ffmpeg,
+            &self.ffprobe,
+            &self.yt_dlp,
+            &self.whisper,
+            &self.ollama,
+        ] {
+            for candidate in &lookup.tried {
+                let text = candidate.display().to_string();
+                if !paths.contains(&text) {
+                    paths.push(text);
+                }
+            }
+        }
+        paths
+    }
+}
+
+/// Discovery result. FFmpeg and ffprobe are required; yt-dlp, whisper.cpp and
+/// the local LLM are optional.
 ///
-/// The app prefers its own bundled copy when present (shipped inside the installer
-/// on Linux, Windows and macOS), then an explicit config path, then PATH.
+/// The app prefers its own bundled copy when present (shipped inside the
+/// installer on Linux, Windows and macOS), then `<data>/bin`, then an explicit
+/// config path, then PATH — all decided by `crate::binaries`.
 #[derive(Debug, Clone)]
 pub struct Tools {
     pub ffmpeg: PathBuf,
@@ -40,10 +99,14 @@ pub struct Tools {
     pub ffprobe_source: ToolSource,
     pub yt_dlp: Option<(PathBuf, ToolSource)>,
     pub whisper_cli: Option<PathBuf>,
+    pub whisper_source: Option<ToolSource>,
     pub whisper_model: Option<PathBuf>,
+    pub ollama: Option<(PathBuf, ToolSource)>,
     pub llm_endpoint: String,
     pub llm_model: String,
     pub llm_enabled: bool,
+    /// What the resolver saw, kept so status and diagnostics need no re-scan.
+    pub inventory: Inventory,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,141 +116,126 @@ pub struct ToolStatus {
     pub version: Option<String>,
     pub required: bool,
     pub hint: String,
-    /// Where the tool was found: "bundled", "PATH", "config", or empty when
-    /// unknown. Shown in the Tuning screen next to the tool name.
-    #[serde(skip)]
+    /// Where the tool was found: "bundled", "managed", "PATH", "config", or
+    /// empty when it is missing. Shown in the Tuning screen next to the name.
     pub source: Option<&'static str>,
+}
+
+/// What the bundled FFmpeg was probed for. Surfaced before a render starts so a
+/// caption-less or software-only build is visible, not a mid-export surprise.
+#[derive(Debug, Clone, Serialize)]
+pub struct Capabilities {
+    /// First line of `ffmpeg -version`, when FFmpeg was found.
+    pub ffmpeg_version: Option<String>,
+    /// libass is compiled in, so captions can be burned in.
+    pub libass: bool,
+    /// Best hardware H.264 encoder this machine can actually open.
+    pub hardware_encoder: Option<String>,
+}
+
+impl Default for Capabilities {
+    fn default() -> Self {
+        Self {
+            ffmpeg_version: None,
+            libass: false,
+            hardware_encoder: None,
+        }
+    }
+}
+
+/// The startup dependency check. It never fails: it always returns a report the
+/// UI and `clipfarm doctor --json` can render, including the exact paths that
+/// were tried when something is missing.
+#[derive(Debug, Clone, Serialize)]
+pub struct Preflight {
+    pub ready: bool,
+    pub tools: Vec<ToolStatus>,
+    pub capabilities: Capabilities,
+    /// Actionable sentences for anything *required* that is missing.
+    pub problems: Vec<String>,
+    /// Every candidate path the resolver checked.
+    pub searched: Vec<String>,
+}
+
+/// Run the startup check. `ffmpeg`/`ffprobe` missing is a problem; everything
+/// else is a hint, because clipfarm degrades (VAD-only, no URL ingest) instead of
+/// stopping.
+pub fn check_runtime_dependencies(config: &AppConfig) -> Preflight {
+    let inventory = Inventory::locate(config);
+    let mut problems = Vec::new();
+    for (name, lookup) in [
+        ("ffmpeg", &inventory.ffmpeg),
+        ("ffprobe", &inventory.ffprobe),
+    ] {
+        if lookup.found.is_none() {
+            problems.push(lookup.diagnostic(name));
+        }
+    }
+    Preflight {
+        ready: problems.is_empty(),
+        tools: status_rows(
+            &inventory,
+            &config.llm_endpoint,
+            &config.llm_model,
+            config.llm_allowed(),
+        ),
+        capabilities: capabilities(&inventory),
+        problems,
+        searched: inventory.searched(),
+    }
 }
 
 impl Tools {
     pub fn discover(config: &AppConfig) -> Result<Self> {
-        let ffmpeg = config
-            .resolve_ffmpeg()
-            .ok_or_else(|| anyhow!("FFmpeg was not found. Install it or set CLIPFARM_FFMPEG."))?;
-        let ffprobe = config.resolve_ffprobe().ok_or_else(|| {
-            anyhow!("ffprobe was not found. It ships with FFmpeg; set CLIPFARM_FFPROBE if it is elsewhere.")
-        })?;
-
-        let ffmpeg_source = tool_source(&config.ffmpeg, &ffmpeg, true);
-        let ffprobe_source = tool_source(&config.ffprobe, &ffprobe, true);
-
-        let yt_dlp = match config.resolve_ytdlp() {
-            Some(path) => {
-                let src = tool_source(&config.yt_dlp, &path, false);
-                Some((path, src))
-            }
-            None => None,
-        };
+        let inventory = Inventory::locate(config);
+        let ffmpeg = inventory
+            .ffmpeg
+            .found
+            .clone()
+            .ok_or_else(|| anyhow!("{}", inventory.ffmpeg.diagnostic("ffmpeg")))?;
+        let ffprobe = inventory
+            .ffprobe
+            .found
+            .clone()
+            .ok_or_else(|| anyhow!("{}", inventory.ffprobe.diagnostic("ffprobe")))?;
 
         Ok(Self {
-            ffmpeg,
-            ffmpeg_source,
-            ffprobe,
-            ffprobe_source,
-            yt_dlp,
-            whisper_cli: config.resolve_whisper(),
-            whisper_model: config.whisper_model.clone().filter(|path| path.is_file()),
+            ffmpeg: ffmpeg.path,
+            ffmpeg_source: ffmpeg.source.into(),
+            ffprobe: ffprobe.path,
+            ffprobe_source: ffprobe.source.into(),
+            yt_dlp: inventory
+                .yt_dlp
+                .found
+                .clone()
+                .map(|hit| (hit.path, hit.source.into())),
+            whisper_cli: inventory.whisper.found.as_ref().map(|hit| hit.path.clone()),
+            whisper_source: inventory.whisper.found.as_ref().map(|hit| hit.source.into()),
+            whisper_model: inventory.whisper_model.clone(),
+            ollama: inventory
+                .ollama
+                .found
+                .clone()
+                .map(|hit| (hit.path, hit.source.into())),
             llm_endpoint: config.llm_endpoint.clone(),
             llm_model: config.llm_model.clone(),
             llm_enabled: config.llm_allowed(),
+            inventory,
         })
     }
 
     /// Status for `clipfarm doctor` and the app's tuning screen.
     pub fn status(&self) -> Vec<ToolStatus> {
-        let ffmpeg_version = version_of(&self.ffmpeg, &["-version"]);
-        let ffprobe_version = version_of(&self.ffprobe, &["-version"]);
-        let ffmpeg_tag = tool_tag(&self.ffmpeg_source);
-        let ffprobe_tag = tool_tag(&self.ffprobe_source);
-        let yt_dlp_tag = self
-            .yt_dlp
-            .as_ref()
-            .map(|(_, src)| format!(" ({})", tool_tag(src)));
-        vec![
-            ToolStatus {
-                name: "FFmpeg",
-                path: Some(tool_display(&self.ffmpeg, ffmpeg_tag)),
-                version: ffmpeg_version,
-                required: true,
-                hint: "Bundled in the installer. If missing, install FFmpeg (brew/winget/apt) or set CLIPFARM_FFMPEG.".to_string(),
-                source: Some(ffmpeg_tag),
-            },
-            ToolStatus {
-                name: "ffprobe",
-                path: Some(tool_display(&self.ffprobe, ffprobe_tag)),
-                version: ffprobe_version,
-                required: true,
-                hint: "Bundled with FFmpeg. If missing, reinstall FFmpeg from the same source or set CLIPFARM_FFPROBE.".to_string(),
-                source: Some(ffprobe_tag),
-            },
-            ToolStatus {
-                name: "yt-dlp",
-                path: self.yt_dlp.as_ref().map(|(path, _)| path.display().to_string()),
-                version: self
-                    .yt_dlp
-                    .as_ref()
-                    .and_then(|(path, _)| version_of(path, &["--version"])),
-                required: false,
-                hint: format!(
-                    "Bundled in the installer{}. Update it inside the app, or install from https://github.com/yt-dlp/yt-dlp/releases/latest.",
-                    yt_dlp_tag.as_deref().unwrap_or(""),
-                ),
-                source: self.yt_dlp.as_ref().map(|(_, src)| tool_tag(src)),
-            },
-            ToolStatus {
-                name: "whisper.cpp",
-                path: self
-                    .whisper_cli
-                    .as_ref()
-                    .map(|path| path.display().to_string()),
-                version: self
-                    .whisper_cli
-                    .as_ref()
-                    .and_then(|path| version_of(path, &["--help"]).map(|_| "found".to_string())),
-                required: false,
-                hint: "Optional. Build whisper.cpp (or set CLIPFARM_WHISPER) and download a ggml-*.bin model. Without it, clipfarm runs VAD-only.".to_string(),
-                source: None,
-            },
-            ToolStatus {
-                name: "whisper model",
-                path: self
-                    .whisper_model
-                    .as_ref()
-                    .map(|path| path.display().to_string()),
-                version: None,
-                required: false,
-                hint: "Download ggml-tiny.en.bin or ggml-base.en.bin from the whisper.cpp HuggingFace repo and drop it into the clipfarm data dir, or let the app download it.".to_string(),
-                source: None,
-            },
-            ToolStatus {
-                name: "local LLM",
-                path: if self.llm_enabled {
-                    Some(self.llm_endpoint.clone())
-                } else {
-                    None
-                },
-                version: if self.llm_enabled {
-                    Some(format!("{} (local)", self.llm_model))
-                } else {
-                    None
-                },
-                required: false,
-                hint: "Optional. `ollama pull llama3.2`, then enable it in Tuning. Clipfarm only talks to loopback endpoints.".to_string(),
-                source: None,
-            },
-        ]
+        status_rows(
+            &self.inventory,
+            &self.llm_endpoint,
+            &self.llm_model,
+            self.llm_enabled,
+        )
     }
 
     pub fn supports_subtitles(&self) -> bool {
-        let output = Command::new(&self.ffmpeg)
-            .args(["-hide_banner", "-filters"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output();
-        match output {
-            Ok(output) => String::from_utf8_lossy(&output.stdout).contains(" subtitles "),
-            Err(_) => false,
-        }
+        libass_support(&self.ffmpeg)
     }
 
     /// Pick the best available H.264 encoder. Returns a friendly, human-readable
@@ -197,29 +245,7 @@ impl Tools {
     /// (common in CI/container runners). We probe the chosen encoder with a
     /// trivial encode and fall back to `libx264` when it is not usable.
     pub fn hardware_encoder(&self) -> Option<(&'static str, &'static str)> {
-        let output = Command::new(&self.ffmpeg)
-            .args(["-hide_banner", "-encoders"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let list = String::from_utf8_lossy(&output.stdout);
-        let candidates: [(&str, &str); 4] = [
-            ("h264_videotoolbox", "VideoToolbox (macOS)"),
-            ("h264_nvenc", "NVENC (NVIDIA)"),
-            ("h264_qsv", "Quick Sync (Intel)"),
-            ("h264_amf", "AMF (AMD)"),
-        ];
-        candidates
-            .into_iter()
-            .find(|(encoder, _)| list.contains(encoder))
-            .and_then(|(encoder, label)| {
-                if encoder_is_usable(&self.ffmpeg, encoder) {
-                    Some((encoder, label))
-                } else {
-                    None
-                }
-            })
+        hardware_encoder_of(&self.ffmpeg)
     }
 
     pub fn ffmpeg_version(&self) -> Option<String> {
@@ -240,7 +266,10 @@ impl Tools {
     /// Bundled copy of yt-dlp is present. When `None`, the app can prompt the
     /// user to let it download the standalone yt-dlp for their platform.
     pub fn yt_dlp_is_bundled(&self) -> bool {
-        matches!(self.yt_dlp.as_ref().map(|(_, src)| src), Some(ToolSource::Bundled))
+        matches!(
+            self.yt_dlp.as_ref().map(|(_, src)| src),
+            Some(ToolSource::Bundled)
+        )
     }
 
     /// Run a quick, quiet command, returning trimmed stdout. Handy for probes.
@@ -257,6 +286,169 @@ impl Tools {
         }
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
+}
+
+/// The one place tool rows are built, so the healthy and the broken paths can
+/// never drift apart.
+fn status_rows(
+    inventory: &Inventory,
+    llm_endpoint: &str,
+    llm_model: &str,
+    llm_enabled: bool,
+) -> Vec<ToolStatus> {
+    let ffmpeg = inventory.ffmpeg.found.as_ref();
+    let ffprobe = inventory.ffprobe.found.as_ref();
+    let yt_dlp = inventory.yt_dlp.found.as_ref();
+    let whisper = inventory.whisper.found.as_ref();
+    let ollama = inventory.ollama.found.as_ref();
+
+    let ffmpeg_hint = format!(
+        "Bundled by the installer. If it is missing, {}",
+        inventory.ffmpeg.diagnostic("ffmpeg")
+    );
+    let ffprobe_hint = format!(
+        "Ships with FFmpeg. If it is missing, {}",
+        inventory.ffprobe.diagnostic("ffprobe")
+    );
+
+    vec![
+        ToolStatus {
+            name: "FFmpeg",
+            path: ffmpeg.map(|hit| hit.path.display().to_string()),
+            version: ffmpeg.and_then(|hit| version_of(&hit.path, &["-version"])),
+            required: true,
+            hint: ffmpeg_hint,
+            source: ffmpeg.map(|hit| hit.source.label()),
+        },
+        ToolStatus {
+            name: "ffprobe",
+            path: ffprobe.map(|hit| hit.path.display().to_string()),
+            version: ffprobe.and_then(|hit| version_of(&hit.path, &["-version"])),
+            required: true,
+            hint: ffprobe_hint,
+            source: ffprobe.map(|hit| hit.source.label()),
+        },
+        ToolStatus {
+            name: "yt-dlp",
+            path: yt_dlp.map(|hit| hit.path.display().to_string()),
+            version: yt_dlp.and_then(|hit| version_of(&hit.path, &["--version"])),
+            required: false,
+            hint: format!(
+                "For URL ingest. Bundled by the installer; {}",
+                inventory.yt_dlp.diagnostic("yt-dlp")
+            ),
+            source: yt_dlp.map(|hit| hit.source.label()),
+        },
+        ToolStatus {
+            name: "whisper.cpp",
+            path: whisper.map(|hit| hit.path.display().to_string()),
+            version: whisper
+                .and_then(|hit| version_of(&hit.path, &["--help"]).map(|_| "found".to_string())),
+            required: false,
+            hint: format!(
+                "Optional: word-level captions. Set CLIPFARM_WHISPER, or drop a build in {}. \
+                 Without it clipfarm runs VAD-only.",
+                binaries::managed_bin_dir().display()
+            ),
+            source: whisper.map(|hit| hit.source.label()),
+        },
+        ToolStatus {
+            name: "whisper model",
+            path: inventory
+                .whisper_model
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            version: None,
+            required: false,
+            hint: format!(
+                "Download ggml-base.en.bin from https://huggingface.co/ggerganov/whisper.cpp \
+                 into {} (or set CLIPFARM_WHISPER_MODEL).",
+                binaries::managed_model_dir().display()
+            ),
+            source: inventory.whisper_model.as_ref().map(|_| "managed"),
+        },
+        ToolStatus {
+            name: "Ollama",
+            path: ollama.map(|hit| hit.path.display().to_string()),
+            version: ollama.and_then(|hit| version_of(&hit.path, &["--version"])),
+            required: false,
+            hint: "Optional: local model server. Install from https://ollama.com/download, \
+                   or set CLIPFARM_OLLAMA. clipfarm only talks to loopback."
+                .to_string(),
+            source: ollama.map(|hit| hit.source.label()),
+        },
+        ToolStatus {
+            name: "local LLM",
+            path: if llm_enabled {
+                Some(llm_endpoint.to_string())
+            } else {
+                None
+            },
+            version: if llm_enabled {
+                Some(format!("{llm_model} (local)"))
+            } else {
+                None
+            },
+            required: false,
+            hint: "Optional. `ollama pull llama3.2`, then enable it in Tuning. Clipfarm only \
+                   talks to loopback endpoints."
+                .to_string(),
+            source: if llm_enabled { Some("config") } else { None },
+        },
+    ]
+}
+
+/// Probe what the resolved FFmpeg can actually do.
+pub fn capabilities(inventory: &Inventory) -> Capabilities {
+    let Some(ffmpeg) = inventory.ffmpeg.found.as_ref() else {
+        return Capabilities::default();
+    };
+    let hardware_encoder = hardware_encoder_of(&ffmpeg.path).map(|(_id, label)| label.to_string());
+    Capabilities {
+        ffmpeg_version: version_of(&ffmpeg.path, &["-version"]),
+        libass: libass_support(&ffmpeg.path),
+        hardware_encoder,
+    }
+}
+
+/// libass is compiled in, so burned-in captions are possible.
+pub fn libass_support(ffmpeg: &Path) -> bool {
+    let output = Command::new(ffmpeg)
+        .args(["-hide_banner", "-filters"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).contains(" subtitles "),
+        Err(_) => false,
+    }
+}
+
+/// Best hardware H.264 encoder this machine can open, with a friendly label.
+pub fn hardware_encoder_of(ffmpeg: &Path) -> Option<(&'static str, &'static str)> {
+    let output = Command::new(ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let list = String::from_utf8_lossy(&output.stdout);
+    let candidates: [(&str, &str); 4] = [
+        ("h264_videotoolbox", "VideoToolbox (macOS)"),
+        ("h264_nvenc", "NVENC (NVIDIA)"),
+        ("h264_qsv", "Quick Sync (Intel)"),
+        ("h264_amf", "AMF (AMD)"),
+    ];
+    candidates
+        .into_iter()
+        .find(|(encoder, _)| list.contains(encoder))
+        .and_then(|(encoder, label)| {
+            if encoder_is_usable(ffmpeg, encoder) {
+                Some((encoder, label))
+            } else {
+                None
+            }
+        })
 }
 
 fn encoder_is_usable(ffmpeg: &Path, encoder: &str) -> bool {
@@ -343,58 +535,35 @@ fn _assert_context_is_used() -> Result<()> {
     Ok(())
 }
 
-/// Best-effort check: is `path` inside the app bundle / install root that cargo-
-/// packager uses for externals? Used to tag a tool as "bundled" in the UI.
-fn bundled_path(path: &Path) -> Option<PathBuf> {
-    let exec = std::env::current_exe().ok()?;
-    if let Some(app) = app_bundle_dir(&exec) {
-        let macos_dir = app.join("Contents/MacOS");
-        if path.starts_with(&macos_dir) {
-            return Some(macos_dir);
-        }
-    }
-    if cfg!(windows) {
-        if let Some(parent) = exec.parent() {
-            if path.starts_with(&parent) {
-                return Some(parent.to_path_buf());
-            }
-        }
-    }
-    None
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn app_bundle_dir(exec: &Path) -> Option<PathBuf> {
-    let mut dir = exec.parent()?.to_path_buf();
-    while let Some(parent) = dir.parent() {
-        if parent.file_name()?.to_str() == Some("MacOS") {
-            return Some(dir.parent()?.to_path_buf());
-        }
-        dir = parent.to_path_buf();
+    #[test]
+    fn binary_families_strip_the_triple_suffix() {
+        assert_eq!(
+            binary_family(Path::new("/usr/bin/ffmpeg")),
+            "ffmpeg".to_string()
+        );
+        assert_eq!(
+            binary_family(Path::new("/opt/clipfarm/yt-dlp_macos")),
+            "yt-dlp_macos".to_string()
+        );
     }
-    None
-}
 
-fn tool_tag(src: &ToolSource) -> &'static str {
-    match src {
-        ToolSource::Bundled => "bundled",
-        ToolSource::Path => "PATH",
-        ToolSource::Config => "config",
+    #[test]
+    fn sources_map_onto_ui_labels() {
+        assert_eq!(ToolSource::from(BinarySource::Bundled).label(), "bundled");
+        assert_eq!(ToolSource::from(BinarySource::Managed).label(), "managed");
+        assert_eq!(ToolSource::from(BinarySource::Override).label(), "config");
+        assert_eq!(ToolSource::from(BinarySource::Path).label(), "PATH");
     }
-}
 
-fn tool_display(path: &Path, tag: &str) -> String {
-    if tag.is_empty() {
-        return path.display().to_string();
-    }
-    format!("{} ({})", path.display(), tag)
-}
-
-fn tool_source(configured: &Option<PathBuf>, resolved: &Path, _required: bool) -> ToolSource {
-    if configured.as_ref().map(|p| p == resolved).unwrap_or(false) {
-        ToolSource::Config
-    } else if bundled_path(resolved).is_some() {
-        ToolSource::Bundled
-    } else {
-        ToolSource::Path
+    #[test]
+    fn a_missing_tool_explains_itself() {
+        let lookup = Lookup::default();
+        let message = lookup.diagnostic("ffmpeg");
+        assert!(message.contains("ffmpeg"));
+        assert!(message.contains("CLIPFARM_FFMPEG"));
     }
 }

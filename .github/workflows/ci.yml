@@ -41,6 +41,10 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace --lib
 
+      # Binary resolution is pure path logic: it needs no FFmpeg, only temp dirs.
+      - name: Resolver tests
+        run: cargo test -p clipfarm-core --test binary_resolution
+
       - name: Build desktop app
         run: cargo build -p clipfarm-app
 
@@ -54,3 +58,35 @@ jobs:
         run: |
           cargo run -p clipfarm-cli -- doctor
           cargo run -p clipfarm-cli -- trends
+
+  # The zero-missing-FFmpeg contract, end to end: stage the real binaries the
+  # installers ship, then make the app's own resolver find them next to the app.
+  bundled-binaries:
+    name: bundled binaries (linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Stage the bundled runtime binaries
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/fetch-binaries.mjs \
+            --target x86_64-unknown-linux-gnu \
+            --dest staged-binaries \
+            --profile core \
+            --strict
+
+      - name: Build the CLI
+        run: cargo build -p clipfarm-cli
+
+      - name: Resolver finds the staged copies
+        run: |
+          set -euo pipefail
+          cp target/debug/clipfarm staged-binaries/clipfarm
+          ./staged-binaries/clipfarm doctor --json | tee staged-binaries/doctor.json
+          grep -q '"source": "bundled"' staged-binaries/doctor.json
+          grep -q '"libass": true' staged-binaries/doctor.json
+          grep -q '"ready": true' staged-binaries/doctor.json

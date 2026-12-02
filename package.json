@@ -1,0 +1,15 @@
+{
+  "name": "clipfarm-build-tools",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Build-time helpers for clipfarm. No dependencies: the scripts run with plain Node 18+.",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "binaries:list": "node scripts/fetch-binaries.mjs --list",
+    "binaries:fetch": "node scripts/fetch-binaries.mjs",
+    "binaries:fetch:all": "node scripts/fetch-binaries.mjs --profile full --write-lock",
+    "binaries:verify": "node scripts/fetch-binaries.mjs --verify-only"
+  }
+}

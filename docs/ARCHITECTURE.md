@@ -28,8 +28,9 @@ progress through a callback.
 | --- | --- |
 | `model` | `Project`, `Clip`, `Word`, `Caption`, enums, the 60s constant and invariants |
 | `project` | data directory, atomic JSON save/load, listing, export folders |
-| `config` | `config.json`, env overrides, loopback check for the LLM |
-| `tools` | discovery and health of FFmpeg/ffprobe/yt-dlp/whisper, encoder probing |
+| `binaries` | the one resolver: override → bundled copy → `<data>/bin` → `PATH`, with the candidate list kept for diagnostics |
+| `config` | `config.json`, env overrides, loopback check for the LLM; delegates every tool path to `binaries` |
+| `tools` | discovery and health of FFmpeg/ffprobe/yt-dlp/whisper/Ollama, encoder and libass probing, the `check_runtime_dependencies` preflight report |
 | `media` | ffprobe normalization, thumbnails, smart-frame heuristic, FFmpeg progress runner |
 | `vad` | streaming PCM energy VAD + pure `detect_pcm` for tests |
 | `transcribe` | whisper.cpp invocation and defensive JSON parsing |
@@ -45,9 +46,10 @@ progress through a callback.
 
 ### `clipfarm-cli`
 
-A thin `clap` front end: `doctor`, `ingest`, `analyze`, `projects`, `clips`, `refine`,
-`export`, `trends`, `paths`, `open`. It is the reference consumer of the engine and is
-used in CI/integration tests.
+A thin `clap` front end: `doctor [--json]`, `ingest`, `analyze`, `projects`, `clips`,
+`refine`, `export`, `export-all`, `frame`, `models [--download]`, `repair`, `trends`,
+`paths`, `open`. It is the reference consumer of the engine and is used in CI/integration
+tests.
 
 ### `clipfarm-app`
 
@@ -55,6 +57,21 @@ The Rust desktop UI. It owns no media logic: it calls `pipeline::create_project`
 `pipeline::analyze`, `refine::refine` and `export_clip` on a worker thread and consumes
 `JobEvent`s on the UI thread. Thumbnails are decoded with `image` and uploaded as egui
 textures.
+
+## Bundled binaries
+
+Every tool path comes from `binaries::locate`, and nothing else in the engine builds
+one: explicit override (`CLIPFARM_FFMPEG` and friends, or a Tuning field), then the
+copy the installer bundled next to the app, then `<data>/bin`, then `PATH`. The
+bundled directory is scanned for `ffmpeg` and `ffmpeg-<target-triple>` rather than
+guessing a triple, and every candidate is recorded so a miss is explainable.
+
+`tools::check_runtime_dependencies(&config)` turns that into a report (ready?, per-tool
+path/version/origin, libass and hardware-encoder capabilities, problems, searched
+paths) which `clipfarm doctor [--json]` prints and the app renders as a startup banner
+plus the Tuning table. The staging and packaging side of the same contract — pinned
+sources, SHA-256 verification, `cargo-packager` `binaries`/`resources` — is in
+[BINARIES.md](BINARIES.md).
 
 ## Project JSON
 
