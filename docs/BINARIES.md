@@ -188,6 +188,16 @@ never fails, so it can run at startup before anything is spawned. It returns:
 The app runs the same check on startup. While a required tool is missing it shows
 a banner above every room with the reason, the paths it looked at, and a
 **Re-check tools** button; Tuning shows the full table and the capability line.
+The comment field of `doctor --json` now includes an `environment` block (os, arch,
+data dir, config path) so a pasted report says where the resolver looked.
+
+CI caches the download cache (`.cache/binaries`) with a key taken from the manifest
+hash, so an unchanged pin stops paying for ~150 MB on every run. The release
+workflow then re-checks the staged hashes against `scripts/binaries.lock.json`
+when one is committed, and asserts the finished `.deb` is heavy enough to contain
+the binaries. Dependabot watches the Rust crates and the workflow actions; the
+pinned runtime binaries are deliberately not in Dependabot, because they are bumped
+in the manifest with their checksums.
 
 `clipfarm repair` copies every tool the resolver found into `<data>/bin` (via
 `binaries::adopt_all`), so a working setup survives the app being moved,

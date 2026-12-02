@@ -156,6 +156,9 @@ cargo run --release -p clipfarm-cli -- support
 cargo run --release -p clipfarm-cli -- doctor --fix
 cargo run --release -p clipfarm-cli -- open <project-id> --screen clips
 
+# Every command as JSON, generated from the parser itself
+cargo run --release -p clipfarm-cli -- commands --json
+
 # Several inputs at once, and machine-readable listings for scripts and CI
 cargo run --release -p clipfarm-cli -- ingest a.mp4 b.mp4 --niche podcast --json
 cargo run --release -p clipfarm-cli -- projects --json

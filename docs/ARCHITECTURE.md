@@ -38,6 +38,7 @@ progress through a callback.
 | `analyze` | candidate windows, scoring, clip construction, transcript-aware hooks |
 | `captions` | line grouping, filler removal, SRT rendering |
 | `filter` | the clips view: search, unexported / captions-off switches, plan / hook / length order |
+| `view` | the saved clips view per harvest: schema version, tolerant load, path in `<data>/views/` |
 | `metadata` | offline titles/captions/hashtags + optional local-LLM polish |
 | `trends` | bundled niche/platform profiles, override feed, save |
 | `refine` | natural-language instruction → explicit `RefineOp`s |
@@ -54,8 +55,9 @@ A thin `clap` front end: `doctor [--json] [--fix]`, `ingest` (one or more inputs
 `export`, `export-all [--search] [--unexported]`, `frame [--search]`, `models
 [--download]`, `repair`, `update-ytdlp`, `prune [--dry-run]`, `view-reset`,
 `support`, `trends`, `paths`, `open [--screen farm|clips|trends|tuning]` (which launches
-the app binary the resolver finds). It is the reference consumer of the engine and is
-used in CI/integration tests.
+the app binary the resolver finds) and `commands [--json]` (the command list generated
+from the parser itself). It is the reference consumer of the engine and is used in
+CI/integration tests.
 
 ### `clipfarm-app`
 

@@ -61,6 +61,7 @@ jobs:
           cargo run -p clipfarm-cli -- projects --json
           cargo run -p clipfarm-cli -- models
           cargo run -p clipfarm-cli -- prune --dry-run
+          cargo run -p clipfarm-cli -- commands --json
 
   # The zero-missing-FFmpeg contract, end to end: stage the real binaries the
   # installers ship, then make the app's own resolver find them next to the app.
@@ -71,6 +72,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+
+      # The archive cache is keyed on the manifest: a bump re-downloads, and an
+      # unchanged pin stops paying for the ~150 MB on every run.
+      - name: Cache the downloaded binaries
+        uses: actions/cache@v4
+        with:
+          path: .cache/binaries
+          key: clipfarm-binaries-${{ hashFiles('scripts/binaries.manifest.json') }}
 
       - name: Stage the bundled runtime binaries
         env:

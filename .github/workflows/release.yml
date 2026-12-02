@@ -123,6 +123,22 @@ jobs:
             exit 1
           fi
 
+      # A lock file, when one is committed, is the second opinion: the staged
+      # hashes must still match it, so a moved upstream release is re-pinned on
+      # purpose rather than accepted by accident.
+      - name: The staged hashes still match the lock
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [ -f scripts/binaries.lock.json ]; then
+            node scripts/fetch-binaries.mjs --verify-only --target "$TARGET"
+          else
+            echo "No lock yet. Run \`node scripts/fetch-binaries.mjs --write-lock\`"
+            echo "on a machine that can download, and commit the result."
+          fi
+
       - name: Version from tag
         id: version
         shell: bash
@@ -242,6 +258,22 @@ jobs:
           grep -qE "usr/bin/ffprobe-${TARGET}$" deb-contents.txt
           grep -qE "usr/bin/yt-dlp-${TARGET}$" deb-contents.txt
           grep -q "FFMPEG-LICENSE.md" deb-contents.txt
+
+      # FFmpeg, ffprobe and yt-dlp alone are roughly 90 MB. A package far
+      # smaller than that lost them somewhere between staging and packaging, even
+      # if the contents check above somehow passed.
+      - name: The .deb is heavy enough to carry the binaries
+        if: matrix.formats == 'deb'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB=$(ls dist/*.deb | head -1)
+          BYTES=$(stat -c%s "$DEB")
+          echo "$DEB is $BYTES bytes"
+          if [ "$BYTES" -lt 20971520 ]; then
+            echo "ERROR: $DEB is too small to contain the bundled binaries"
+            exit 1
+          fi
 
       - name: Guard for non-tag runs
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

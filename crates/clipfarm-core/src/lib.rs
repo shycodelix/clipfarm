@@ -27,6 +27,7 @@ pub mod undo;
 pub mod updates;
 pub mod util;
 pub mod vad;
+pub mod view;
 
 pub use analyze::{plan_clips, AnalyzeOptions, PlanOutcome};
 pub use config::AppConfig;

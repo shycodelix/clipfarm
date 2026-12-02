@@ -1,6 +1,6 @@
 use anyhow::Result;
 use chrono::Local;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clipfarm_core::analyze::AnalyzeOptions;
 use clipfarm_core::export::ExportOptions;
 use clipfarm_core::filter::{clip_text, ClipFilter, ClipSort};
@@ -191,6 +191,11 @@ enum Command {
     },
     /// Where clipfarm keeps projects, exports and config.
     Paths,
+    /// List every command, generated from the parser itself so it cannot drift.
+    Commands {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
@@ -562,6 +567,7 @@ fn run() -> Result<()> {
         }
         Command::Prune { dry_run } => prune(dry_run),
         Command::ViewReset => view_reset(),
+        Command::Commands { json } => commands(json),
         Command::Open { project, screen } => open_app(project, screen.map(RoomArg::slug)),
     }
 }
@@ -1085,6 +1091,38 @@ fn view_reset() -> Result<()> {
             ))
         }
     }
+    Ok(())
+}
+
+/// List every command from the parser itself, so a new command appears here with
+/// no second list to maintain.
+fn commands(json: bool) -> Result<()> {
+    let command = Cli::command();
+    let rows: Vec<serde_json::Value> = command
+        .get_subcommands()
+        .map(|sub| {
+            serde_json::json!({
+                "command": sub.get_name(),
+                "about": sub
+                    .get_about()
+                    .map(|about| about.to_string())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    println!();
+    for row in &rows {
+        println!(
+            "  {:<14} {}",
+            row.get("command").and_then(|name| name.as_str()).unwrap_or_default(),
+            row.get("about").and_then(|about| about.as_str()).unwrap_or_default()
+        );
+    }
+    println!();
     Ok(())
 }
 

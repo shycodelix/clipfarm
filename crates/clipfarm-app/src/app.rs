@@ -16,6 +16,7 @@ use clipfarm_core::tools::{self, Preflight, Tools};
 use clipfarm_core::trends;
 use clipfarm_core::undo;
 use clipfarm_core::util::{human_bytes, human_duration};
+use clipfarm_core::view::View;
 use clipfarm_core::AppConfig;
 use egui::{Color32, Context, Layout, Margin, RichText, ScrollArea, Sense, TextureHandle, Ui};
 use uuid::Uuid;
@@ -141,7 +142,9 @@ pub struct ClipfarmApp {
     rx: Option<Receiver<JobEvent>>,
     thumbnails: HashMap<Uuid, TextureHandle>,
 
-    toast: Option<Toast>,
+    /// The last few messages, newest last. A batch render and a re-harvest can
+    /// finish in the same second, and one slot would drop one of them.
+    toasts: Vec<Toast>,
     warnings: Vec<String>,
     refine_text: String,
     refine_log: Vec<String>,
@@ -199,7 +202,7 @@ impl ClipfarmApp {
             job: None,
             rx: None,
             thumbnails: HashMap::new(),
-            toast: None,
+            toasts: Vec::new(),
             warnings: Vec::new(),
             refine_text: String::new(),
             refine_log: Vec::new(),
@@ -288,11 +291,14 @@ impl ClipfarmApp {
     }
 
     fn toast(&mut self, text: impl Into<String>, good: bool) {
-        self.toast = Some(Toast {
+        self.toasts.push(Toast {
             text: text.into(),
             good,
             at: Instant::now(),
         });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
     }
 
     fn save(&mut self) {
@@ -801,12 +807,10 @@ impl ClipfarmApp {
         } else if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(90));
         }
-        if let Some(toast) = &self.toast {
-            if toast.at.elapsed() > Duration::from_secs(9) {
-                self.toast = None;
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(400));
-            }
+        self.toasts
+            .retain(|toast| toast.at.elapsed() <= Duration::from_secs(9));
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(400));
         }
     }
 
@@ -3227,79 +3231,27 @@ impl ClipfarmApp {
     }
 
     /// View state lives beside the project, not inside it: reopening a harvest
-    /// keeps last turn's search without changing the project schema.
-    fn view_path(id: Uuid) -> PathBuf {
-        project::view_dir().join(format!("{id}.json"))
-    }
-
+    /// keeps last turn's search without changing the project schema. The file
+    /// format is `clipfarm_core::view::View`, which falls back to the default
+    /// view on a partial or unreadable file.
     fn save_filter(&self) {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        let frames: serde_json::Map<String, serde_json::Value> = self
+        let mut view = View::default();
+        view.set_filter(&self.clip_filter);
+        view.frames = self
             .frame_at
             .iter()
-            .map(|(id, at)| (id.to_string(), serde_json::json!(at)))
+            .map(|(id, at)| (*id, *at))
             .collect();
-        let payload = serde_json::json!({
-            "query": self.clip_filter.query,
-            "only_unexported": self.clip_filter.only_unexported,
-            "only_captions_off": self.clip_filter.only_captions_off,
-            "sort": self.clip_filter.sort.label(),
-            "frames": frames,
-        });
-        let path = Self::view_path(project.id);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let text = payload.to_string();
-        if let Ok(existing) = std::fs::read_to_string(&path) {
-            // View state is written on room changes and on focus loss; skip the
-            // write when nothing changed.
-            if existing == text {
-                return;
-            }
-        }
-        let _ = std::fs::write(path, text);
+        let _ = view.save(project.id);
     }
 
     fn load_filter(&mut self, id: Uuid) {
-        self.clip_filter = ClipFilter::default();
-        let Ok(text) = std::fs::read_to_string(Self::view_path(id)) else {
-            return;
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-            return;
-        };
-        let sort = ClipSort::parse(
-            value
-                .get("sort")
-                .and_then(|sort| sort.as_str())
-                .unwrap_or_default(),
-        );
-        self.clip_filter = ClipFilter {
-            query: value
-                .get("query")
-                .and_then(|query| query.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            only_unexported: value
-                .get("only_unexported")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-            only_captions_off: value
-                .get("only_captions_off")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
-            sort,
-        };
-        if let Some(frames) = value.get("frames").and_then(|frames| frames.as_object()) {
-            for (id, at) in frames {
-                if let (Ok(id), Some(at)) = (Uuid::parse_str(id), at.as_f64()) {
-                    self.frame_at.insert(id, at as f32);
-                }
-            }
-        }
+        let view = View::load(id);
+        self.clip_filter = view.filter();
+        self.frame_at = view.frames.into_iter().collect();
     }
 
     fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette) {
@@ -3331,9 +3283,16 @@ impl ClipfarmApp {
                 );
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(toast) = &self.toast {
+                if let Some(toast) = self.toasts.last() {
                     let color = if toast.good { p.mint } else { p.amber };
                     ui.label(RichText::new(&toast.text).size(11.0).color(color));
+                    if self.toasts.len() > 1 {
+                        ui.label(
+                            RichText::new(format!("+{}", self.toasts.len() - 1))
+                                .size(10.0)
+                                .color(p.faint),
+                        );
+                    }
                 } else {
                     ui.label(
                         RichText::new("clipfarm 0.2 · built in Rust")
@@ -3511,7 +3470,7 @@ impl eframe::App for ClipfarmApp {
                 self.start_export(ExportKind::Rendered);
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !self.palette_open {
-                self.toast = None;
+                self.toasts.clear();
             }
         }
 
