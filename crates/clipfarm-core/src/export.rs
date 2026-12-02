@@ -490,6 +490,30 @@ pub fn export_all(
     Ok(outcomes)
 }
 
+/// Grab a short strip of frames from the playhead forward, so an in-point can be
+/// picked by eye without rendering the clip. Returns the paths in order.
+pub fn preview_strip(
+    tools: &Tools,
+    project: &Project,
+    clip: &Clip,
+    at_seconds: f64,
+    count: usize,
+    directory: &Path,
+) -> Result<Vec<PathBuf>> {
+    let count = count.clamp(1, 6);
+    let step = 0.4;
+    let short = clip.id.to_string()[..8].to_string();
+    std::fs::create_dir_all(directory)?;
+    let mut paths = Vec::with_capacity(count);
+    for index in 0..count {
+        let offset = at_seconds + index as f64 * step;
+        let path = directory.join(format!("{short}-strip-{index}.png"));
+        preview_frame(tools, project, clip, offset, &path)?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

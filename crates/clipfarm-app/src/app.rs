@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use clipfarm_core::analyze::AnalyzeOptions;
 use clipfarm_core::export::{ExportOptions, ExportOutcome, Quality};
-use clipfarm_core::model::{Clip, ExportKind, Niche, Platform, Project, MAX_CLIP_SECONDS};
+use clipfarm_core::model::{
+    Clip, ClipStatus, ExportKind, Niche, Platform, Project, MAX_CLIP_SECONDS,
+};
 use clipfarm_core::observe;
 use clipfarm_core::pipeline;
 use clipfarm_core::project::{self, ProjectSummary};
@@ -61,6 +63,10 @@ enum PaletteCommand {
     UpdateYtdlp,
     RenderAll,
     ExportSelected(ExportKind),
+    FrameStrip,
+    KeepFiltered,
+    RejectFiltered,
+    StyleFiltered,
     PrunePreviews,
     RefreshProjects,
 }
@@ -92,6 +98,7 @@ enum JobEvent {
         kind: ExportKind,
     },
     Frame(Box<(Uuid, PathBuf)>),
+    Strip(Box<(Uuid, Vec<PathBuf>)>),
     Done(String),
     Failed(String),
 }
@@ -143,9 +150,11 @@ pub struct ClipfarmApp {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
-    /// Frame preview per clip: where in the clip, and the texture it produced.
+    /// Frame preview per clip: where in the clip, the texture it produced, and
+    /// the strip of frames around the playhead.
     frame_at: HashMap<Uuid, f32>,
     frame_previews: HashMap<Uuid, TextureHandle>,
+    frame_strips: HashMap<Uuid, Vec<TextureHandle>>,
     /// Search, switches and order for the clips room.
     clip_filter: ClipFilter,
 }
@@ -187,6 +196,7 @@ impl ClipfarmApp {
             palette_selected: 0,
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
+            frame_strips: HashMap::new(),
             clip_filter: ClipFilter::default(),
         };
         app.refresh_projects();
@@ -582,6 +592,9 @@ impl ClipfarmApp {
                     self.screen = Screen::Clips;
                     self.warnings = warnings;
                     self.thumbnails.clear();
+                    self.frame_previews.clear();
+                    self.frame_strips.clear();
+                    self.clip_filter = ClipFilter::default();
                     self.refresh_projects();
                     self.toast(format!("{clips} clips from “{name}”. Go be picky."), true);
                     let _ = self.record_event(observe::Event {
@@ -703,6 +716,36 @@ impl ClipfarmApp {
                     }
                     finished = true;
                 }
+                JobEvent::Strip(payload) => {
+                    let (clip_id, paths) = *payload;
+                    let mut textures = Vec::with_capacity(paths.len());
+                    for path in &paths {
+                        if let Ok(dynamic) = image::open(path) {
+                            let rgba = dynamic.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                            let texture = ctx.load_texture(
+                                format!("strip-{clip_id}-{}", textures.len()),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            textures.push(texture);
+                        }
+                    }
+                    if textures.is_empty() {
+                        self.toast("Could not read the frame strip.", false);
+                    } else {
+                        self.frame_strips.insert(clip_id, textures);
+                        self.toast(
+                            format!(
+                                "{} frames grabbed. Pick the better in-point.",
+                                paths.len()
+                            ),
+                            true,
+                        );
+                    }
+                    finished = true;
+                }
                 JobEvent::Done(message) => {
                     self.recheck();
                     self.toast(message, true);
@@ -750,8 +793,11 @@ impl ClipfarmApp {
                 self.project = Some(project);
                 self.selected = 0;
                 self.thumbnails.clear();
+                self.frame_previews.clear();
+                self.frame_strips.clear();
                 self.warnings.clear();
                 self.refine_log.clear();
+                self.load_filter(id);
                 self.screen = Screen::Clips;
             }
             Err(error) => self.toast(format!("{error:#}"), false),
@@ -1337,6 +1383,11 @@ impl ClipfarmApp {
         let mut do_preview = false;
         let mut do_render_all = false;
         let mut do_frame = false;
+        let mut do_strip = false;
+        let mut filter_changed = false;
+        let mut do_keep = false;
+        let mut do_reject = false;
+        let mut do_style = false;
         let mut do_reanalyze = false;
         let mut do_refine = false;
         let mut dirty = false;
@@ -1399,19 +1450,34 @@ impl ClipfarmApp {
 
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.clip_filter.query)
-                    .hint_text("search titles, captions, hooks…")
-                    .desired_width(220.0),
-            );
-            ui.checkbox(
-                &mut self.clip_filter.only_unexported,
-                RichText::new("unexported").size(11.5),
-            );
-            ui.checkbox(
-                &mut self.clip_filter.only_captions_off,
-                RichText::new("captions off").size(11.5),
-            );
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.clip_filter.query)
+                        .hint_text("search titles, captions, hooks…")
+                        .desired_width(200.0),
+                )
+                .changed()
+            {
+                filter_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut self.clip_filter.only_unexported,
+                    RichText::new("unexported").size(11.5),
+                )
+                .changed()
+            {
+                filter_changed = true;
+            }
+            if ui
+                .checkbox(
+                    &mut self.clip_filter.only_captions_off,
+                    RichText::new("captions off").size(11.5),
+                )
+                .changed()
+            {
+                filter_changed = true;
+            }
             ui.label(RichText::new("sort").size(10.5).color(p.faint));
             for sort in ClipSort::ALL {
                 let selected = self.clip_filter.sort == sort;
@@ -1420,10 +1486,23 @@ impl ClipfarmApp {
                     .clicked()
                 {
                     self.clip_filter.sort = sort;
+                    filter_changed = true;
                 }
             }
-            if self.clip_filter.active() && theme::quiet(ui, p, "Clear").clicked() {
-                self.clip_filter = ClipFilter::default();
+            if self.clip_filter.active() {
+                if theme::quiet(ui, p, "Clear").clicked() {
+                    self.clip_filter = ClipFilter::default();
+                    filter_changed = true;
+                }
+                if theme::quiet(ui, p, "Keep these").clicked() {
+                    do_keep = true;
+                }
+                if theme::quiet(ui, p, "Reject these").clicked() {
+                    do_reject = true;
+                }
+                if theme::quiet(ui, p, "Style these").clicked() {
+                    do_style = true;
+                }
             }
         });
         ui.add_space(4.0);
@@ -1682,6 +1761,28 @@ impl ClipfarmApp {
                                 if theme::quiet(ui, p, "Grab this exact frame").clicked() {
                                     do_frame = true;
                                 }
+                                if theme::quiet(ui, p, "Grab a strip").clicked() {
+                                    do_strip = true;
+                                }
+                                if let Some(strip) = self.frame_strips.get(&clip.id) {
+                                    ui.horizontal(|ui| {
+                                        for texture in strip {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(78.0, 46.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().image(
+                                                texture.id(),
+                                                rect,
+                                                egui::Rect::from_min_max(
+                                                    egui::pos2(0.0, 0.0),
+                                                    egui::pos2(1.0, 1.0),
+                                                ),
+                                                Color32::WHITE,
+                                            );
+                                        }
+                                    });
+                                }
                                 if let Some(texture) = self.frame_previews.get(&clip.id) {
                                     let (rect, _) = ui.allocate_exact_size(
                                         egui::vec2(ui.available_width(), 104.0),
@@ -1782,8 +1883,23 @@ impl ClipfarmApp {
         if do_frame {
             self.start_frame_preview();
         }
+        if do_strip {
+            self.start_frame_strip();
+        }
         if do_render_all {
             self.start_export_all(ExportKind::Rendered);
+        }
+        if filter_changed {
+            self.save_filter();
+        }
+        if do_keep {
+            self.apply_bulk(ClipStatus::Kept);
+        }
+        if do_reject {
+            self.apply_bulk(ClipStatus::Rejected);
+        }
+        if do_style {
+            self.style_filtered();
         }
         if let Some(kind) = do_export {
             self.start_export(kind);
@@ -2331,6 +2447,33 @@ impl ClipfarmApp {
                 hint: "captions and reframe".into(),
                 command: PaletteCommand::ExportSelected(ExportKind::Rendered),
             });
+            entries.push(PaletteEntry {
+                label: "Grab a frame strip at the playhead".into(),
+                hint: "four frames, to pick an in-point".into(),
+                command: PaletteCommand::FrameStrip,
+            });
+            if self.clip_filter.active() {
+                let shown = self
+                    .project
+                    .as_ref()
+                    .map(|project| self.clip_filter.order(&project.clips).len())
+                    .unwrap_or(0);
+                entries.push(PaletteEntry {
+                    label: format!("Keep the {shown} filtered clip(s)"),
+                    hint: "mark kept".into(),
+                    command: PaletteCommand::KeepFiltered,
+                });
+                entries.push(PaletteEntry {
+                    label: format!("Reject the {shown} filtered clip(s)"),
+                    hint: "mark rejected".into(),
+                    command: PaletteCommand::RejectFiltered,
+                });
+                entries.push(PaletteEntry {
+                    label: format!("Style the {shown} filtered clip(s)"),
+                    hint: "apply the niche caption style".into(),
+                    command: PaletteCommand::StyleFiltered,
+                });
+            }
         }
         entries.push(PaletteEntry {
             label: "Prune previews".into(),
@@ -2370,6 +2513,10 @@ impl ClipfarmApp {
             PaletteCommand::UpdateYtdlp => self.start_ytdlp_update(),
             PaletteCommand::RenderAll => self.start_export_all(ExportKind::Rendered),
             PaletteCommand::ExportSelected(kind) => self.start_export(kind),
+            PaletteCommand::FrameStrip => self.start_frame_strip(),
+            PaletteCommand::KeepFiltered => self.apply_bulk(ClipStatus::Kept),
+            PaletteCommand::RejectFiltered => self.apply_bulk(ClipStatus::Rejected),
+            PaletteCommand::StyleFiltered => self.style_filtered(),
             PaletteCommand::PrunePreviews => self.prune_previews(),
             PaletteCommand::RefreshProjects => self.refresh_projects(),
         }
@@ -2630,6 +2777,172 @@ impl ClipfarmApp {
             }
             Err(error) => self.toast(format!("Could not prune: {error:#}"), false),
         }
+    }
+
+    /// Grab a strip of frames from the playhead, so a better in-point can be
+    /// picked by eye instead of by guessing a number.
+    fn start_frame_strip(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let Some(clip) = project.clips.get(self.selected).cloned() else {
+            self.toast("Pick a clip first.", false);
+            return;
+        };
+        let clip_id = clip.id;
+        let at = self.frame_at.get(&clip_id).copied().unwrap_or(0.0);
+        let config = self.config.clone();
+        let snapshot = project.clone();
+        let directory = project::data_dir().join("previews");
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "Strip".into(),
+            stage: "preview".into(),
+            message: format!("four frames from {at:.1}s"),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+        });
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<Vec<PathBuf>> {
+                let tools = Tools::discover(&config)?;
+                clipfarm_core::preview_strip(&tools, &snapshot, &clip, at, 4, &directory)
+            })();
+            let event = match result {
+                Ok(paths) => JobEvent::Strip(Box::new((clip_id, paths))),
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
+    }
+
+    /// Mark every clip that passes the filter kept or rejected, in one save.
+    fn apply_bulk(&mut self, status: ClipStatus) {
+        let indices = self
+            .project
+            .as_ref()
+            .map(|project| self.clip_filter.order(&project.clips))
+            .unwrap_or_default();
+        if indices.is_empty() {
+            self.toast("Nothing matches the filter.", false);
+            return;
+        }
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        for index in &indices {
+            if let Some(clip) = project.clips.get_mut(*index) {
+                clip.status = status;
+            }
+        }
+        let saved = project::save_project(project);
+        let label = if status == ClipStatus::Rejected {
+            "rejected"
+        } else {
+            "kept"
+        };
+        match saved {
+            Ok(()) => self.toast(format!("{} clip(s) marked {label}.", indices.len()), true),
+            Err(error) => self.toast(format!("Could not save: {error}"), false),
+        }
+    }
+
+    /// Apply the niche's caption style to every filtered clip.
+    fn style_filtered(&mut self) {
+        let indices = self
+            .project
+            .as_ref()
+            .map(|project| self.clip_filter.order(&project.clips))
+            .unwrap_or_default();
+        if indices.is_empty() {
+            self.toast("Nothing matches the filter.", false);
+            return;
+        }
+        let Some(style) = self
+            .project
+            .as_ref()
+            .map(|project| trends::resolve(project.niche, project.platform).caption_style)
+        else {
+            return;
+        };
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        for index in &indices {
+            if let Some(clip) = project.clips.get_mut(*index) {
+                clip.settings.caption_style = style;
+            }
+        }
+        let saved = project::save_project(project);
+        match saved {
+            Ok(()) => self.toast(
+                format!(
+                    "{} clip(s) now use the {} style.",
+                    indices.len(),
+                    style.label()
+                ),
+                true,
+            ),
+            Err(error) => self.toast(format!("Could not save: {error}"), false),
+        }
+    }
+
+    /// View state lives beside the project, not inside it: reopening a harvest
+    /// keeps last turn's search without changing the project schema.
+    fn view_path(id: Uuid) -> PathBuf {
+        project::data_dir().join("views").join(format!("{id}.json"))
+    }
+
+    fn save_filter(&self) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let payload = serde_json::json!({
+            "query": self.clip_filter.query,
+            "only_unexported": self.clip_filter.only_unexported,
+            "only_captions_off": self.clip_filter.only_captions_off,
+            "sort": self.clip_filter.sort.label(),
+        });
+        let path = Self::view_path(project.id);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, payload.to_string());
+    }
+
+    fn load_filter(&mut self, id: Uuid) {
+        self.clip_filter = ClipFilter::default();
+        let Ok(text) = std::fs::read_to_string(Self::view_path(id)) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
+        let sort = match value.get("sort").and_then(|sort| sort.as_str()) {
+            Some("hook") => ClipSort::Hook,
+            Some("length") => ClipSort::Length,
+            _ => ClipSort::Plan,
+        };
+        self.clip_filter = ClipFilter {
+            query: value
+                .get("query")
+                .and_then(|query| query.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            only_unexported: value
+                .get("only_unexported")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            only_captions_off: value
+                .get("only_captions_off")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            sort,
+        };
     }
 
     fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette) {

@@ -170,10 +170,12 @@ The app has four rooms:
 - **The farm** — drop a file or paste a URL, pick a niche and feed, set the clip count
   and ceiling, start the harvest.
 - **The clips** — thumbnail grid with search, unexported / captions-off filters and
-  hook or length ordering, hook scores, inline title/caption editing, arrow-key
-  navigation through the filtered list, refine chat, caption/vertical toggles, a
-  frame-accurate grab at any point in the clip, one button that renders the whole
-  harvest, raw and rendered export.
+  hook or length ordering, a frame strip at the playhead to pick an in-point, bulk
+  keep / reject / style for everything that matches, hook scores, inline
+  title/caption editing, arrow-key navigation through the filtered list, refine
+  chat, caption/vertical toggles, a frame-accurate grab at any point in the clip,
+  one button that renders the whole harvest, raw and rendered export. The filter is
+  remembered per harvest in `<data>/views/`.
 - **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
   feeds. Apply a caption style to the whole harvest.
 - **Tuning** — tool discovery, binary paths, local-model switch, data locations and
@@ -285,6 +287,7 @@ pretend to know today's meme.
 | Exports | `<data>/exports/<project-slug>/` |
 | Config | `<data>/config.json` |
 | Trend overrides | `<data>/trends.json` |
+| Per-harvest clips view (search, filters, order) | `<data>/views/<project-uuid>.json` |
 
 `<data>` is the OS data directory (`~/Library/Application Support/clipfarm` on macOS,
 `%APPDATA%\clipfarm` on Windows, `~/.local/share/clipfarm` on Linux), unless
