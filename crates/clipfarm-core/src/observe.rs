@@ -215,7 +215,11 @@ impl RefineShape {
             if lower.contains("vertical") || lower.contains("portrait") || lower.contains("9:16") {
                 has_vertical_toggle = true;
             }
-            if lower.contains("tighten") || lower.contains("shrink") || lower.contains("cut") || lower.contains("trim") {
+            if lower.contains("tighten")
+                || lower.contains("shrink")
+                || lower.contains("cut")
+                || lower.contains("trim")
+            {
                 has_tighten = true;
             }
             if lower.contains("title") || lower.contains("caption") || lower.contains("name") {
@@ -437,10 +441,16 @@ impl serde::Serialize for Event {
         map.serialize_entry("kind", &self.kind.label())?;
         map.serialize_entry("screen", &self.screen.map(|s| s.label()))?;
         map.serialize_entry("source_kind", &self.source_kind.map(|s| s.label()))?;
-        map.serialize_entry("clip_count_bucket", &self.clip_count_bucket.map(|s| s.label()))?;
+        map.serialize_entry(
+            "clip_count_bucket",
+            &self.clip_count_bucket.map(|s| s.label()),
+        )?;
         map.serialize_entry("whisper_used", &self.whisper_used)?;
         map.serialize_entry("llm_enabled", &self.llm_enabled)?;
-        map.serialize_entry("failure_category", &self.failure_category.map(|s| s.label()))?;
+        map.serialize_entry(
+            "failure_category",
+            &self.failure_category.map(|s| s.label()),
+        )?;
         map.serialize_entry("refine_shape", &self.refine_shape.map(|s| s.label()))?;
         map.serialize_entry("export_kind", &self.export_kind)?;
         map.serialize_entry("caption_on", &self.caption_on)?;
@@ -481,7 +491,12 @@ impl<'de> serde::Deserialize<'de> for Event {
             "harvest_failed" => EventKind::HarvestFailed,
             "clip_refined" => EventKind::ClipRefined,
             "clip_exported" => EventKind::ClipExported,
-            _ => return Err(serde::de::Error::unknown_variant(&raw.kind, &["see EventKind"])),
+            _ => {
+                return Err(serde::de::Error::unknown_variant(
+                    &raw.kind,
+                    &["see EventKind"],
+                ))
+            }
         };
 
         let screen = raw.screen.and_then(|s| match s.as_str() {
@@ -577,7 +592,7 @@ mod tests {
     }
 
     fn enabled_store(temp: &PathBuf) -> Store {
-       Store {
+        Store {
             path: temp.join(OBSERVE_FILE),
             enabled: true,
             max_events: 4,
@@ -676,10 +691,22 @@ mod tests {
 
     #[test]
     fn encoder_bucket_classification_is_coarse() {
-        assert_eq!(EncoderBucket::from_encoder_name("libx264"), EncoderBucket::Libx264);
-        assert_eq!(EncoderBucket::from_encoder_name("h264_nvenc"), EncoderBucket::Hardware);
-        assert_eq!(EncoderBucket::from_encoder_name("copy"), EncoderBucket::StreamCopy);
-        assert_eq!(EncoderBucket::from_encoder_name("something_else"), EncoderBucket::Other);
+        assert_eq!(
+            EncoderBucket::from_encoder_name("libx264"),
+            EncoderBucket::Libx264
+        );
+        assert_eq!(
+            EncoderBucket::from_encoder_name("h264_nvenc"),
+            EncoderBucket::Hardware
+        );
+        assert_eq!(
+            EncoderBucket::from_encoder_name("copy"),
+            EncoderBucket::StreamCopy
+        );
+        assert_eq!(
+            EncoderBucket::from_encoder_name("something_else"),
+            EncoderBucket::Other
+        );
     }
 
     fn make_event(kind: EventKind) -> Event {

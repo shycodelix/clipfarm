@@ -584,7 +584,10 @@ pub fn export_batch(
             }
         }
         if let Err(error) = crate::project::save_project(project) {
-            progress(overall(1.0), &format!("exported, but could not save: {error}"));
+            progress(
+                overall(1.0),
+                &format!("exported, but could not save: {error}"),
+            );
         }
     }
     progress(1.0, &report.summary(kind == ExportKind::Raw));

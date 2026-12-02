@@ -71,7 +71,11 @@ pub fn update_yt_dlp(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
     let directory = managed_bin_dir();
     std::fs::create_dir_all(&directory)
         .with_context(|| format!("Could not create {}", directory.display()))?;
-    let name = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    let name = if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    };
     let destination = directory.join(name);
     let partial = directory.join(format!("{name}.part"));
     std::fs::write(&partial, &bytes)
@@ -306,7 +310,8 @@ mod tests {
 
     #[test]
     fn the_checksum_is_read_from_the_standard_sums_format() {
-        let sums = "d362bbf3acd4b7d7b6c1f0a6b0bd1e6c8d3bbf3acd4b7d7b6c1f0a6b0bd1e6c  yt-dlp_linux\n\
+        let sums =
+            "d362bbf3acd4b7d7b6c1f0a6b0bd1e6c8d3bbf3acd4b7d7b6c1f0a6b0bd1e6c  yt-dlp_linux\n\
                     ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  yt-dlp.exe\n";
         assert_eq!(
             checksum_for(sums, "yt-dlp.exe"),

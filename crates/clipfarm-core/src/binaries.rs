@@ -315,7 +315,11 @@ pub fn staged_names(program: &str) -> Vec<String> {
     TRIPLES
         .iter()
         .map(|triple| {
-            let exe = if triple.contains("windows") { ".exe" } else { "" };
+            let exe = if triple.contains("windows") {
+                ".exe"
+            } else {
+                ""
+            };
             format!("{program}-{triple}{exe}")
         })
         .collect()

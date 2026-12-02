@@ -21,9 +21,9 @@ use clipfarm_core::AppConfig;
 use egui::{Color32, Context, Layout, Margin, RichText, ScrollArea, Sense, TextureHandle, Ui};
 use uuid::Uuid;
 
-use clipfarm_core::filter::{ClipFilter, ClipSort};
 use crate::palette;
 use crate::theme::{self, Palette};
+use clipfarm_core::filter::{ClipFilter, ClipSort};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -720,7 +720,7 @@ impl ClipfarmApp {
                     });
                     finished = true;
                 }
-                                JobEvent::Exported(outcome) => {
+                JobEvent::Exported(outcome) => {
                     let preview = self.job.as_ref().map(|job| job.preview).unwrap_or(false);
                     if preview {
                         open_path(&outcome.path);
@@ -753,11 +753,13 @@ impl ClipfarmApp {
                     self.refresh_projects();
                     self.toast(message, true);
 
-                    let caption_on = self.project
+                    let caption_on = self
+                        .project
                         .as_ref()
                         .and_then(|p| p.clips.iter().find(|c| c.id == outcome.clip_id))
                         .map(|c| c.settings.captions_enabled);
-                    let vertical = self.project
+                    let vertical = self
+                        .project
                         .as_ref()
                         .and_then(|p| p.clips.iter().find(|c| c.id == outcome.clip_id))
                         .map(|c| c.settings.vertical);
@@ -777,7 +779,9 @@ impl ClipfarmApp {
                         export_kind: Some(export_kind.to_string()),
                         caption_on,
                         vertical,
-                        encoder_bucket: Some(observe::EncoderBucket::from_encoder_name(&outcome.encoder)),
+                        encoder_bucket: Some(observe::EncoderBucket::from_encoder_name(
+                            &outcome.encoder,
+                        )),
                     });
                     finished = true;
                 }
@@ -857,10 +861,7 @@ impl ClipfarmApp {
                     } else {
                         self.frame_strips.insert(clip_id, textures);
                         self.toast(
-                            format!(
-                                "{} frames grabbed. Pick the better in-point.",
-                                paths.len()
-                            ),
+                            format!("{} frames grabbed. Pick the better in-point.", paths.len()),
                             true,
                         );
                     }
@@ -1135,11 +1136,7 @@ impl ClipfarmApp {
         }
         ui.horizontal(|ui| {
             theme::chip(ui, p.card_alt, p.ink, "⌘K");
-            ui.label(
-                RichText::new("anything at all")
-                    .size(10.5)
-                    .color(p.faint),
-            );
+            ui.label(RichText::new("anything at all").size(10.5).color(p.faint));
         });
         ui.add_space(18.0);
         theme::kicker(ui, p, "Today's grain");
@@ -1375,8 +1372,8 @@ impl ClipfarmApp {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 let busy = self.job.is_some();
-                let can_start = !busy
-                    && (!self.harvest_queue.is_empty() || !self.input.trim().is_empty());
+                let can_start =
+                    !busy && (!self.harvest_queue.is_empty() || !self.input.trim().is_empty());
                 if ui
                     .add_enabled(
                         can_start,
@@ -1425,7 +1422,11 @@ impl ClipfarmApp {
 
         if !self.harvest_queue.is_empty() {
             ui.add_space(8.0);
-            theme::kicker(ui, p, &format!("Harvest queue · {}", self.harvest_queue.len()));
+            theme::kicker(
+                ui,
+                p,
+                &format!("Harvest queue · {}", self.harvest_queue.len()),
+            );
             let mut queue_action = None;
             for (index, request) in self.harvest_queue.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -1441,7 +1442,10 @@ impl ClipfarmApp {
                         queue_action = Some((index, -1));
                     }
                     if ui
-                        .add_enabled(index + 1 < self.harvest_queue.len(), egui::Button::new("Move down"))
+                        .add_enabled(
+                            index + 1 < self.harvest_queue.len(),
+                            egui::Button::new("Move down"),
+                        )
                         .clicked()
                     {
                         queue_action = Some((index, 1));
@@ -1734,11 +1738,9 @@ impl ClipfarmApp {
                         .color(p.ink),
                 );
                 ui.label(
-                    RichText::new(
-                        "Re-harvest this project, or go back and start a new one.",
-                    )
-                    .size(12.0)
-                    .color(p.muted),
+                    RichText::new("Re-harvest this project, or go back and start a new one.")
+                        .size(12.0)
+                        .color(p.muted),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -1870,9 +1872,8 @@ impl ClipfarmApp {
                                 continue;
                             };
                             if allow_reorder {
-                                let (zone, payload) = ui.dnd_drop_zone::<Uuid, _>(
-                                    egui::Frame::default(),
-                                    |ui| {
+                                let (zone, payload) =
+                                    ui.dnd_drop_zone::<Uuid, _>(egui::Frame::default(), |ui| {
                                         ui.dnd_drag_source(
                                             egui::Id::new(("clip-order", clip.id)),
                                             clip.id,
@@ -1887,8 +1888,7 @@ impl ClipfarmApp {
                                             },
                                         )
                                         .inner
-                                    },
-                                );
+                                    });
                                 if zone.inner {
                                     self.select_clip(index);
                                     self.refine_log.clear();
@@ -2082,9 +2082,11 @@ impl ClipfarmApp {
                                                 );
                                             }
                                         });
-                                    if let Some((_, title, hook)) = self.compare_clip.and_then(|id| {
-                                        candidates.iter().find(|candidate| candidate.0 == id)
-                                    }) {
+                                    if let Some((_, title, hook)) =
+                                        self.compare_clip.and_then(|id| {
+                                            candidates.iter().find(|candidate| candidate.0 == id)
+                                        })
+                                    {
                                         ui.columns(2, |columns| {
                                             columns[0].label("Selected");
                                             columns[0].label(&clip.hook);
@@ -2191,7 +2193,8 @@ impl ClipfarmApp {
                                 );
                                 let mut out_point = clip.end;
                                 let out_min = in_point + 2.0;
-                                let out_max = source_end.min(in_point + MAX_CLIP_SECONDS).max(out_min);
+                                let out_max =
+                                    source_end.min(in_point + MAX_CLIP_SECONDS).max(out_min);
                                 let out_response = ui.add(
                                     egui::Slider::new(&mut out_point, out_min..=out_max)
                                         .text("Out")
@@ -2301,7 +2304,9 @@ impl ClipfarmApp {
                                             self.config.export_preset = quality.label().to_string();
                                             if let Err(error) = self.config.save() {
                                                 self.toast(
-                                                    format!("Could not save export preset: {error}"),
+                                                    format!(
+                                                        "Could not save export preset: {error}"
+                                                    ),
                                                     false,
                                                 );
                                             }
@@ -2576,7 +2581,11 @@ impl ClipfarmApp {
         if self.preflight.checking {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Checking local tools…").size(12.0).color(p.muted));
+                ui.label(
+                    RichText::new("Checking local tools…")
+                        .size(12.0)
+                        .color(p.muted),
+                );
             });
         } else {
             for problem in &self.preflight.problems {
@@ -2612,7 +2621,11 @@ impl ClipfarmApp {
                     ui.label(RichText::new(content).size(11.0).color(p.muted));
                 });
                 if !good {
-                    ui.label(RichText::new(compact(&status.hint, 240)).size(10.5).color(p.faint));
+                    ui.label(
+                        RichText::new(compact(&status.hint, 240))
+                            .size(10.5)
+                            .color(p.faint),
+                    );
                 }
             });
         }
@@ -2876,9 +2889,11 @@ impl ClipfarmApp {
                 }
                 if !checking {
                     ui.label(
-                        RichText::new("Reinstall clipfarm, or set CLIPFARM_FFMPEG=/path/to/ffmpeg.")
-                            .size(10.5)
-                            .color(p.faint),
+                        RichText::new(
+                            "Reinstall clipfarm, or set CLIPFARM_FFMPEG=/path/to/ffmpeg.",
+                        )
+                        .size(10.5)
+                        .color(p.faint),
                     );
                 }
             });
@@ -3082,11 +3097,7 @@ impl ClipfarmApp {
         for summary in &self.projects {
             entries.push(PaletteEntry {
                 label: format!("Open {}", summary.name),
-                hint: format!(
-                    "{} clips · {}",
-                    summary.clips,
-                    summary.platform.label()
-                ),
+                hint: format!("{} clips · {}", summary.clips, summary.platform.label()),
                 command: PaletteCommand::OpenProject(summary.id),
             });
         }
@@ -3201,9 +3212,7 @@ impl ClipfarmApp {
                                         selected,
                                         RichText::new(&entry.label).size(12.5),
                                     );
-                                    ui.label(
-                                        RichText::new(&entry.hint).size(10.5).color(p.faint),
-                                    );
+                                    ui.label(RichText::new(&entry.hint).size(10.5).color(p.faint));
                                     if response.clicked() {
                                         chosen = Some(*index);
                                     }
@@ -3229,8 +3238,7 @@ impl ClipfarmApp {
                 if up {
                     self.palette_selected = self.palette_selected.saturating_sub(1);
                 } else {
-                    self.palette_selected =
-                        (self.palette_selected + 1).min(matches.len() - 1);
+                    self.palette_selected = (self.palette_selected + 1).min(matches.len() - 1);
                 }
             }
         }
@@ -3698,11 +3706,7 @@ impl ClipfarmApp {
         };
         let mut view = View::default();
         view.set_filter(&self.clip_filter);
-        view.frames = self
-            .frame_at
-            .iter()
-            .map(|(id, at)| (*id, *at))
-            .collect();
+        view.frames = self.frame_at.iter().map(|(id, at)| (*id, *at)).collect();
         let _ = view.save(project.id);
     }
 
@@ -3746,7 +3750,11 @@ impl ClipfarmApp {
 
     fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette) {
         ui.horizontal(|ui| {
-            let dot = if self.preflight.ready { p.mint } else { p.amber };
+            let dot = if self.preflight.ready {
+                p.mint
+            } else {
+                p.amber
+            };
             ui.label(RichText::new("●").size(9.0).color(dot));
             ui.label(
                 RichText::new(if self.job.is_some() {
@@ -3927,8 +3935,7 @@ impl eframe::App for ClipfarmApp {
                         .as_ref()
                         .map(|project| self.clip_filter.order(&project.clips))
                         .unwrap_or_default();
-                    if let Some(position) =
-                        visible.iter().position(|index| *index == self.selected)
+                    if let Some(position) = visible.iter().position(|index| *index == self.selected)
                     {
                         if left && position > 0 {
                             self.select_clip(visible[position - 1]);
@@ -4082,7 +4089,6 @@ fn open_path(path: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
-
 
 #[cfg(test)]
 mod tests {

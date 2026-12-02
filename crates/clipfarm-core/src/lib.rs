@@ -34,7 +34,7 @@ pub mod view;
 pub use analyze::{plan_clips, AnalyzeOptions, PlanOutcome};
 pub use config::AppConfig;
 pub use export::{
-    export_all, export_batch, export_indices, preview_frame, preview_strip, export_clip,
+    export_all, export_batch, export_clip, export_indices, preview_frame, preview_strip,
     sidecar_subtitles, BatchReport, ExportOptions, ExportOutcome, Quality,
 };
 pub use model::{

@@ -257,7 +257,11 @@ impl Tools {
                 .clone()
                 .map(|hit| (hit.path, hit.source.into())),
             whisper_cli: inventory.whisper.found.as_ref().map(|hit| hit.path.clone()),
-            whisper_source: inventory.whisper.found.as_ref().map(|hit| hit.source.into()),
+            whisper_source: inventory
+                .whisper
+                .found
+                .as_ref()
+                .map(|hit| hit.source.into()),
             whisper_model: inventory.whisper_model.clone(),
             ollama: inventory
                 .ollama

@@ -96,10 +96,7 @@ impl View {
             query: self.query.clone(),
             only_unexported: self.only_unexported,
             only_captions_off: self.only_captions_off,
-            only_status: self
-                .only_status
-                .as_deref()
-                .and_then(ClipStatus::parse),
+            only_status: self.only_status.as_deref().and_then(ClipStatus::parse),
             sort: ClipSort::parse(&self.sort),
         }
     }
@@ -140,10 +137,9 @@ mod tests {
     #[test]
     fn a_partial_or_unknown_file_still_opens() {
         // Only a query, no schema, no frames, plus a key this build never wrote.
-        let partial: View = serde_json::from_str(
-            r#"{"query":"mara","future_field":{"whatever":1}}"#,
-        )
-        .expect("partial view");
+        let partial: View =
+            serde_json::from_str(r#"{"query":"mara","future_field":{"whatever":1}}"#)
+                .expect("partial view");
         assert_eq!(partial.query, "mara");
         assert_eq!(partial.schema_version, SCHEMA_VERSION);
         assert_eq!(partial.sort, ClipSort::Plan.label());

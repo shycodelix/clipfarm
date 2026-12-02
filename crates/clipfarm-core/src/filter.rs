@@ -154,13 +154,7 @@ mod tests {
     use std::path::PathBuf;
     use uuid::Uuid;
 
-    fn clip(
-        title: &str,
-        score: f64,
-        seconds: f64,
-        captions: bool,
-        exported: bool,
-    ) -> Clip {
+    fn clip(title: &str, score: f64, seconds: f64, captions: bool, exported: bool) -> Clip {
         Clip {
             id: Uuid::new_v4(),
             start: 0.0,
@@ -296,7 +290,14 @@ mod tests {
         assert!(passes_switches(false, false, None, true, true, kept));
         // The status switch composes with the others.
         assert!(passes_switches(false, false, Some(kept), false, true, kept));
-        assert!(!passes_switches(false, false, Some(kept), false, true, ClipStatus::Rejected));
+        assert!(!passes_switches(
+            false,
+            false,
+            Some(kept),
+            false,
+            true,
+            ClipStatus::Rejected
+        ));
     }
 
     #[test]

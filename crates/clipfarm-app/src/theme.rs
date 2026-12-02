@@ -52,7 +52,11 @@ pub const LIGHT: Palette = Palette {
 };
 
 pub fn palette(dark: bool) -> Palette {
-    if dark { DARK } else { LIGHT }
+    if dark {
+        DARK
+    } else {
+        LIGHT
+    }
 }
 
 /// Apply typography and widget styling. Called every frame; cheap and keeps
@@ -90,11 +94,23 @@ pub fn apply(ctx: &Context, p: &Palette) {
     let mut style = (*ctx.style()).clone();
     use egui::{FontFamily, FontId, TextStyle};
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(26.0, FontFamily::Proportional)),
+        (
+            TextStyle::Heading,
+            FontId::new(26.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+        (
+            TextStyle::Button,
+            FontId::new(13.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(11.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.5, FontFamily::Monospace),
+        ),
     ]
     .into();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);

@@ -270,10 +270,7 @@ pub fn shift_in_point(clip: &mut Clip, seconds: f64, source_duration: f64) -> Op
     if (clip.start - before).abs() < 1e-6 {
         return None;
     }
-    Some(format!(
-        "in-point {:.2}s → {:.2}s",
-        before, clip.start
-    ))
+    Some(format!("in-point {:.2}s → {:.2}s", before, clip.start))
 }
 
 fn ask_llm_for_ops(

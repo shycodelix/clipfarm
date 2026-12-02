@@ -257,9 +257,7 @@ fn listing_filter(
 fn status_arg(only: Option<&str>) -> Result<Option<ClipStatus>> {
     match only {
         Some(value) => ClipStatus::parse(value).map(Some).ok_or_else(|| {
-            anyhow::anyhow!(
-                "Unknown status `{value}`. Use planned, kept, rejected or exported."
-            )
+            anyhow::anyhow!("Unknown status `{value}`. Use planned, kept, rejected or exported.")
         }),
         None => Ok(None),
     }
@@ -380,7 +378,10 @@ fn run() -> Result<()> {
                     );
                 } else {
                     print_clips(project);
-                    println!("\n  Next: clipfarm export {} 1 --raw\n", short_id(project.id));
+                    println!(
+                        "\n  Next: clipfarm export {} 1 --raw\n",
+                        short_id(project.id)
+                    );
                 }
             }
             Ok(())
@@ -542,8 +543,13 @@ fn run() -> Result<()> {
             } else {
                 ExportKind::Rendered
             };
-            let indices = listing_filter(search.as_deref(), unexported, only_status, ClipSortArg::Plan)
-                .order(&project.clips);
+            let indices = listing_filter(
+                search.as_deref(),
+                unexported,
+                only_status,
+                ClipSortArg::Plan,
+            )
+            .order(&project.clips);
             if indices.is_empty() {
                 println!(
                     "\n  No clip matches that. {} clips in the project.\n",
@@ -625,9 +631,7 @@ fn run() -> Result<()> {
                 (None, Some(query)) => project
                     .clips
                     .iter()
-                    .position(|clip| {
-                        clipfarm_core::util::matches_words(query, &clip_text(clip))
-                    })
+                    .position(|clip| clipfarm_core::util::matches_words(query, &clip_text(clip)))
                     .ok_or_else(|| {
                         anyhow::anyhow!(
                             "No clip matches `{query}`. Run `clipfarm clips {} --search`.",
@@ -861,7 +865,11 @@ fn doctor(config: &AppConfig, json: bool, fix: bool) -> Result<()> {
         return Err(anyhow::anyhow!(
             "{} required runtime dependenc{} missing.",
             report.problems.len(),
-            if report.problems.len() == 1 { "y is" } else { "ies are" }
+            if report.problems.len() == 1 {
+                "y is"
+            } else {
+                "ies are"
+            }
         ));
     }
 
@@ -885,7 +893,11 @@ fn doctor(config: &AppConfig, json: bool, fix: bool) -> Result<()> {
             "  {mark} {:<15} {:<42} {}",
             status.name,
             detail,
-            if status.path.is_some() { "" } else { &status.hint }
+            if status.path.is_some() {
+                ""
+            } else {
+                &status.hint
+            }
         );
     }
 
@@ -913,7 +925,9 @@ fn doctor(config: &AppConfig, json: bool, fix: bool) -> Result<()> {
                 println!("    … and {} more", report.searched.len() - 10);
             }
         }
-        println!("\n  See docs/BINARIES.md, or reinstall clipfarm so the bundled copy is present.\n");
+        println!(
+            "\n  See docs/BINARIES.md, or reinstall clipfarm so the bundled copy is present.\n"
+        );
         return Err(anyhow::anyhow!(
             "FFmpeg and ffprobe are required before clipfarm can cut a clip."
         ));
@@ -1105,7 +1119,10 @@ fn stats(selector: &str, json: bool, trend: bool) -> Result<()> {
         project.platform.label()
     );
     println!("  clips      {clips} ({kept} kept, {rejected} rejected)");
-    println!("  exported   {exported} of {clips} · {}", human_bytes(bytes));
+    println!(
+        "  exported   {exported} of {clips} · {}",
+        human_bytes(bytes)
+    );
     println!("  captions   {captioned} of {clips} on");
     println!(
         "  length     {} across {clips} clips\n",
@@ -1125,12 +1142,22 @@ fn stats(selector: &str, json: bool, trend: bool) -> Result<()> {
 }
 
 fn daily_export_trend(project: &Project) -> Vec<(String, usize, u64)> {
-    aggregate_export_days(project.clips.iter().flat_map(|clip| &clip.exports).map(|record| {
-        (
-            record.created_at.date_naive().format("%Y-%m-%d").to_string(),
-            record.bytes,
-        )
-    }))
+    aggregate_export_days(
+        project
+            .clips
+            .iter()
+            .flat_map(|clip| &clip.exports)
+            .map(|record| {
+                (
+                    record
+                        .created_at
+                        .date_naive()
+                        .format("%Y-%m-%d")
+                        .to_string(),
+                    record.bytes,
+                )
+            }),
+    )
 }
 
 fn aggregate_export_days(
@@ -1156,7 +1183,10 @@ fn normalize_tag(value: &str) -> Result<String> {
 }
 
 fn add_tag(hashtags: &mut Vec<String>, tag: &str) -> bool {
-    if hashtags.iter().any(|existing| existing.eq_ignore_ascii_case(tag)) {
+    if hashtags
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(tag))
+    {
         return false;
     }
     hashtags.push(tag.to_string());
@@ -1308,8 +1338,12 @@ fn commands(json: bool) -> Result<()> {
     for row in &rows {
         println!(
             "  {:<14} {}",
-            row.get("command").and_then(|name| name.as_str()).unwrap_or_default(),
-            row.get("about").and_then(|about| about.as_str()).unwrap_or_default()
+            row.get("command")
+                .and_then(|name| name.as_str())
+                .unwrap_or_default(),
+            row.get("about")
+                .and_then(|about| about.as_str())
+                .unwrap_or_default()
         );
     }
     println!();
@@ -1459,7 +1493,6 @@ fn truncate(text: &str, width: usize) -> String {
     truncated.push('…');
     truncated
 }
-
 
 #[cfg(test)]
 mod tests {
