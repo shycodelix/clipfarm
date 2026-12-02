@@ -454,61 +454,63 @@ fn open_app(project: Option<String>) -> Result<()> {
 /// Delete previews and temporary whisper work files. Projects, downloaded media
 /// and exports are left alone; `--dry-run` only reports.
 fn prune(dry_run: bool) -> Result<()> {
-    let mut removed = 0usize;
-    let mut freed: u64 = 0;
-
-    let previews = data_dir().join("previews");
-    if let Ok(entries) = std::fs::read_dir(&previews) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            freed += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-            if dry_run {
-                println!("  · would remove {}", path.display());
-            } else if std::fs::remove_file(&path).is_ok() {
-                removed += 1;
+    if dry_run {
+        let previews = data_dir().join("previews");
+        let mut bytes = 0u64;
+        if let Ok(entries) = std::fs::read_dir(&previews) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    bytes += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                    println!("  · would remove {}", path.display());
+                }
             }
         }
+        for path in temp_work_dirs() {
+            bytes += directory_bytes(&path);
+            println!("  · would remove {}", path.display());
+        }
+        println!(
+            "\n  {} to reclaim from previews and work files. Nothing was deleted.\n",
+            human_bytes(bytes)
+        );
+        println!("  Run `clipfarm prune` to delete them.");
+        return Ok(());
     }
 
-    // Temporary whisper work folders are named `clipfarm-<uuid>`; nothing else
-    // in the temp directory belongs to clipfarm.
-    let temp = std::env::temp_dir();
-    if let Ok(entries) = std::fs::read_dir(&temp) {
+    let (removed, mut freed) = project::prune_previews()?;
+    let mut removed = removed;
+    for path in temp_work_dirs() {
+        freed += directory_bytes(&path);
+        if std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    println!(
+        "\n  {} file(s) pruned, {} reclaimed.\n",
+        removed,
+        human_bytes(freed)
+    );
+    Ok(())
+}
+
+/// Temporary whisper work folders are named `clipfarm-<uuid>`; nothing else in the
+/// temp directory belongs to clipfarm.
+fn temp_work_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
-            if !name.starts_with("clipfarm-") || !path.is_dir() {
-                continue;
-            }
-            freed += directory_bytes(&path);
-            if dry_run {
-                println!("  · would remove {}", path.display());
-            } else if std::fs::remove_dir_all(&path).is_ok() {
-                removed += 1;
+            if name.starts_with("clipfarm-") && path.is_dir() {
+                dirs.push(path);
             }
         }
     }
-
-    if dry_run {
-        println!(
-            "\n  {} to reclaim from previews and work files. Nothing was deleted.\n",
-            human_bytes(freed)
-        );
-        println!("  Run `clipfarm prune` to delete them.");
-    } else {
-        println!(
-            "\n  {} file(s) pruned, {} reclaimed.\n",
-            removed,
-            human_bytes(freed)
-        );
-    }
-    Ok(())
+    dirs
 }
 
 fn directory_bytes(path: &std::path::Path) -> u64 {

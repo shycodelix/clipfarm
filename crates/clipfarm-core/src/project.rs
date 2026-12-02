@@ -200,6 +200,29 @@ pub fn prepare_export_dir(project: &Project) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Delete every preview file, returning `(files removed, bytes reclaimed)`.
+/// Projects, downloaded media and exports are never touched.
+pub fn prune_previews() -> Result<(usize, u64)> {
+    let directory = data_dir().join("previews");
+    let mut removed = 0usize;
+    let mut bytes = 0u64;
+    let Ok(entries) = std::fs::read_dir(&directory) else {
+        return Ok((0, 0));
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+            bytes += size;
+        }
+    }
+    Ok((removed, bytes))
+}
+
 pub fn clip_budget(project: &Project) -> f64 {
     project.settings.max_clip_seconds.min(MAX_CLIP_SECONDS)
 }
