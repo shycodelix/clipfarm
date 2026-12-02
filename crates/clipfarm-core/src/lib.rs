@@ -22,6 +22,7 @@ pub mod refine;
 pub mod tools;
 pub mod transcribe;
 pub mod trends;
+pub mod undo;
 pub mod updates;
 pub mod util;
 pub mod vad;

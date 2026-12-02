@@ -40,6 +40,7 @@ progress through a callback.
 | `metadata` | offline titles/captions/hashtags + optional local-LLM polish |
 | `trends` | bundled niche/platform profiles, override feed, save |
 | `refine` | natural-language instruction → explicit `RefineOp`s |
+| `undo` | the labelled undo/redo stack: cap, redo branch, no-op discard |
 | `export` | raw stream copy, 9:16 render, encoder selection, ceiling fallback |
 | `pipeline` | ingest → analyze orchestration, thumbnails, clip lookup, default paths |
 | `llm` | minimal Ollama JSON client with a loopback guard |

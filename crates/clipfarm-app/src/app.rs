@@ -14,6 +14,7 @@ use clipfarm_core::project::{self, ProjectSummary};
 use clipfarm_core::refine;
 use clipfarm_core::tools::{self, Preflight, Tools};
 use clipfarm_core::trends;
+use clipfarm_core::undo;
 use clipfarm_core::util::{human_bytes, human_duration};
 use clipfarm_core::AppConfig;
 use egui::{Color32, Context, Layout, Margin, RichText, ScrollArea, Sense, TextureHandle, Ui};
@@ -166,11 +167,9 @@ pub struct ClipfarmApp {
     frame_strips: HashMap<Uuid, Vec<TextureHandle>>,
     /// Search, switches and order for the clips room.
     clip_filter: ClipFilter,
-    /// Snapshots taken before an explicit edit, so Cmd/Ctrl+Z can put a clip back.
-    /// A project is small JSON, so whole snapshots are cheaper than an op log and
-    /// cannot half-apply. The label is what the palette and toast show.
-    undo_stack: Vec<(String, Project)>,
-    redo_stack: Vec<(String, Project)>,
+    /// Snapshots taken before an explicit edit, so Cmd/Ctrl+Z can put a clip
+    /// back. `undo::Stack` owns the cap, the labels and the redo branch.
+    undo: undo::Stack<Project>,
     /// A title/caption field is focused and its step is already on the stack, so
     /// one typing burst is one undo step rather than one per keystroke.
     typing_undo: bool,
@@ -217,8 +216,7 @@ impl ClipfarmApp {
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
             clip_filter: ClipFilter::default(),
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            undo: undo::Stack::new(20),
             typing_undo: false,
         };
         app.refresh_projects();
@@ -618,8 +616,7 @@ impl ClipfarmApp {
                     self.frame_previews.clear();
                     self.frame_strips.clear();
                     self.clip_filter = ClipFilter::default();
-                    self.undo_stack.clear();
-                    self.redo_stack.clear();
+                    self.undo.clear();
                     self.typing_undo = false;
                     self.refresh_projects();
                     self.toast(format!("{clips} clips from “{name}”. Go be picky."), true);
@@ -824,8 +821,7 @@ impl ClipfarmApp {
                 self.warnings.clear();
                 self.refine_log.clear();
                 self.load_filter(id);
-                self.undo_stack.clear();
-                self.redo_stack.clear();
+                self.undo.clear();
                 self.typing_undo = false;
                 self.screen = Screen::Clips;
             }
@@ -893,7 +889,7 @@ impl ClipfarmApp {
                 }
                 None => {
                     // Nothing was applied, so there is nothing to undo.
-                    self.undo_stack.pop();
+                    self.undo.discard_last();
                     self.refine_log.clear();
                     self.toast(
                         "No changes from that instruction. Try again or undo and tweak the prompt.",
@@ -1461,12 +1457,12 @@ impl ClipfarmApp {
                 if theme::secondary(ui, p, "Render all").clicked() {
                     do_render_all = true;
                 }
-                if let Some((label, _)) = self.undo_stack.last() {
+                if let Some(label) = self.undo.undo_label() {
                     if theme::quiet(ui, p, &format!("Undo {label}")).clicked() {
                         do_undo = true;
                     }
                 }
-                if let Some((label, _)) = self.redo_stack.last() {
+                if let Some(label) = self.undo.redo_label() {
                     if theme::quiet(ui, p, &format!("Redo {label}")).clicked() {
                         do_redo = true;
                     }
@@ -2616,14 +2612,14 @@ impl ClipfarmApp {
                 hint: "clear search, filters and sort".into(),
                 command: PaletteCommand::ResetView,
             });
-            if let Some((label, _)) = self.undo_stack.last() {
+            if let Some(label) = self.undo.undo_label() {
                 entries.push(PaletteEntry {
                     label: format!("Undo: {label}"),
                     hint: "Cmd/Ctrl+Z".into(),
                     command: PaletteCommand::Undo,
                 });
             }
-            if let Some((label, _)) = self.redo_stack.last() {
+            if let Some(label) = self.undo.redo_label() {
                 entries.push(PaletteEntry {
                     label: format!("Redo: {label}"),
                     hint: "Shift+Cmd/Ctrl+Z".into(),
@@ -3128,26 +3124,24 @@ impl ClipfarmApp {
 
     /// Snapshot the project before a mutating edit, so Cmd/Ctrl+Z can put it
     /// back. `label` is what the palette and the toast say ("refine", "in-point",
-    /// "keep 6"). Capped so a long session cannot grow without bound.
+    /// "keep 6").
     fn push_undo(&mut self, label: &str) {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        self.undo_stack.push((label.to_string(), project.clone()));
-        if self.undo_stack.len() > 20 {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
+        self.undo.push(label, project.clone());
     }
 
     fn undo(&mut self) {
-        let Some((label, previous)) = self.undo_stack.pop() else {
+        let Some(current) = self.project.clone() else {
             self.toast("Nothing to undo yet.", false);
             return;
         };
-        if let Some(current) = self.project.replace(previous) {
-            self.redo_stack.push((label.clone(), current));
-        }
+        let Some((label, previous)) = self.undo.undo(current) else {
+            self.toast("Nothing to undo yet.", false);
+            return;
+        };
+        self.project = Some(previous);
         if let Some(project) = self.project.as_mut() {
             let _ = project::save_project(project);
         }
@@ -3155,13 +3149,15 @@ impl ClipfarmApp {
     }
 
     fn redo(&mut self) {
-        let Some((label, next)) = self.redo_stack.pop() else {
+        let Some(current) = self.project.clone() else {
             self.toast("Nothing to redo.", false);
             return;
         };
-        if let Some(current) = self.project.replace(next) {
-            self.undo_stack.push((label.clone(), current));
-        }
+        let Some((label, next)) = self.undo.redo(current) else {
+            self.toast("Nothing to redo.", false);
+            return;
+        };
+        self.project = Some(next);
         if let Some(project) = self.project.as_mut() {
             let _ = project::save_project(project);
         }
@@ -3190,7 +3186,7 @@ impl ClipfarmApp {
                 Err(error) => self.toast(format!("Moved, but could not save: {error}"), false),
             },
             None => {
-                self.undo_stack.pop();
+                self.undo.discard_last();
                 self.toast("That frame is already the in-point.", false);
             }
         }
