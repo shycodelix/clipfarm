@@ -87,6 +87,9 @@ enum Command {
         /// Only clips that have no export yet.
         #[arg(long)]
         unexported: bool,
+        /// Only clips with this status: planned, kept, rejected or exported.
+        #[arg(long)]
+        only: Option<String>,
         /// Order the list, default is the plan order.
         #[arg(long, value_enum, default_value_t = ClipSortArg::Plan)]
         sort: ClipSortArg,
@@ -149,6 +152,9 @@ enum Command {
         /// Only clips that have no export yet.
         #[arg(long)]
         unexported: bool,
+        /// Only clips with this status: planned, kept, rejected or exported.
+        #[arg(long)]
+        only: Option<String>,
     },
     /// Grab one exact frame from a clip, to check a cut without rendering it.
     Frame {
@@ -219,15 +225,34 @@ impl ClipSortArg {
     }
 }
 
-/// The filter a CLI listing prints: the search, the unexported switch and the
-/// order. The app's saved view is not read here, on purpose — a script should
-/// print exactly what it asked for.
-fn listing_filter(search: Option<&str>, unexported: bool, sort: ClipSortArg) -> ClipFilter {
+/// The filter a CLI listing prints: the search, the unexported switch, an
+/// optional status switch and the order. The app's saved view is not read here,
+/// on purpose — a script should print exactly what it asked for.
+fn listing_filter(
+    search: Option<&str>,
+    unexported: bool,
+    only_status: Option<ClipStatus>,
+    sort: ClipSortArg,
+) -> ClipFilter {
     ClipFilter {
         query: search.unwrap_or_default().to_string(),
         only_unexported: unexported,
         only_captions_off: false,
+        only_status,
         sort: sort.into_sort(),
+    }
+}
+
+/// Parse `--only planned|kept|rejected|exported`, with a message that lists the
+/// choices rather than silently ignoring a typo.
+fn status_arg(only: Option<&str>) -> Result<Option<ClipStatus>> {
+    match only {
+        Some(value) => ClipStatus::parse(value).map(Some).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Unknown status `{value}`. Use planned, kept, rejected or exported."
+            )
+        }),
+        None => Ok(None),
     }
 }
 
@@ -368,14 +393,16 @@ fn run() -> Result<()> {
             json,
             search,
             unexported,
+            only,
             sort,
         } => {
             let project = project::load_project(&project)?;
+            let only_status = status_arg(only.as_deref())?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&project)?);
                 return Ok(());
             }
-            print_clips_filtered(&project, search.as_deref(), unexported, sort);
+            print_clips_filtered(&project, search.as_deref(), unexported, only_status, sort);
             Ok(())
         }
         Command::Stats { project, json } => stats(&project, json),
@@ -475,15 +502,17 @@ fn run() -> Result<()> {
             quality,
             search,
             unexported,
+            only,
         } => {
             let tools = Tools::discover(&config)?;
             let mut project = project::load_project(&project)?;
+            let only_status = status_arg(only.as_deref())?;
             let kind = if raw {
                 ExportKind::Raw
             } else {
                 ExportKind::Rendered
             };
-            let indices = listing_filter(search.as_deref(), unexported, ClipSortArg::Plan)
+            let indices = listing_filter(search.as_deref(), unexported, only_status, ClipSortArg::Plan)
                 .order(&project.clips);
             if indices.is_empty() {
                 println!(
@@ -889,9 +918,10 @@ fn print_clips_filtered(
     project: &Project,
     query: Option<&str>,
     unexported: bool,
+    only_status: Option<ClipStatus>,
     sort: ClipSortArg,
 ) {
-    let filter = listing_filter(query, unexported, sort);
+    let filter = listing_filter(query, unexported, only_status, sort);
     let indices = filter.order(&project.clips);
     if indices.is_empty() {
         println!(
@@ -1042,6 +1072,7 @@ fn tags(selector: &str, json: bool) -> Result<()> {
 fn support(config: &AppConfig) -> Result<()> {
     let report = tools::check_runtime_dependencies(config);
     println!("\n  clipfarm support bundle\n");
+    println!("  schema     1");
     println!("  version    {}", env!("CARGO_PKG_VERSION"));
     println!(
         "  os/arch    {} {}",

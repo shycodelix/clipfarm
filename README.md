@@ -128,6 +128,7 @@ cargo run --release -p clipfarm-cli -- ingest ~/Videos/interview.mp4 \
 
 cargo run --release -p clipfarm-cli -- clips <project-id>
 cargo run --release -p clipfarm-cli -- clips <project-id> --search "mara" --unexported --sort hook
+cargo run --release -p clipfarm-cli -- clips <project-id> --only kept
 cargo run --release -p clipfarm-cli -- refine <project-id> 1 "make it 30 seconds, tighter"
 cargo run --release -p clipfarm-cli -- export <project-id> 1 --raw
 cargo run --release -p clipfarm-cli -- export <project-id> 1

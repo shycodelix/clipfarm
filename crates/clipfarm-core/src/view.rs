@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::filter::{ClipFilter, ClipSort};
+use crate::model::ClipStatus;
 use crate::project::view_dir;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -26,6 +27,10 @@ pub struct View {
     pub only_unexported: bool,
     #[serde(default)]
     pub only_captions_off: bool,
+    /// "planned", "kept", "rejected" or "exported"; anything else means no
+    /// status switch, which is why it is a string and not the enum.
+    #[serde(default)]
+    pub only_status: Option<String>,
     /// "plan", "hook" or "length"; anything else opens in plan order.
     #[serde(default = "default_sort")]
     pub sort: String,
@@ -49,6 +54,7 @@ impl Default for View {
             query: String::new(),
             only_unexported: false,
             only_captions_off: false,
+            only_status: None,
             sort: default_sort(),
             frames: BTreeMap::new(),
         }
@@ -90,6 +96,10 @@ impl View {
             query: self.query.clone(),
             only_unexported: self.only_unexported,
             only_captions_off: self.only_captions_off,
+            only_status: self
+                .only_status
+                .as_deref()
+                .and_then(ClipStatus::parse),
             sort: ClipSort::parse(&self.sort),
         }
     }
@@ -99,6 +109,7 @@ impl View {
         self.query = filter.query.clone();
         self.only_unexported = filter.only_unexported;
         self.only_captions_off = filter.only_captions_off;
+        self.only_status = filter.only_status.map(|status| status.label().to_string());
         self.sort = filter.sort.label().to_string();
     }
 }
@@ -114,6 +125,7 @@ mod tests {
             query: "mara".into(),
             only_unexported: true,
             only_captions_off: true,
+            only_status: Some(ClipStatus::Kept),
             sort: ClipSort::Hook,
         });
         view.frames.insert(Uuid::new_v4(), 12.4);
@@ -121,6 +133,7 @@ mod tests {
         let back: View = serde_json::from_str(&text).expect("deserialize");
         assert_eq!(back, view);
         assert_eq!(back.filter().sort, ClipSort::Hook);
+        assert_eq!(back.filter().only_status, Some(ClipStatus::Kept));
         assert!(back.active());
     }
 

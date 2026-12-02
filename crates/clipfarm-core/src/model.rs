@@ -358,6 +358,29 @@ pub enum ClipStatus {
     Exported,
 }
 
+impl ClipStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            ClipStatus::Planned => "planned",
+            ClipStatus::Kept => "kept",
+            ClipStatus::Rejected => "rejected",
+            ClipStatus::Exported => "exported",
+        }
+    }
+
+    /// Parse a label back, for the saved view and `clips --only`. Anything else
+    /// is `None`, which the caller treats as "no status switch".
+    pub fn parse(value: &str) -> Option<ClipStatus> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "planned" => Some(ClipStatus::Planned),
+            "kept" => Some(ClipStatus::Kept),
+            "rejected" => Some(ClipStatus::Rejected),
+            "exported" => Some(ClipStatus::Exported),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub id: Uuid,

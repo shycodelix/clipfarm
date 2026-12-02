@@ -163,6 +163,9 @@ pub struct ClipfarmApp {
     palette_selected: usize,
     /// `⌘/Ctrl+F` asked for the clips search field; focused once, next frame.
     focus_search: bool,
+    /// The last few palette commands, most recent last, shown first so the thing
+    /// someone does twice is one keystroke away.
+    palette_recent: Vec<String>,
     /// Frame preview per clip: where in the clip, the texture it produced, and
     /// the strip of frames around the playhead.
     frame_at: HashMap<Uuid, f32>,
@@ -215,6 +218,7 @@ impl ClipfarmApp {
             palette_query: String::new(),
             palette_selected: 0,
             focus_search: false,
+            palette_recent: Vec::new(),
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
@@ -1494,6 +1498,23 @@ impl ClipfarmApp {
                         .size(15.0)
                         .color(p.ink),
                 );
+                ui.label(
+                    RichText::new(
+                        "Re-harvest this project, or go back and start a new one.",
+                    )
+                    .size(12.0)
+                    .color(p.muted),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if theme::primary(ui, p, "Re-harvest").clicked() {
+                        self.start_reanalyze();
+                    }
+                    if theme::secondary(ui, p, "Start a new harvest").clicked() {
+                        self.screen = Screen::Farm;
+                        self.project = None;
+                    }
+                });
             });
             return;
         }
@@ -2652,7 +2673,16 @@ impl ClipfarmApp {
                 command: PaletteCommand::OpenProject(summary.id),
             });
         }
-        entries
+        // Commands run recently come first, in the order they were run, so the
+        // one someone repeats is the first row without typing.
+        let mut ordered = Vec::with_capacity(entries.len());
+        for label in self.palette_recent.iter().rev() {
+            if let Some(position) = entries.iter().position(|entry| entry.label == *label) {
+                ordered.push(entries.remove(position));
+            }
+        }
+        ordered.extend(entries);
+        ordered
     }
 
     fn run_palette(&mut self, command: PaletteCommand) {
@@ -2792,8 +2822,14 @@ impl ClipfarmApp {
         }
         if let Some(index) = chosen {
             let command = entries[index].command.clone();
+            let label = entries[index].label.clone();
             self.palette_open = false;
             self.run_palette(command);
+            self.palette_recent.retain(|recent| *recent != label);
+            self.palette_recent.push(label);
+            if self.palette_recent.len() > 3 {
+                self.palette_recent.remove(0);
+            }
         }
     }
 
