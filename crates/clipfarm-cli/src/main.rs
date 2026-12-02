@@ -3,7 +3,7 @@ use chrono::Local;
 use clap::{Parser, Subcommand, ValueEnum};
 use clipfarm_core::analyze::AnalyzeOptions;
 use clipfarm_core::export::ExportOptions;
-use clipfarm_core::model::{Clip, ExportKind, Niche, Platform};
+use clipfarm_core::model::{Clip, ClipStatus, ExportKind, Niche, Platform};
 use clipfarm_core::pipeline;
 use clipfarm_core::project::{self, data_dir};
 use clipfarm_core::refine;
@@ -31,6 +31,9 @@ enum Command {
         /// Print the machine-readable preflight report (used by CI).
         #[arg(long)]
         json: bool,
+        /// Copy the tools that were found into `<data>/bin` first.
+        #[arg(long)]
+        fix: bool,
     },
     /// Ingest one or more files or URLs, analyze them, and save a project each.
     Ingest {
@@ -80,7 +83,27 @@ enum Command {
         /// Only clips whose title, caption, hook or hashtags contain every word.
         #[arg(long)]
         search: Option<String>,
+        /// Only clips that have no export yet.
+        #[arg(long)]
+        unexported: bool,
+        /// Order the list, default is the plan order.
+        #[arg(long, value_enum, default_value_t = ClipSortArg::Plan)]
+        sort: ClipSortArg,
     },
+    /// Totals for a harvest: clips, statuses, exports and caption coverage.
+    Stats {
+        project: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Count the hashtags across a harvest, most used first.
+    Tags {
+        project: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print a paste-ready report for a bug report.
+    Support,
     /// Adjust a clip with a plain-English instruction.
     Refine {
         project: String,
@@ -129,7 +152,11 @@ enum Command {
     /// Grab one exact frame from a clip, to check a cut without rendering it.
     Frame {
         project: String,
-        clip: String,
+        /// A clip number or id prefix; omit it with --search to take the top match.
+        clip: Option<String>,
+        /// Pick the first clip whose text contains every word.
+        #[arg(long)]
+        search: Option<String>,
         /// Seconds from the clip's in-point.
         #[arg(long, default_value_t = 0.0)]
         at: f64,
@@ -155,9 +182,43 @@ enum Command {
     /// Forget the saved clips view (search, filters, order, frame position).
     ViewReset,
     /// Open the desktop app on a project (prints the path in headless builds).
-    Open { project: Option<String> },
+    Open {
+        project: Option<String>,
+        /// The room the app opens first.
+        #[arg(long)]
+        screen: Option<RoomArg>,
+    },
     /// Where clipfarm keeps projects, exports and config.
     Paths,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum ClipSortArg {
+    /// The order the planner produced.
+    Plan,
+    /// Highest hook score first.
+    Hook,
+    /// Longest clip first.
+    Length,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum RoomArg {
+    Farm,
+    Clips,
+    Trends,
+    Tuning,
+}
+
+impl RoomArg {
+    fn slug(self) -> &'static str {
+        match self {
+            RoomArg::Farm => "farm",
+            RoomArg::Clips => "clips",
+            RoomArg::Trends => "trends",
+            RoomArg::Tuning => "tuning",
+        }
+    }
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -188,7 +249,7 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let config = AppConfig::load();
     match cli.command {
-        Command::Doctor { json } => doctor(&config, json),
+        Command::Doctor { json, fix } => doctor(&config, json, fix),
         Command::Paths => {
             println!("data      {}", data_dir().display());
             println!("projects  {}", project::projects_dir().display());
@@ -277,20 +338,20 @@ fn run() -> Result<()> {
             project,
             json,
             search,
+            unexported,
+            sort,
         } => {
             let project = project::load_project(&project)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&project)?);
                 return Ok(());
             }
-            match search {
-                Some(query) => print_matching_clips(&project, &query),
-                None => {
-                    print_clips(&project);
-                    Ok(())
-                }
-            }
+            print_clips_filtered(&project, search.as_deref(), unexported, sort);
+            Ok(())
         }
+        Command::Stats { project, json } => stats(&project, json),
+        Command::Tags { project, json } => tags(&project, json),
+        Command::Support => support(&config),
         Command::Refine {
             project,
             clip,
@@ -440,12 +501,32 @@ fn run() -> Result<()> {
         Command::Frame {
             project,
             clip,
+            search,
             at,
             out,
         } => {
             let tools = Tools::discover(&config)?;
             let project = project::load_project(&project)?;
-            let index = pipeline::find_clip_index(&project, &clip)?;
+            let index = match (clip.as_deref(), search.as_deref()) {
+                (Some(selector), _) => pipeline::find_clip_index(&project, selector)?,
+                (None, Some(query)) => project
+                    .clips
+                    .iter()
+                    .position(|clip| {
+                        clipfarm_core::util::matches_words(query, &clip_text(clip))
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "No clip matches `{query}`. Run `clipfarm clips {} --search`.",
+                            short_id(project.id)
+                        )
+                    })?,
+                (None, None) => {
+                    return Err(anyhow::anyhow!(
+                        "Give me a clip number or `--search <words>`."
+                    ))
+                }
+            };
             let short_id = project.clips[index].id.to_string()[..8].to_string();
             let output = out.map(std::path::PathBuf::from).unwrap_or_else(|| {
                 data_dir()
@@ -454,7 +535,11 @@ fn run() -> Result<()> {
             });
             let path =
                 clipfarm_core::preview_frame(&tools, &project, &project.clips[index], at, &output)?;
-            println!("\n  ✓ frame at {at:.2}s · {}\n", path.display());
+            println!(
+                "\n  ✓ frame at {at:.2}s · {} · {}\n",
+                short_id,
+                path.display()
+            );
             Ok(())
         }
         Command::Models { download } => models_command(download),
@@ -469,18 +554,21 @@ fn run() -> Result<()> {
         }
         Command::Prune { dry_run } => prune(dry_run),
         Command::ViewReset => view_reset(),
-        Command::Open { project } => open_app(project),
+        Command::Open { project, screen } => open_app(project, screen.map(RoomArg::slug)),
     }
 }
 
 /// Launch the desktop app beside this CLI, rather than only printing a hint.
 /// Falls back to the command line when no app binary is next to it.
-fn open_app(project: Option<String>) -> Result<()> {
+fn open_app(project: Option<String>, screen: Option<&'static str>) -> Result<()> {
     let app = clipfarm_core::binaries::locate("clipfarm-app", None).found;
     if let Some(app) = app {
         let mut command = std::process::Command::new(&app.path);
         if let Some(selector) = project.as_deref() {
             command.arg("--project").arg(selector);
+        }
+        if let Some(screen) = screen {
+            command.arg("--screen").arg(screen);
         }
         match command.spawn() {
             Ok(_) => {
@@ -492,10 +580,13 @@ fn open_app(project: Option<String>) -> Result<()> {
             }
         }
     }
-    let hint = project
+    let mut hint = project
         .as_deref()
         .map(|selector| format!(" --project {selector}"))
         .unwrap_or_default();
+    if let Some(screen) = screen {
+        hint.push_str(&format!(" --screen {screen}"));
+    }
     println!("Run the desktop app with:\n\n  cargo run -p clipfarm-app --release --{hint}\n");
     println!("(The CLI is the engine; the app is the review room.)");
     Ok(())
@@ -625,7 +716,27 @@ fn analyze_project(
     Ok(())
 }
 
-fn doctor(config: &AppConfig, json: bool) -> Result<()> {
+fn doctor(config: &AppConfig, json: bool, fix: bool) -> Result<()> {
+    if fix {
+        let mut found = Vec::new();
+        for lookup in [
+            config.locate_ffmpeg(),
+            config.locate_ffprobe(),
+            config.locate_ytdlp(),
+        ] {
+            if let Some(hit) = lookup.found {
+                found.push(hit);
+            }
+        }
+        let adopted = clipfarm_core::binaries::adopt_all(&found)?;
+        if !json {
+            println!(
+                "  ✓ {} tool(s) copied into {}",
+                adopted.len(),
+                data_dir().join("bin").display()
+            );
+        }
+    }
     let report = tools::check_runtime_dependencies(config);
 
     if json {
@@ -769,27 +880,63 @@ fn clip_text(clip: &Clip) -> String {
     )
 }
 
-/// Print only the clips a search picks, numbered by their plan position.
-fn print_matching_clips(project: &Project, query: &str) -> Result<()> {
-    let indices: Vec<usize> = project
+/// Print the clips a search, the unexported switch and the order select,
+/// numbered by plan position. The matcher is the one the clips room uses.
+fn print_clips_filtered(
+    project: &Project,
+    query: Option<&str>,
+    unexported: bool,
+    sort: ClipSortArg,
+) {
+    let mut indices: Vec<usize> = project
         .clips
         .iter()
         .enumerate()
-        .filter(|(_, clip)| clipfarm_core::util::matches_words(query, &clip_text(clip)))
+        .filter(|(_, clip)| {
+            if unexported && !clip.exports.is_empty() {
+                return false;
+            }
+            match query {
+                Some(query) => clipfarm_core::util::matches_words(query, &clip_text(clip)),
+                None => true,
+            }
+        })
         .map(|(index, _)| index)
         .collect();
+    match sort {
+        ClipSortArg::Plan => {}
+        ClipSortArg::Hook => indices.sort_by(|a, b| {
+            project.clips[*b]
+                .score
+                .partial_cmp(&project.clips[*a].score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(b))
+        }),
+        ClipSortArg::Length => indices.sort_by(|a, b| {
+            project.clips[*b]
+                .duration()
+                .partial_cmp(&project.clips[*a].duration())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(b))
+        }),
+    }
     if indices.is_empty() {
         println!(
-            "\n  No clip matches `{query}`. {} clips in the project.\n",
+            "\n  Nothing matches. {} clips in the project.\n",
             project.clips.len()
         );
-        return Ok(());
+        return;
     }
-    println!(
-        "\n  {} of {} clips match `{query}`\n",
-        indices.len(),
-        project.clips.len()
-    );
+    if query.is_some() || unexported || sort != ClipSortArg::Plan {
+        println!("\n  {} of {} clips\n", indices.len(), project.clips.len());
+    } else {
+        println!(
+            "\n  {} · {} · {}",
+            project.name,
+            project.niche.label(),
+            project.platform.label()
+        );
+    }
     println!(
         "  {:<4} {:<44} {:>6} {:>6} {:<8}",
         "#", "TITLE", "LENGTH", "SCORE", "HOOK"
@@ -807,7 +954,153 @@ fn print_matching_clips(project: &Project, query: &str) -> Result<()> {
             truncate(&clip.hook, 38)
         );
     }
+    println!(
+        "\n  {} clips · {:.1}s total · ceiling {}s\n",
+        project.clips.len(),
+        project.total_clip_seconds(),
+        MAX_CLIP_SECONDS as i64
+    );
+}
+
+/// Totals for a harvest: statuses, exports, caption coverage and bytes.
+fn stats(selector: &str, json: bool) -> Result<()> {
+    let project = project::load_project(selector)?;
+    let clips = project.clips.len();
+    let kept = project
+        .clips
+        .iter()
+        .filter(|clip| clip.status == ClipStatus::Kept)
+        .count();
+    let rejected = project
+        .clips
+        .iter()
+        .filter(|clip| clip.status == ClipStatus::Rejected)
+        .count();
+    let exported = project
+        .clips
+        .iter()
+        .filter(|clip| !clip.exports.is_empty())
+        .count();
+    let captioned = project
+        .clips
+        .iter()
+        .filter(|clip| clip.settings.captions_enabled)
+        .count();
+    let bytes: u64 = project
+        .clips
+        .iter()
+        .flat_map(|clip| clip.exports.iter())
+        .map(|record| record.bytes)
+        .sum();
+    let seconds = project.total_clip_seconds();
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "project": project.name,
+                "id": project.id,
+                "clips": clips,
+                "kept": kept,
+                "rejected": rejected,
+                "exported": exported,
+                "captioned": captioned,
+                "seconds": seconds,
+                "exported_bytes": bytes,
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "\n  {} · {} · {}\n",
+        project.name,
+        project.niche.label(),
+        project.platform.label()
+    );
+    println!("  clips      {clips} ({kept} kept, {rejected} rejected)");
+    println!("  exported   {exported} of {clips} · {}", human_bytes(bytes));
+    println!("  captions   {captioned} of {clips} on");
+    println!(
+        "  length     {} across {clips} clips\n",
+        human_duration(seconds)
+    );
+    Ok(())
+}
+
+/// Count the hashtags across a harvest, most used first, so a caption can reuse
+/// what already works instead of inventing new ones.
+fn tags(selector: &str, json: bool) -> Result<()> {
+    let project = project::load_project(selector)?;
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for clip in &project.clips {
+        for tag in &clip.hashtags {
+            *counts.entry(tag.as_str()).or_insert(0) += 1;
+        }
+    }
+    let mut rows: Vec<(&str, usize)> = counts.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+
+    if json {
+        let payload: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(tag, count)| serde_json::json!({ "tag": tag, "clips": count }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+    if rows.is_empty() {
+        println!("\n  No hashtags yet. Titles and captions will grow some.\n");
+        return Ok(());
+    }
+    println!(
+        "\n  {} hashtag(s) across {} clips\n",
+        rows.len(),
+        project.clips.len()
+    );
+    for (tag, count) in rows {
+        println!("  {count:>3}  #{tag}");
+    }
     println!();
+    Ok(())
+}
+
+/// One paste-ready report: version, platform, data paths, the preflight table and
+/// its JSON, with no project content in it.
+fn support(config: &AppConfig) -> Result<()> {
+    let report = tools::check_runtime_dependencies(config);
+    println!("\n  clipfarm support bundle\n");
+    println!("  version    {}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "  os/arch    {} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!("  data       {}", data_dir().display());
+    println!("  config     {}", AppConfig::path().display());
+    println!("  ready      {}", report.ready);
+    for status in &report.tools {
+        let mark = if status.path.is_some() {
+            "●"
+        } else if status.required {
+            "✗"
+        } else {
+            "○"
+        };
+        let detail = status
+            .version
+            .clone()
+            .or_else(|| status.path.clone())
+            .unwrap_or_else(|| "not found".into());
+        println!(
+            "  {mark} {:<15} {:<42} {}",
+            status.name,
+            truncate(&detail, 42),
+            status.source.unwrap_or("")
+        );
+    }
+    println!("\n  --- doctor --json ---");
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    println!("  Paste this with a bug report. It names paths, not clips or captions.\n");
     Ok(())
 }
 

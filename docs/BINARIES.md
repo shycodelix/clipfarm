@@ -191,7 +191,9 @@ a banner above every room with the reason, the paths it looked at, and a
 
 `clipfarm repair` copies every tool the resolver found into `<data>/bin` (via
 `binaries::adopt_all`), so a working setup survives the app being moved,
-reinstalled or upgraded. Already-managed copies are left alone.
+reinstalled or upgraded. Already-managed copies are left alone. `clipfarm doctor
+--fix` does the same first, then reports — one command from "found on PATH" to a
+portable setup.
 
 ## 7. Keeping yt-dlp current
 

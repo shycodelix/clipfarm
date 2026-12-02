@@ -46,12 +46,14 @@ progress through a callback.
 
 ### `clipfarm-cli`
 
-A thin `clap` front end: `doctor [--json]`, `ingest` (one or more inputs, `--json`),
-`analyze`, `projects [--json]`, `clips [--search] [--json]`, `refine`, `export`,
-`export-all [--search] [--unexported]`, `frame`, `models [--download]`, `repair`,
-`update-ytdlp`, `prune [--dry-run]`, `view-reset`, `trends`, `paths`, `open` (which
-launches the app binary the resolver finds). It is the reference consumer of the
-engine and is used in CI/integration tests.
+A thin `clap` front end: `doctor [--json] [--fix]`, `ingest` (one or more inputs,
+`--json`), `analyze`, `projects [--json]`, `clips [--search] [--unexported]
+[--sort plan|hook|length] [--json]`, `stats [--json]`, `tags [--json]`, `refine`,
+`export`, `export-all [--search] [--unexported]`, `frame [--search]`, `models
+[--download]`, `repair`, `update-ytdlp`, `prune [--dry-run]`, `view-reset`,
+`support`, `trends`, `paths`, `open [--screen farm|clips|trends|tuning]` (which launches
+the app binary the resolver finds). It is the reference consumer of the engine and is
+used in CI/integration tests.
 
 ### `clipfarm-app`
 

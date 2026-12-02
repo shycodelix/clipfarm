@@ -155,6 +155,8 @@ pub struct ClipfarmApp {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
+    /// `⌘/Ctrl+F` asked for the clips search field; focused once, next frame.
+    focus_search: bool,
     /// Frame preview per clip: where in the clip, the texture it produced, and
     /// the strip of frames around the playhead.
     frame_at: HashMap<Uuid, f32>,
@@ -200,6 +202,7 @@ impl ClipfarmApp {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
+            focus_search: false,
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
@@ -1462,6 +1465,10 @@ impl ClipfarmApp {
                     .hint_text("search titles, captions, hooks…")
                     .desired_width(200.0),
             );
+            if self.focus_search {
+                search.request_focus();
+                self.focus_search = false;
+            }
             // The list filters live; the file is written when focus leaves, so a
             // search is not a disk write per keystroke.
             if search.lost_focus() {
@@ -2274,6 +2281,7 @@ impl ClipfarmApp {
         theme::kicker(ui, p, "Shortcuts");
         for (keys, action) in [
             ("⌘/Ctrl + K", "anything at all · command palette"),
+            ("⌘/Ctrl + F", "search the clip grid"),
             ("⌘/Ctrl + 1…4", "switch rooms"),
             ("⌘/Ctrl + E", "render the selected clip"),
             ("⌘/Ctrl + N", "start a new harvest"),
@@ -3018,7 +3026,15 @@ impl ClipfarmApp {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(path, payload.to_string());
+        let text = payload.to_string();
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            // View state is written on room changes and on focus loss; skip the
+            // write when nothing changed.
+            if existing == text {
+                return;
+            }
+        }
+        let _ = std::fs::write(path, text);
     }
 
     fn load_filter(&mut self, id: Uuid) {
@@ -3173,6 +3189,10 @@ impl eframe::App for ClipfarmApp {
         if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::R)) {
             self.recheck();
         }
+        if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::F)) {
+            self.screen = Screen::Clips;
+            self.focus_search = true;
+        }
 
         let wants_keyboard = ctx.wants_keyboard_input();
         if !wants_keyboard {
@@ -3236,7 +3256,7 @@ impl eframe::App for ClipfarmApp {
             if export && self.project.is_some() {
                 self.start_export(ExportKind::Rendered);
             }
-            if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !self.palette_open {
                 self.toast = None;
             }
         }

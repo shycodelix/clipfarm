@@ -127,7 +127,7 @@ cargo run --release -p clipfarm-cli -- ingest ~/Videos/interview.mp4 \
   --niche podcast --platform tiktok --clips 6
 
 cargo run --release -p clipfarm-cli -- clips <project-id>
-cargo run --release -p clipfarm-cli -- clips <project-id> --search "mara"
+cargo run --release -p clipfarm-cli -- clips <project-id> --search "mara" --unexported --sort hook
 cargo run --release -p clipfarm-cli -- refine <project-id> 1 "make it 30 seconds, tighter"
 cargo run --release -p clipfarm-cli -- export <project-id> 1 --raw
 cargo run --release -p clipfarm-cli -- export <project-id> 1
@@ -146,6 +146,15 @@ cargo run --release -p clipfarm-cli -- open <project-id>
 cargo run --release -p clipfarm-cli -- update-ytdlp
 cargo run --release -p clipfarm-cli -- prune --dry-run
 cargo run --release -p clipfarm-cli -- view-reset
+
+# Totals, the hashtags across a harvest, and a paste-ready bug report
+cargo run --release -p clipfarm-cli -- stats <project-id> --json
+cargo run --release -p clipfarm-cli -- tags <project-id>
+cargo run --release -p clipfarm-cli -- support
+
+# Doctor can copy what it found; open can land straight in a room
+cargo run --release -p clipfarm-cli -- doctor --fix
+cargo run --release -p clipfarm-cli -- open <project-id> --screen clips
 
 # Several inputs at once, and machine-readable listings for scripts and CI
 cargo run --release -p clipfarm-cli -- ingest a.mp4 b.mp4 --niche podcast --json
@@ -188,9 +197,9 @@ The app has four rooms:
   whisper model, update yt-dlp, render every clip, prune previews.
 
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
-is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`, `⌘/Ctrl+N`,
-`⌘/Ctrl+R`, `←/→` in the clips room, `Esc`), and the light/dark room switch in
-the sidebar is remembered in `config.json`.
+is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F`, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`,
+`⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Esc`), and the light/dark room
+switch in the sidebar is remembered in `config.json`.
 
 ## Install
 
