@@ -136,6 +136,7 @@ cargo run --release -p clipfarm-cli -- export <project-id> 1
 # Every clip in one go, or just the ones a search picks
 cargo run --release -p clipfarm-cli -- export-all <project-id>
 cargo run --release -p clipfarm-cli -- export-all <project-id> --search "mara" --unexported
+cargo run --release -p clipfarm-cli -- export-all <project-id> --json
 cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
 
 # Whisper weights on demand, and a portable copy of the tools you already have

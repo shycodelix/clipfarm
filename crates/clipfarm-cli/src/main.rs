@@ -4,7 +4,7 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clipfarm_core::analyze::AnalyzeOptions;
 use clipfarm_core::export::ExportOptions;
 use clipfarm_core::filter::{clip_text, ClipFilter, ClipSort};
-use clipfarm_core::model::{ClipStatus, ExportKind, Niche, Platform};
+use clipfarm_core::model::{Clip, ClipStatus, ExportKind, Niche, Platform};
 use clipfarm_core::pipeline;
 use clipfarm_core::project::{self, data_dir};
 use clipfarm_core::refine;
@@ -155,6 +155,9 @@ enum Command {
         /// Only clips with this status: planned, kept, rejected or exported.
         #[arg(long)]
         only: Option<String>,
+        /// Print one JSON object instead of the per-clip lines.
+        #[arg(long)]
+        json: bool,
     },
     /// Grab one exact frame from a clip, to check a cut without rendering it.
     Frame {
@@ -398,8 +401,20 @@ fn run() -> Result<()> {
         } => {
             let project = project::load_project(&project)?;
             let only_status = status_arg(only.as_deref())?;
+            let filter = listing_filter(search.as_deref(), unexported, only_status, sort);
             if json {
-                println!("{}", serde_json::to_string_pretty(&project)?);
+                // `--json` has to honour the same switches as the table, or a
+                // script asks for two clips and gets the whole harvest.
+                if filter.active() || sort != ClipSortArg::Plan {
+                    let matching: Vec<&Clip> = filter
+                        .order(&project.clips)
+                        .into_iter()
+                        .filter_map(|index| project.clips.get(index))
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&matching)?);
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&project)?);
+                }
                 return Ok(());
             }
             print_clips_filtered(&project, search.as_deref(), unexported, only_status, sort);
@@ -503,6 +518,7 @@ fn run() -> Result<()> {
             search,
             unexported,
             only,
+            json,
         } => {
             let tools = Tools::discover(&config)?;
             let mut project = project::load_project(&project)?;
@@ -529,6 +545,39 @@ fn run() -> Result<()> {
                 quality.into(),
                 &mut |fraction, message| progress("export", fraction, message),
             )?;
+            if json {
+                let outcomes: Vec<serde_json::Value> = report
+                    .outcomes
+                    .iter()
+                    .map(|outcome| {
+                        serde_json::json!({
+                            "path": outcome.path,
+                            "bytes": outcome.bytes,
+                            "preset": outcome.preset,
+                            "encoder": outcome.encoder,
+                        })
+                    })
+                    .collect();
+                let failures: Vec<serde_json::Value> = report
+                    .failures
+                    .iter()
+                    .map(|(index, reason)| {
+                        serde_json::json!({ "clip": index + 1, "reason": reason })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "clips": project.clips.len(),
+                        "exported": report.exported(),
+                        "failed": report.failed(),
+                        "kind": if raw { "raw" } else { "rendered" },
+                        "outcomes": outcomes,
+                        "failures": failures,
+                    }))?
+                );
+                return Ok(());
+            }
             for outcome in &report.outcomes {
                 println!("  ✓ {}", outcome.path.display());
             }
