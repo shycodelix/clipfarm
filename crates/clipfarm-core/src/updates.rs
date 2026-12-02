@@ -169,12 +169,14 @@ fn download_bytes(url: &str, progress: &mut dyn FnMut(f32, &str)) -> Result<Vec<
     Ok(bytes)
 }
 
-/// Pull `<hash>  <name>` out of a `SHA2-256SUMS` file.
+/// Pull `<hash>  <name>` out of a `SHA2-256SUMS` file. Blank lines and lines
+/// that are not a checksum entry are skipped rather than ending the search.
 pub fn checksum_for(sums: &str, asset: &str) -> Option<String> {
     for line in sums.lines() {
         let mut parts = line.trim().split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?;
+        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
         if name == asset && hash.len() == 64 {
             return Some(hash.to_ascii_lowercase());
         }
