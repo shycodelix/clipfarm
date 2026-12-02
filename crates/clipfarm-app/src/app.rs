@@ -398,6 +398,7 @@ impl ClipfarmApp {
         if self.job.is_some() {
             return;
         }
+        self.push_undo("re-harvest");
         let Some(mut project) = self.project.clone() else {
             return;
         };
@@ -1423,6 +1424,10 @@ impl ClipfarmApp {
         let mut do_render_matches = false;
         let mut begin_typing = false;
         let mut end_typing = false;
+        let mut toggle_captions: Option<bool> = None;
+        let mut toggle_vertical: Option<bool> = None;
+        let mut do_undo = false;
+        let mut do_redo = false;
         let mut do_reanalyze = false;
         let mut do_refine = false;
         let mut dirty = false;
@@ -1455,6 +1460,16 @@ impl ClipfarmApp {
                 }
                 if theme::secondary(ui, p, "Render all").clicked() {
                     do_render_all = true;
+                }
+                if let Some((label, _)) = self.undo_stack.last() {
+                    if theme::quiet(ui, p, &format!("Undo {label}")).clicked() {
+                        do_undo = true;
+                    }
+                }
+                if let Some((label, _)) = self.redo_stack.last() {
+                    if theme::quiet(ui, p, &format!("Redo {label}")).clicked() {
+                        do_redo = true;
+                    }
                 }
             });
         });
@@ -1726,23 +1741,28 @@ impl ClipfarmApp {
                                 ui.horizontal_wrapped(|ui| {
                                     if let Some(project) = self.project.as_mut() {
                                         if let Some(clip) = project.clips.get_mut(self.selected) {
+                                            // The toggles are applied after the inspector, so
+                                            // the undo snapshot is taken before the change.
+                                            let mut captions_enabled =
+                                                clip.settings.captions_enabled;
                                             if ui
                                                 .checkbox(
-                                                    &mut clip.settings.captions_enabled,
+                                                    &mut captions_enabled,
                                                     RichText::new("captions").size(12.0),
                                                 )
                                                 .changed()
                                             {
-                                                dirty = true;
+                                                toggle_captions = Some(captions_enabled);
                                             }
+                                            let mut vertical = clip.settings.vertical;
                                             if ui
                                                 .checkbox(
-                                                    &mut clip.settings.vertical,
+                                                    &mut vertical,
                                                     RichText::new("9:16").size(12.0),
                                                 )
                                                 .changed()
                                             {
-                                                dirty = true;
+                                                toggle_vertical = Some(vertical);
                                             }
                                         }
                                     }
@@ -1937,6 +1957,30 @@ impl ClipfarmApp {
         }
         if end_typing {
             self.typing_undo = false;
+        }
+        if let Some(enabled) = toggle_captions {
+            self.push_undo("captions");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    clip.settings.captions_enabled = enabled;
+                }
+            }
+            self.save();
+        }
+        if let Some(enabled) = toggle_vertical {
+            self.push_undo("9:16");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    clip.settings.vertical = enabled;
+                }
+            }
+            self.save();
+        }
+        if do_undo {
+            self.undo();
+        }
+        if do_redo {
+            self.redo();
         }
 
         if dirty {
