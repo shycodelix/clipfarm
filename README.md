@@ -187,8 +187,9 @@ The app has four rooms:
   matches, hook scores, inline title/caption editing, arrow-key navigation through
   the filtered list, refine chat, caption/vertical toggles, a frame-accurate grab
   at any point in the clip, one button that renders the whole harvest, raw and
-  rendered export. The filter is remembered per harvest in `<data>/views/` and
-  "Reset the clips view" clears it.
+  rendered export, and `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` over the explicit edits (refine,
+  in-point, keep/reject, bulk style, trend style). The filter is remembered per
+  harvest in `<data>/views/` and "Reset the clips view" clears it.
 - **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
   feeds. Apply a caption style to the whole harvest.
 - **Tuning** — tool discovery, binary paths, local-model switch, data locations and
@@ -198,9 +199,10 @@ The app has four rooms:
   whisper model, update yt-dlp, render every clip, prune previews.
 
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
-is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `K`/`R` in the clips room,
-`⌘/Ctrl+1…4`, `⌘/Ctrl+E`, `⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room,
-`Esc`), and the light/dark room switch in the sidebar is remembered in `config.json`.
+is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `K`/`R` and `⌘/Ctrl+Z` /
+`⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`, `⌘/Ctrl+N`,
+`⌘/Ctrl+R`, `←/→` in the clips room, `Esc`), and the light/dark room switch in
+the sidebar is remembered in `config.json`.
 
 ## Install
 

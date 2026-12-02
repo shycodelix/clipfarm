@@ -69,6 +69,8 @@ enum PaletteCommand {
     StyleFiltered,
     RenderMatches,
     ResetView,
+    Undo,
+    Redo,
     PrunePreviews,
     RefreshProjects,
 }
@@ -164,6 +166,11 @@ pub struct ClipfarmApp {
     frame_strips: HashMap<Uuid, Vec<TextureHandle>>,
     /// Search, switches and order for the clips room.
     clip_filter: ClipFilter,
+    /// Snapshots taken before an explicit edit, so Cmd/Ctrl+Z can put a clip back.
+    /// A project is small JSON, so whole snapshots are cheaper than an op log and
+    /// cannot half-apply.
+    undo_stack: Vec<Project>,
+    redo_stack: Vec<Project>,
 }
 
 impl ClipfarmApp {
@@ -207,6 +214,8 @@ impl ClipfarmApp {
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
             clip_filter: ClipFilter::default(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         };
         app.refresh_projects();
         app.observe = observe::Store::new(app.config.observe_enabled).ok();
@@ -604,6 +613,8 @@ impl ClipfarmApp {
                     self.frame_previews.clear();
                     self.frame_strips.clear();
                     self.clip_filter = ClipFilter::default();
+                    self.undo_stack.clear();
+                    self.redo_stack.clear();
                     self.refresh_projects();
                     self.toast(format!("{clips} clips from “{name}”. Go be picky."), true);
                     let _ = self.record_event(observe::Event {
@@ -807,6 +818,8 @@ impl ClipfarmApp {
                 self.warnings.clear();
                 self.refine_log.clear();
                 self.load_filter(id);
+                self.undo_stack.clear();
+                self.redo_stack.clear();
                 self.screen = Screen::Clips;
             }
             Err(error) => self.toast(format!("{error:#}"), false),
@@ -848,6 +861,7 @@ impl ClipfarmApp {
         if instruction.is_empty() {
             return;
         }
+        self.push_undo();
         let llm = if self.config.llm_allowed() {
             Some((
                 self.config.llm_endpoint.as_str(),
@@ -871,6 +885,8 @@ impl ClipfarmApp {
                     observe::RefineShape::from_refine_changes(&self.refine_log)
                 }
                 None => {
+                    // Nothing was applied, so there is nothing to undo.
+                    self.undo_stack.pop();
                     self.refine_log.clear();
                     self.toast(
                         "No changes from that instruction. Try again or undo and tweak the prompt.",
@@ -2002,6 +2018,7 @@ impl ClipfarmApp {
             if self.project.is_some()
                 && theme::secondary(ui, p, "Apply this caption style to every clip").clicked()
             {
+                self.push_undo();
                 if let Some(project) = self.project.as_mut() {
                     for clip in &mut project.clips {
                         clip.settings.caption_style = current.caption_style;
@@ -2296,6 +2313,8 @@ impl ClipfarmApp {
             ("⌘/Ctrl + F", "search the clip grid"),
             ("/", "search the clip grid (no modifier)"),
             ("K / R", "keep or reject the selected clip"),
+            ("⌘/Ctrl + Z", "undo the last clip edit"),
+            ("⇧⌘/Ctrl + Z", "redo it"),
             ("←/→", "walk the filtered clips"),
             ("⌘/Ctrl + 1…4", "switch rooms"),
             ("⌘/Ctrl + E", "render the selected clip"),
@@ -2527,6 +2546,16 @@ impl ClipfarmApp {
                 hint: "clear search, filters and sort".into(),
                 command: PaletteCommand::ResetView,
             });
+            entries.push(PaletteEntry {
+                label: "Undo the last clip edit".into(),
+                hint: "Cmd/Ctrl+Z".into(),
+                command: PaletteCommand::Undo,
+            });
+            entries.push(PaletteEntry {
+                label: "Redo the clip edit".into(),
+                hint: "Shift+Cmd/Ctrl+Z".into(),
+                command: PaletteCommand::Redo,
+            });
         }
         entries.push(PaletteEntry {
             label: "Prune previews".into(),
@@ -2572,6 +2601,8 @@ impl ClipfarmApp {
             PaletteCommand::StyleFiltered => self.style_filtered(),
             PaletteCommand::RenderMatches => self.start_export_filtered(),
             PaletteCommand::ResetView => self.reset_view(),
+            PaletteCommand::Undo => self.undo(),
+            PaletteCommand::Redo => self.redo(),
             PaletteCommand::PrunePreviews => self.prune_previews(),
             PaletteCommand::RefreshProjects => self.refresh_projects(),
         }
@@ -2890,6 +2921,7 @@ impl ClipfarmApp {
             self.toast("Nothing matches the filter.", false);
             return;
         }
+        self.push_undo();
         let Some(project) = self.project.as_mut() else {
             return;
         };
@@ -2928,6 +2960,7 @@ impl ClipfarmApp {
         else {
             return;
         };
+        self.push_undo();
         let Some(project) = self.project.as_mut() else {
             return;
         };
@@ -3015,10 +3048,52 @@ impl ClipfarmApp {
         self.toast("View reset: every clip, plan order.", true);
     }
 
+    /// Snapshot the project before a mutating edit, so Cmd/Ctrl+Z can put it
+    /// back. Capped so a long session cannot grow without bound.
+    fn push_undo(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        self.undo_stack.push(project.clone());
+        if self.undo_stack.len() > 20 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+    }
+
+    fn undo(&mut self) {
+        let Some(previous) = self.undo_stack.pop() else {
+            self.toast("Nothing to undo yet.", false);
+            return;
+        };
+        if let Some(current) = self.project.replace(previous) {
+            self.redo_stack.push(current);
+        }
+        if let Some(project) = self.project.as_mut() {
+            let _ = project::save_project(project);
+        }
+        self.toast("Undone. The cut is back to how it was.", true);
+    }
+
+    fn redo(&mut self) {
+        let Some(next) = self.redo_stack.pop() else {
+            self.toast("Nothing to redo.", false);
+            return;
+        };
+        if let Some(current) = self.project.replace(next) {
+            self.undo_stack.push(current);
+        }
+        if let Some(project) = self.project.as_mut() {
+            let _ = project::save_project(project);
+        }
+        self.toast("Redone.", true);
+    }
+
     /// Clicking a strip frame moves the in-point by that frame's offset, so a cut
     /// is picked by eye instead of by typing a number.
     fn move_in_point(&mut self, frame: usize) {
         let shift = frame as f64 * clipfarm_core::export::STRIP_STEP_SECONDS;
+        self.push_undo();
         let Some(project) = self.project.as_mut() else {
             return;
         };
@@ -3035,22 +3110,31 @@ impl ClipfarmApp {
                 Ok(()) => self.toast(note, true),
                 Err(error) => self.toast(format!("Moved, but could not save: {error}"), false),
             },
-            None => self.toast("That frame is already the in-point.", false),
+            None => {
+                self.undo_stack.pop();
+                self.toast("That frame is already the in-point.", false);
+            }
         }
     }
 
     /// Mark the selected clip kept or rejected from the keyboard.
     fn mark_selected(&mut self, status: ClipStatus) {
-        let Some(project) = self.project.as_mut() else {
+        let Some(project) = self.project.as_ref() else {
             return;
         };
-        let Some(clip) = project.clips.get_mut(self.selected) else {
+        let Some(clip) = project.clips.get(self.selected) else {
             return;
         };
         if clip.status == status {
             return;
         }
-        clip.status = status;
+        self.push_undo();
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        if let Some(clip) = project.clips.get_mut(self.selected) {
+            clip.status = status;
+        }
         let saved = project::save_project(project);
         let label = if status == ClipStatus::Rejected {
             "rejected"
@@ -3259,6 +3343,13 @@ impl eframe::App for ClipfarmApp {
 
         let wants_keyboard = ctx.wants_keyboard_input();
         if !wants_keyboard {
+            if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Z)) {
+                if ctx.input(|input| input.modifiers.shift) {
+                    self.redo();
+                } else {
+                    self.undo();
+                }
+            }
             let (new_harvest, export, nav) = ctx.input(|input| {
                 (
                     input.modifiers.command && input.key_pressed(egui::Key::N),
