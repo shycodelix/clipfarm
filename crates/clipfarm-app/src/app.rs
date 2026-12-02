@@ -2379,7 +2379,9 @@ impl ClipfarmApp {
         if escape {
             self.palette_open = false;
             return;
-        }        if up || down {
+        }
+
+        if up || down {
             if !matches.is_empty() {
                 if up {
                     self.palette_selected = self.palette_selected.saturating_sub(1);
