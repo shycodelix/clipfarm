@@ -251,6 +251,31 @@ pub fn refine(
     Some(apply_ops(project, clip, &ops))
 }
 
+/// Move the in-point by `seconds`, keeping the duration, inside the source and
+/// under the 60s ceiling. Returns a one-line note when it moved, `None` when it
+/// could not (already at an edge, or no shift asked for).
+///
+/// The frame strip uses this: clicking a frame moves the in-point there instead
+/// of typing a number.
+pub fn shift_in_point(clip: &mut Clip, seconds: f64, source_duration: f64) -> Option<String> {
+    if seconds.abs() < 1e-6 {
+        return None;
+    }
+    let before = clip.start;
+    let duration = clip.duration();
+    let latest = (source_duration - duration).max(0.0);
+    clip.start = (clip.start + seconds).clamp(0.0, latest);
+    clip.end = (clip.start + duration).min(source_duration);
+    clip.enforce_cap();
+    if (clip.start - before).abs() < 1e-6 {
+        return None;
+    }
+    Some(format!(
+        "in-point {:.2}s → {:.2}s",
+        before, clip.start
+    ))
+}
+
 fn ask_llm_for_ops(
     endpoint: &str,
     model: &str,
@@ -424,5 +449,24 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert_eq!(text, "this works");
+    }
+
+    #[test]
+    fn a_strip_frame_moves_the_in_point_inside_the_source() {
+        // clip(): 50s long, starts at 10s, source is 500s.
+        let (_project, mut clip) = clip();
+        let note = shift_in_point(&mut clip, 2.0, 500.0).expect("moved");
+        assert!(note.contains("12.00"), "{note}");
+        assert!((clip.duration() - 50.0).abs() < 0.01);
+
+        // Far past the end: clamp to the last possible window, never panic.
+        let (_project, mut clip) = clip();
+        assert!(shift_in_point(&mut clip, 10_000.0, 500.0).is_some());
+        assert!(clip.end <= 500.0 + 1e-6);
+        assert!(clip.duration() <= MAX_CLIP_SECONDS + 1e-6);
+
+        // No shift, or already at an edge: nothing to say.
+        assert!(shift_in_point(&mut clip, 0.0, 500.0).is_none());
+        assert!(shift_in_point(&mut clip, 10.0, 500.0).is_none());
     }
 }

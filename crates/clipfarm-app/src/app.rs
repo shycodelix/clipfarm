@@ -1393,6 +1393,7 @@ impl ClipfarmApp {
         let mut do_render_all = false;
         let mut do_frame = false;
         let mut do_strip = false;
+        let mut do_inpoint: Option<usize> = None;
         let mut filter_changed = false;
         let mut do_keep = false;
         let mut do_reject = false;
@@ -1782,11 +1783,16 @@ impl ClipfarmApp {
                                     do_strip = true;
                                 }
                                 if let Some(strip) = self.frame_strips.get(&clip.id) {
+                                    ui.label(
+                                        RichText::new("click a frame to move the in-point")
+                                            .size(10.0)
+                                            .color(p.faint),
+                                    );
                                     ui.horizontal(|ui| {
-                                        for texture in strip {
-                                            let (rect, _) = ui.allocate_exact_size(
+                                        for (frame, texture) in strip.iter().enumerate() {
+                                            let (rect, response) = ui.allocate_exact_size(
                                                 egui::vec2(78.0, 46.0),
-                                                Sense::hover(),
+                                                Sense::click(),
                                             );
                                             ui.painter().image(
                                                 texture.id(),
@@ -1797,6 +1803,9 @@ impl ClipfarmApp {
                                                 ),
                                                 Color32::WHITE,
                                             );
+                                            if response.clicked() {
+                                                do_inpoint = Some(frame);
+                                            }
                                         }
                                     });
                                 }
@@ -1902,6 +1911,9 @@ impl ClipfarmApp {
         }
         if do_strip {
             self.start_frame_strip();
+        }
+        if let Some(frame) = do_inpoint {
+            self.move_in_point(frame);
         }
         if do_render_all {
             self.start_export_all(ExportKind::Rendered);
@@ -2282,6 +2294,9 @@ impl ClipfarmApp {
         for (keys, action) in [
             ("⌘/Ctrl + K", "anything at all · command palette"),
             ("⌘/Ctrl + F", "search the clip grid"),
+            ("/", "search the clip grid (no modifier)"),
+            ("K / R", "keep or reject the selected clip"),
+            ("←/→", "walk the filtered clips"),
             ("⌘/Ctrl + 1…4", "switch rooms"),
             ("⌘/Ctrl + E", "render the selected clip"),
             ("⌘/Ctrl + N", "start a new harvest"),
@@ -3000,6 +3015,54 @@ impl ClipfarmApp {
         self.toast("View reset: every clip, plan order.", true);
     }
 
+    /// Clicking a strip frame moves the in-point by that frame's offset, so a cut
+    /// is picked by eye instead of by typing a number.
+    fn move_in_point(&mut self, frame: usize) {
+        let shift = frame as f64 * clipfarm_core::export::STRIP_STEP_SECONDS;
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        let source_duration = project
+            .media
+            .as_ref()
+            .map(|media| media.duration)
+            .unwrap_or(f64::MAX);
+        let Some(clip) = project.clips.get_mut(self.selected) else {
+            return;
+        };
+        match refine::shift_in_point(clip, shift, source_duration) {
+            Some(note) => match project::save_project(project) {
+                Ok(()) => self.toast(note, true),
+                Err(error) => self.toast(format!("Moved, but could not save: {error}"), false),
+            },
+            None => self.toast("That frame is already the in-point.", false),
+        }
+    }
+
+    /// Mark the selected clip kept or rejected from the keyboard.
+    fn mark_selected(&mut self, status: ClipStatus) {
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        let Some(clip) = project.clips.get_mut(self.selected) else {
+            return;
+        };
+        if clip.status == status {
+            return;
+        }
+        clip.status = status;
+        let saved = project::save_project(project);
+        let label = if status == ClipStatus::Rejected {
+            "rejected"
+        } else {
+            "kept"
+        };
+        match saved {
+            Ok(()) => self.toast(format!("clip {} {label}.", self.selected + 1), true),
+            Err(error) => self.toast(format!("Could not save: {error}"), false),
+        }
+    }
+
     /// View state lives beside the project, not inside it: reopening a harvest
     /// keeps last turn's search without changing the project schema.
     fn view_path(id: Uuid) -> PathBuf {
@@ -3252,6 +3315,26 @@ impl eframe::App for ClipfarmApp {
                         self.selected = *first;
                     }
                 }
+            }
+            // Plain K and R mark the selected clip kept or rejected; the command
+            // variants stay reserved for the palette and re-check.
+            if self.screen == Screen::Clips && self.project.is_some() {
+                let (kept, rejected) = ctx.input(|input| {
+                    (
+                        input.key_pressed(egui::Key::K) && !input.modifiers.command,
+                        input.key_pressed(egui::Key::R) && !input.modifiers.command,
+                    )
+                });
+                if kept {
+                    self.mark_selected(ClipStatus::Kept);
+                }
+                if rejected {
+                    self.mark_selected(ClipStatus::Rejected);
+                }
+            }
+            if ctx.input(|input| input.key_pressed(egui::Key::Slash)) {
+                self.screen = Screen::Clips;
+                self.focus_search = true;
             }
             if export && self.project.is_some() {
                 self.start_export(ExportKind::Rendered);

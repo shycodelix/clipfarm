@@ -504,6 +504,10 @@ pub fn export_indices(
     Ok(outcomes)
 }
 
+/// Seconds between the frames of a strip. The app maps a clicked strip frame
+/// back onto a time, so the step lives here rather than being repeated.
+pub const STRIP_STEP_SECONDS: f64 = 0.4;
+
 /// Grab a short strip of frames from the playhead forward, so an in-point can be
 /// picked by eye without rendering the clip. Returns the paths in order.
 pub fn preview_strip(
@@ -515,12 +519,11 @@ pub fn preview_strip(
     directory: &Path,
 ) -> Result<Vec<PathBuf>> {
     let count = count.clamp(1, 6);
-    let step = 0.4;
     let short = clip.id.to_string()[..8].to_string();
     std::fs::create_dir_all(directory)?;
     let mut paths = Vec::with_capacity(count);
     for index in 0..count {
-        let offset = at_seconds + index as f64 * step;
+        let offset = at_seconds + index as f64 * STRIP_STEP_SECONDS;
         let path = directory.join(format!("{short}-strip-{index}.png"));
         preview_frame(tools, project, clip, offset, &path)?;
         paths.push(path);
