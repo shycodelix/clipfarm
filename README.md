@@ -170,14 +170,19 @@ The app has four rooms:
 - **The farm** — drop a file or paste a URL, pick a niche and feed, set the clip count
   and ceiling, start the harvest.
 - **The clips** — thumbnail grid, hook scores, inline title/caption editing, refine
-  chat, caption/vertical toggles, raw and rendered export.
+  chat, caption/vertical toggles, a frame-accurate grab at any point in the clip,
+  one button that renders the whole harvest, raw and rendered export.
 - **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
   feeds. Apply a caption style to the whole harvest.
 - **Tuning** — tool discovery, binary paths, local-model switch, data locations and
   shortcuts.
+- **Anything** — `⌘/Ctrl+K` opens a filterable list of every room, project and
+  action: re-check tools, copy the found tools into `<data>/bin`, download the
+  whisper model, update yt-dlp, render every clip, prune previews.
 
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
-is keyboard-operable (`⌘/Ctrl+1…4`, `⌘/Ctrl+E`, `⌘/Ctrl+N`, `Esc`).
+is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`, `⌘/Ctrl+N`,
+`⌘/Ctrl+R`, `Esc`).
 
 ## Install
 

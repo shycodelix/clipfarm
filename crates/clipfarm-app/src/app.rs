@@ -17,6 +17,7 @@ use clipfarm_core::AppConfig;
 use egui::{Color32, Context, Layout, Margin, RichText, ScrollArea, Sense, TextureHandle, Ui};
 use uuid::Uuid;
 
+use crate::palette;
 use crate::theme::{self, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,31 @@ impl Screen {
             Screen::Tuning => "Tuning",
         }
     }
+}
+
+/// One row in the command palette. The label is what you type against and read;
+/// the command is what runs. Adding an action is one entry here, not a new
+/// shortcut to learn.
+#[derive(Clone)]
+struct PaletteEntry {
+    label: String,
+    hint: String,
+    command: PaletteCommand,
+}
+
+#[derive(Clone)]
+enum PaletteCommand {
+    Screen(Screen),
+    NewHarvest,
+    OpenProject(Uuid),
+    RecheckTools,
+    AdoptTools,
+    DownloadModel,
+    UpdateYtdlp,
+    RenderAll,
+    ExportSelected(ExportKind),
+    PrunePreviews,
+    RefreshProjects,
 }
 
 struct Job {
@@ -60,6 +86,12 @@ enum JobEvent {
     },
     Exported(Box<ExportOutcome>),
     ModelReady(PathBuf),
+    Batch {
+        clips: usize,
+        kind: ExportKind,
+    },
+    Frame(Box<(Uuid, PathBuf)>),
+    Done(String),
     Failed(String),
 }
 
@@ -105,6 +137,14 @@ pub struct ClipfarmApp {
     /// Local-only usage observation store. Created lazily after config is loaded so
     /// it respects the opt-in setting.
     observe: Option<observe::Store>,
+
+    /// `⌘/Ctrl+K`: every action in one filterable, keyboard-driven list.
+    palette_open: bool,
+    palette_query: String,
+    palette_selected: usize,
+    /// Frame preview per clip: where in the clip, and the texture it produced.
+    frame_at: HashMap<Uuid, f32>,
+    frame_previews: HashMap<Uuid, TextureHandle>,
 }
 
 impl ClipfarmApp {
@@ -138,6 +178,11 @@ impl ClipfarmApp {
             screenshot_frames: 0,
             screenshot_requested: false,
             observe: None,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            frame_at: HashMap::new(),
+            frame_previews: HashMap::new(),
         };
         app.refresh_projects();
         app.observe = observe::Store::new(app.config.observe_enabled).ok();
@@ -613,10 +658,49 @@ impl ClipfarmApp {
                 }
                 JobEvent::ModelReady(path) => {
                     self.recheck();
-                    self.toast(
-                        format!("Whisper model ready: {}", path.display()),
-                        true,
-                    );
+                    self.toast(format!("Whisper model ready: {}", path.display()), true);
+                    finished = true;
+                }
+                JobEvent::Batch { clips, kind } => {
+                    self.refresh_projects();
+                    if let Some(project) = self.project.as_ref() {
+                        let selector = project.id.to_string();
+                        if let Ok(reloaded) = project::load_project(&selector) {
+                            self.project = Some(reloaded);
+                        }
+                    }
+                    let label = if kind == ExportKind::Raw {
+                        "raw trims"
+                    } else {
+                        "shorts"
+                    };
+                    self.toast(format!("{clips} clip(s) exported as {label}."), true);
+                    finished = true;
+                }
+                JobEvent::Frame(payload) => {
+                    let (clip_id, path) = *payload;
+                    match image::open(&path) {
+                        Ok(dynamic) => {
+                            let rgba = dynamic.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                            let texture = ctx.load_texture(
+                                format!("frame-{clip_id}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.frame_previews.insert(clip_id, texture);
+                            self.toast("Frame grabbed. Check the cut, not the vibes.", true);
+                        }
+                        Err(error) => {
+                            self.toast(format!("Could not read {}: {error}", path.display()), false)
+                        }
+                    }
+                    finished = true;
+                }
+                JobEvent::Done(message) => {
+                    self.recheck();
+                    self.toast(message, true);
                     finished = true;
                 }
                 JobEvent::Failed(error) => {
@@ -1230,6 +1314,8 @@ impl ClipfarmApp {
 
         let mut do_export: Option<ExportKind> = None;
         let mut do_preview = false;
+        let mut do_render_all = false;
+        let mut do_frame = false;
         let mut do_reanalyze = false;
         let mut do_refine = false;
         let mut dirty = false;
@@ -1259,6 +1345,9 @@ impl ClipfarmApp {
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::secondary(ui, p, "Re-harvest").clicked() {
                     do_reanalyze = true;
+                }
+                if theme::secondary(ui, p, "Render all").clicked() {
+                    do_render_all = true;
                 }
             });
         });
@@ -1489,6 +1578,37 @@ impl ClipfarmApp {
                                     .color(p.faint),
                                 );
                                 ui.add_space(6.0);
+                                let frame_at = self.frame_at.entry(clip.id).or_insert(0.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Frame").size(10.5).color(p.faint));
+                                    ui.add(
+                                        egui::Slider::new(
+                                            frame_at,
+                                            0.0..=clip.duration().max(0.1) as f32,
+                                        )
+                                        .suffix("s")
+                                        .show_value(true),
+                                    );
+                                });
+                                if theme::quiet(ui, p, "Grab this exact frame").clicked() {
+                                    do_frame = true;
+                                }
+                                if let Some(texture) = self.frame_previews.get(&clip.id) {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 104.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().image(
+                                        texture.id(),
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(0.0, 0.0),
+                                            egui::pos2(1.0, 1.0),
+                                        ),
+                                        Color32::WHITE,
+                                    );
+                                }
+                                ui.add_space(6.0);
                                 if theme::secondary(ui, p, "Preview this cut").clicked() {
                                     do_preview = true;
                                 }
@@ -1569,6 +1689,12 @@ impl ClipfarmApp {
         }
         if do_preview {
             self.start_preview();
+        }
+        if do_frame {
+            self.start_frame_preview();
+        }
+        if do_render_all {
+            self.start_export_all(ExportKind::Rendered);
         }
         if let Some(kind) = do_export {
             self.start_export(kind);
@@ -1922,9 +2048,11 @@ impl ClipfarmApp {
         ui.add_space(12.0);
         theme::kicker(ui, p, "Shortcuts");
         for (keys, action) in [
+            ("⌘/Ctrl + K", "anything at all · command palette"),
             ("⌘/Ctrl + 1…4", "switch rooms"),
             ("⌘/Ctrl + E", "render the selected clip"),
             ("⌘/Ctrl + N", "start a new harvest"),
+            ("⌘/Ctrl + R", "re-check tools"),
             ("Esc", "dismiss the toast"),
         ] {
             ui.horizontal(|ui| {
@@ -2056,6 +2184,363 @@ impl ClipfarmApp {
         });
     }
 
+    /// Everything the clipfarm can do, as palette rows. Rooms, the harvest list
+    /// and the tool actions all live here, so a new action is one entry rather
+    /// than a shortcut someone has to memorize.
+    fn palette_entries(&self) -> Vec<PaletteEntry> {
+        let mut entries = Vec::new();
+        for screen in [Screen::Farm, Screen::Clips, Screen::Trends, Screen::Tuning] {
+            entries.push(PaletteEntry {
+                label: screen.label().to_string(),
+                hint: "go to this room".into(),
+                command: PaletteCommand::Screen(screen),
+            });
+        }
+        entries.push(PaletteEntry {
+            label: "Start a new harvest".into(),
+            hint: "drop a file or paste a link".into(),
+            command: PaletteCommand::NewHarvest,
+        });
+        entries.push(PaletteEntry {
+            label: "Re-check tools".into(),
+            hint: "resolver and FFmpeg capabilities".into(),
+            command: PaletteCommand::RecheckTools,
+        });
+        entries.push(PaletteEntry {
+            label: "Copy the found tools into <data>/bin".into(),
+            hint: "survive a moved or upgraded app".into(),
+            command: PaletteCommand::AdoptTools,
+        });
+        entries.push(PaletteEntry {
+            label: "Download ggml-base.en.bin".into(),
+            hint: "turn on word-level captions".into(),
+            command: PaletteCommand::DownloadModel,
+        });
+        entries.push(PaletteEntry {
+            label: "Update yt-dlp".into(),
+            hint: "SHA-256 verified from GitHub".into(),
+            command: PaletteCommand::UpdateYtdlp,
+        });
+        if self
+            .project
+            .as_ref()
+            .map(|project| !project.clips.is_empty())
+            .unwrap_or(false)
+        {
+            entries.push(PaletteEntry {
+                label: "Render every clip".into(),
+                hint: "the whole harvest, in order".into(),
+                command: PaletteCommand::RenderAll,
+            });
+            entries.push(PaletteEntry {
+                label: "Export the selected clip raw".into(),
+                hint: "trim only, stream copy".into(),
+                command: PaletteCommand::ExportSelected(ExportKind::Raw),
+            });
+            entries.push(PaletteEntry {
+                label: "Render the selected clip 9:16".into(),
+                hint: "captions and reframe".into(),
+                command: PaletteCommand::ExportSelected(ExportKind::Rendered),
+            });
+        }
+        entries.push(PaletteEntry {
+            label: "Prune previews".into(),
+            hint: "reclaim space, keep projects".into(),
+            command: PaletteCommand::PrunePreviews,
+        });
+        entries.push(PaletteEntry {
+            label: "Refresh the harvest list".into(),
+            hint: "re-read projects from disk".into(),
+            command: PaletteCommand::RefreshProjects,
+        });
+        for summary in &self.projects {
+            entries.push(PaletteEntry {
+                label: format!("Open {}", summary.name),
+                hint: format!(
+                    "{} clips · {}",
+                    summary.clips,
+                    summary.platform.label()
+                ),
+                command: PaletteCommand::OpenProject(summary.id),
+            });
+        }
+        entries
+    }
+
+    fn run_palette(&mut self, command: PaletteCommand) {
+        match command {
+            PaletteCommand::Screen(screen) => self.screen = screen,
+            PaletteCommand::NewHarvest => {
+                self.screen = Screen::Farm;
+                self.project = None;
+            }
+            PaletteCommand::OpenProject(id) => self.load(id),
+            PaletteCommand::RecheckTools => self.recheck(),
+            PaletteCommand::AdoptTools => self.adopt_tools(),
+            PaletteCommand::DownloadModel => self.start_model_download(),
+            PaletteCommand::UpdateYtdlp => self.start_ytdlp_update(),
+            PaletteCommand::RenderAll => self.start_export_all(ExportKind::Rendered),
+            PaletteCommand::ExportSelected(kind) => self.start_export(kind),
+            PaletteCommand::PrunePreviews => self.prune_previews(),
+            PaletteCommand::RefreshProjects => self.refresh_projects(),
+        }
+    }
+
+    /// The `⌘/Ctrl+K` palette: type to filter, `↑↓` to choose, `Enter` to run,
+    /// `Esc` to close. It draws above every room, including while a text field
+    /// has focus.
+    fn palette(&mut self, ctx: &Context, p: &Palette) {
+        if !self.palette_open {
+            return;
+        }
+        let entries = self.palette_entries();
+        let matches: Vec<usize> = (0..entries.len())
+            .filter(|index| {
+                palette::matches(
+                    &self.palette_query,
+                    &entries[*index].label,
+                    &entries[*index].hint,
+                )
+            })
+            .collect();
+        if self.palette_selected >= matches.len() {
+            self.palette_selected = matches.len().saturating_sub(1);
+        }
+
+        let (up, down, enter, escape) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+                input.key_pressed(egui::Key::Enter),
+                input.key_pressed(egui::Key::Escape),
+            )
+        });
+        let mut chosen: Option<usize> = None;
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("command-palette"))
+            .fixed_pos(egui::pos2(0.0, 0.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_width(screen.width());
+                ui.add_space((screen.height() * 0.11).max(20.0));
+                ui.horizontal(|ui| {
+                    ui.add_space((screen.width() * 0.18).max(12.0));
+                    theme::card_frame(p).show(ui, |ui| {
+                        ui.set_width((screen.width() * 0.56).clamp(380.0, 720.0));
+                        theme::kicker(ui, p, "Do anything");
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut self.palette_query)
+                                .hint_text("Type a command or a harvest…")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if self.palette_query.is_empty() {
+                            field.request_focus();
+                        }
+                        if field.changed() {
+                            self.palette_selected = 0;
+                        }
+                        ui.add_space(6.0);
+                        ScrollArea::vertical()
+                            .id_salt("palette-list")
+                            .max_height(360.0)
+                            .show(ui, |ui| {
+                                if matches.is_empty() {
+                                    ui.label(
+                                        RichText::new("Nothing matches that. Delete a word?")
+                                            .size(12.0)
+                                            .color(p.muted),
+                                    );
+                                }
+                                for (row, index) in matches.iter().enumerate() {
+                                    let entry = &entries[*index];
+                                    let selected = row == self.palette_selected;
+                                    let response = ui.selectable_label(
+                                        selected,
+                                        RichText::new(&entry.label).size(12.5),
+                                    );
+                                    ui.label(
+                                        RichText::new(&entry.hint).size(10.5).color(p.faint),
+                                    );
+                                    if response.clicked() {
+                                        chosen = Some(*index);
+                                    }
+                                }
+                            });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("↑↓ choose · Enter run · Esc close")
+                                .size(10.0)
+                                .color(p.faint),
+                        );
+                    });
+                });
+            });
+
+        if escape {
+            self.palette_open = false;
+            return;
+        }        if up || down {
+            if !matches.is_empty() {
+                if up {
+                    self.palette_selected = self.palette_selected.saturating_sub(1);
+                } else {
+                    self.palette_selected =
+                        (self.palette_selected + 1).min(matches.len() - 1);
+                }
+            }
+        }
+        if enter {
+            chosen = matches.get(self.palette_selected).copied();
+        }
+        if let Some(index) = chosen {
+            let command = entries[index].command.clone();
+            self.palette_open = false;
+            self.run_palette(command);
+        }
+    }
+
+    /// Render every clip in the project on a worker thread. Exports are recorded
+    /// per clip as they finish, so a failure half-way keeps the earlier ones.
+    fn start_export_all(&mut self, kind: ExportKind) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        if project.clips.is_empty() {
+            self.toast("No clips to render yet.", false);
+            return;
+        }
+        let mut snapshot = project.clone();
+        let config = self.config.clone();
+        let quality = self.quality;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "Rendering all".into(),
+            stage: "export".into(),
+            message: "every clip, in order".into(),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+        });
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<usize> {
+                let tools = Tools::discover(&config)?;
+                let outcomes = clipfarm_core::export_all(
+                    &tools,
+                    &mut snapshot,
+                    kind,
+                    quality,
+                    &mut |fraction, message| {
+                        let _ = tx.send(JobEvent::Progress {
+                            stage: "export".into(),
+                            fraction,
+                            message: message.to_string(),
+                        });
+                    },
+                )?;
+                Ok(outcomes.len())
+            })();
+            let event = match result {
+                Ok(clips) => JobEvent::Batch { clips, kind },
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
+    }
+
+    /// Grab one exact frame at the playhead so a cut can be checked without
+    /// rendering the clip, and show it in the inspector.
+    fn start_frame_preview(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let Some(clip) = project.clips.get(self.selected).cloned() else {
+            self.toast("Pick a clip first.", false);
+            return;
+        };
+        let clip_id = clip.id;
+        let at = self.frame_at.get(&clip_id).copied().unwrap_or(0.0);
+        let config = self.config.clone();
+        let snapshot = project.clone();
+        let output = project::data_dir()
+            .join("previews")
+            .join(format!("{}-frame.png", &clip_id.to_string()[..8]));
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "Frame".into(),
+            stage: "preview".into(),
+            message: format!("grabbing the frame at {at:.1}s"),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+        });
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<PathBuf> {
+                let tools = Tools::discover(&config)?;
+                clipfarm_core::preview_frame(&tools, &snapshot, &clip, at, &output)
+            })();
+            let event = match result {
+                Ok(path) => JobEvent::Frame(Box::new((clip_id, path))),
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
+    }
+
+    /// Replace the managed yt-dlp with the newest verified release.
+    fn start_ytdlp_update(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "yt-dlp".into(),
+            stage: "update".into(),
+            message: "asking GitHub for the newest release".into(),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+        });
+        std::thread::spawn(move || {
+            let result = clipfarm_core::updates::update_yt_dlp(&mut |fraction, message| {
+                let _ = tx.send(JobEvent::Progress {
+                    stage: "update".into(),
+                    fraction,
+                    message: message.to_string(),
+                });
+            });
+            let event = match result {
+                Ok(path) => JobEvent::Done(format!("yt-dlp updated · {}", path.display())),
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
+    }
+
+    fn prune_previews(&mut self) {
+        match project::prune_previews() {
+            Ok((removed, bytes)) => {
+                self.frame_previews.clear();
+                self.toast(
+                    format!(
+                        "{removed} preview file(s) pruned · {} reclaimed.",
+                        human_bytes(bytes)
+                    ),
+                    true,
+                );
+            }
+            Err(error) => self.toast(format!("Could not prune: {error:#}"), false),
+        }
+    }
+
     fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette) {
         ui.horizontal(|ui| {
             let dot = if self.preflight.ready { p.mint } else { p.amber };
@@ -2160,6 +2645,17 @@ impl eframe::App for ClipfarmApp {
             self.screen = Screen::Farm;
         }
 
+        // The palette opens from any state, including while a text field has
+        // focus, so this check comes before the "is the user typing?" guard.
+        if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
+            self.palette_open = !self.palette_open;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+        }
+        if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::R)) {
+            self.recheck();
+        }
+
         let wants_keyboard = ctx.wants_keyboard_input();
         if !wants_keyboard {
             let (new_harvest, export, nav) = ctx.input(|input| {
@@ -2257,6 +2753,9 @@ impl eframe::App for ClipfarmApp {
                     }
                 }
             });
+
+        // Drawn last, above every panel and room.
+        self.palette(ctx, &p);
     }
 }
 

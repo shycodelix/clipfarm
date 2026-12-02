@@ -55,9 +55,12 @@ the reference consumer of the engine and is used in CI/integration tests.
 ### `clipfarm-app`
 
 The Rust desktop UI. It owns no media logic: it calls `pipeline::create_project`,
-`pipeline::analyze`, `refine::refine` and `export_clip` on a worker thread and consumes
-`JobEvent`s on the UI thread. Thumbnails are decoded with `image` and uploaded as egui
-textures.
+`pipeline::analyze`, `refine::refine` and `export_clip`/`export_all` on a worker
+thread and consumes `JobEvent`s on the UI thread. Thumbnails and grabbed frames
+are decoded with `image` and uploaded as egui textures. Every action is also a row
+in the `⌘/Ctrl+K` palette (`palette::matches` filters it), so the UI has one
+entry point instead of a growing set of shortcuts, and the missing-tools banner is
+the only thing it reads from the preflight report.
 
 ## Bundled binaries
 
