@@ -7,7 +7,7 @@ progress through a callback.
 ```
 ┌────────────────────────────── clipfarm-app (egui/eframe) ─────────────────────────────┐
 │  farm / clips / trends / tuning                                                       │
-│  project in memory · thumbnail textures · refine chat · export queue (one job)         │
+│  project in memory · bounded texture caches · refine chat · harvest queue / one job     │
 └───────────────────────────────────────┬───────────────────────────────────────────────┘
                                         │ direct calls, one worker thread
 ┌───────────────────────────────────────▼───────────────────────────────────────────────┐
@@ -51,7 +51,7 @@ progress through a callback.
 
 A thin `clap` front end: `doctor [--json] [--fix]`, `ingest` (one or more inputs,
 `--json`), `analyze`, `projects [--json]`, `clips [--search] [--unexported]
-[--sort plan|hook|length] [--json]`, `stats [--json]`, `tags [--json]`, `refine`,
+[--sort plan|hook|length] [--json]`, `stats [--trend] [--json]`, `tags [--apply TAG] [--json]`, `refine`,
 `export`, `export-all [--search] [--unexported]`, `frame [--search]`, `models
 [--download]`, `repair`, `update-ytdlp`, `prune [--dry-run]`, `view-reset`,
 `support`, `trends`, `paths`, `open [--screen farm|clips|trends|tuning]` (which launches
@@ -63,11 +63,13 @@ CI/integration tests.
 
 The Rust desktop UI. It owns no media logic: it calls `pipeline::create_project`,
 `pipeline::analyze`, `refine::refine` and `export_clip`/`export_all` on a worker
-thread and consumes `JobEvent`s on the UI thread. Thumbnails and grabbed frames
-are decoded with `image` and uploaded as egui textures. Every action is also a row
-in the `⌘/Ctrl+K` palette (`palette::matches` filters it), so the UI has one
-entry point instead of a growing set of shortcuts, and the missing-tools banner is
-the only thing it reads from the preflight report.
+thread and consumes `JobEvent`s on the UI thread. Startup preflight and manual
+rechecks use their own worker channel, so dependency discovery never blocks a frame.
+The farm drains a reorderable harvest queue sequentially. Thumbnail textures are
+bounded to a 128-clip window around the selection; frame previews are discarded when
+the selection changes. Export quality and theme preference live in `config.json`.
+Every action is also a row in the `⌘/Ctrl+K` palette (`palette::matches` filters it),
+so the UI has one entry point instead of a growing set of shortcuts.
 
 ## Bundled binaries
 
@@ -137,12 +139,12 @@ source time; SRT generation subtracts `clip.start`.
 
 ## Concurrency
 
-The UI spawns one `std::thread` per job and sends `JobEvent::{Progress, Harvest,
-Exported, Failed}` over an `mpsc` channel. FFmpeg progress is parsed from
-`-progress pipe:1` (`out_time_us` and `speed`). Cancellation for the CLI/engine is
-process-level: the child FFmpeg is owned by the call, so dropping the job process ends
-it. In-app cancellation is not exposed in v0.2; the UI stays responsive and the job bar
-is honest about progress.
+The UI runs one media job at a time and sends `JobEvent::{Progress, Harvest,
+Exported, Failed}` over an `mpsc` channel. Queued harvests start sequentially after the
+current harvest completes; dependency preflight/rechecks use a separate worker channel.
+FFmpeg progress is parsed from `-progress pipe:1` (`out_time_us` and `speed`).
+In-app cancellation is not exposed in v0.2; the UI stays responsive and the job bar is
+honest about progress.
 
 ## Extension points
 

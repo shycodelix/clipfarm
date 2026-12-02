@@ -4,7 +4,7 @@
 //! one table means a new shortcut cannot be missing from one of the three.
 
 /// The shortcut and what it does, in the order a person learns them.
-pub const SHORTCUTS: [(&str, &str); 12] = [
+pub const SHORTCUTS: [(&str, &str); 13] = [
     ("⌘/Ctrl + K", "anything at all · command palette"),
     ("⌘/Ctrl + F", "search the clip grid"),
     ("/", "search the clip grid (no modifier)"),
@@ -13,6 +13,7 @@ pub const SHORTCUTS: [(&str, &str); 12] = [
     ("⌘/Ctrl + Z", "undo the last clip edit"),
     ("⇧⌘/Ctrl + Z", "redo it"),
     ("←/→", "walk the filtered clips"),
+    ("Alt + ↑/↓", "move the selected clip in plan order"),
     ("⌘/Ctrl + 1…4", "switch rooms"),
     ("⌘/Ctrl + E", "render the selected clip"),
     ("⌘/Ctrl + N", "start a new harvest"),
@@ -32,6 +33,6 @@ mod tests {
             assert!(!seen.contains(&keys), "{keys} is listed twice");
             seen.push(keys);
         }
-        assert_eq!(SHORTCUTS.len(), 12);
+        assert_eq!(SHORTCUTS.len(), 13);
     }
 }

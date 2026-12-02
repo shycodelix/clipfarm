@@ -99,12 +99,18 @@ enum Command {
         project: String,
         #[arg(long)]
         json: bool,
+        /// Group exports by UTC day, oldest first.
+        #[arg(long)]
+        trend: bool,
     },
     /// Count the hashtags across a harvest, most used first.
     Tags {
         project: String,
         #[arg(long)]
         json: bool,
+        /// Add this hashtag to every clip without duplicating existing tags.
+        #[arg(long, value_name = "TAG")]
+        apply: Option<String>,
     },
     /// Print a paste-ready report for a bug report.
     Support,
@@ -420,8 +426,16 @@ fn run() -> Result<()> {
             print_clips_filtered(&project, search.as_deref(), unexported, only_status, sort);
             Ok(())
         }
-        Command::Stats { project, json } => stats(&project, json),
-        Command::Tags { project, json } => tags(&project, json),
+        Command::Stats {
+            project,
+            json,
+            trend,
+        } => stats(&project, json, trend),
+        Command::Tags {
+            project,
+            json,
+            apply,
+        } => tags(&project, json, apply),
         Command::Support => support(&config),
         Command::Refine {
             project,
@@ -1023,7 +1037,7 @@ fn print_clips_filtered(
 }
 
 /// Totals for a harvest: statuses, exports, caption coverage and bytes.
-fn stats(selector: &str, json: bool) -> Result<()> {
+fn stats(selector: &str, json: bool, trend: bool) -> Result<()> {
     let project = project::load_project(selector)?;
     let clips = project.clips.len();
     let kept = project
@@ -1053,22 +1067,35 @@ fn stats(selector: &str, json: bool) -> Result<()> {
         .map(|record| record.bytes)
         .sum();
     let seconds = project.total_clip_seconds();
+    let daily = if trend {
+        daily_export_trend(&project)
+    } else {
+        Vec::new()
+    };
 
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "project": project.name,
-                "id": project.id,
-                "clips": clips,
-                "kept": kept,
-                "rejected": rejected,
-                "exported": exported,
-                "captioned": captioned,
-                "seconds": seconds,
-                "exported_bytes": bytes,
-            }))?
-        );
+        let mut payload = serde_json::json!({
+            "project": project.name,
+            "id": project.id,
+            "clips": clips,
+            "kept": kept,
+            "rejected": rejected,
+            "exported": exported,
+            "captioned": captioned,
+            "seconds": seconds,
+            "exported_bytes": bytes,
+        });
+        if trend {
+            payload["trend"] = serde_json::Value::Array(
+                daily
+                    .iter()
+                    .map(|(date, exports, bytes)| {
+                        serde_json::json!({ "date": date, "exports": exports, "bytes": bytes })
+                    })
+                    .collect(),
+            );
+        }
+        println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
     }
     println!(
@@ -1084,13 +1111,77 @@ fn stats(selector: &str, json: bool) -> Result<()> {
         "  length     {} across {clips} clips\n",
         human_duration(seconds)
     );
+    if trend {
+        println!("  export trend (UTC)");
+        if daily.is_empty() {
+            println!("    no exports yet");
+        }
+        for (date, exports, bytes) in daily {
+            println!("    {date}  {exports:>3} export(s)  {}", human_bytes(bytes));
+        }
+        println!();
+    }
     Ok(())
 }
 
-/// Count the hashtags across a harvest, most used first, so a caption can reuse
-/// what already works instead of inventing new ones.
-fn tags(selector: &str, json: bool) -> Result<()> {
-    let project = project::load_project(selector)?;
+fn daily_export_trend(project: &Project) -> Vec<(String, usize, u64)> {
+    aggregate_export_days(project.clips.iter().flat_map(|clip| &clip.exports).map(|record| {
+        (
+            record.created_at.date_naive().format("%Y-%m-%d").to_string(),
+            record.bytes,
+        )
+    }))
+}
+
+fn aggregate_export_days(
+    exports: impl IntoIterator<Item = (String, u64)>,
+) -> Vec<(String, usize, u64)> {
+    let mut days = std::collections::BTreeMap::new();
+    for (date, bytes) in exports {
+        let totals = days.entry(date).or_insert((0usize, 0u64));
+        totals.0 += 1;
+        totals.1 += bytes;
+    }
+    days.into_iter()
+        .map(|(date, (count, bytes))| (date, count, bytes))
+        .collect()
+}
+
+fn normalize_tag(value: &str) -> Result<String> {
+    let tag = value.trim().trim_start_matches('#').trim();
+    if tag.is_empty() || tag.chars().any(char::is_whitespace) || tag.chars().count() > 30 {
+        anyhow::bail!("A tag must be 1–30 characters with no spaces.");
+    }
+    Ok(tag.to_string())
+}
+
+fn add_tag(hashtags: &mut Vec<String>, tag: &str) -> bool {
+    if hashtags.iter().any(|existing| existing.eq_ignore_ascii_case(tag)) {
+        return false;
+    }
+    hashtags.push(tag.to_string());
+    true
+}
+
+/// Count hashtags, or add one to every clip without duplicating existing tags.
+fn tags(selector: &str, json: bool, apply: Option<String>) -> Result<()> {
+    let mut project = project::load_project(selector)?;
+    let applied = if let Some(tag) = apply {
+        let tag = normalize_tag(&tag)?;
+        let mut changed = 0;
+        for clip in &mut project.clips {
+            if add_tag(&mut clip.hashtags, &tag) {
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            project::save_project(&mut project)?;
+        }
+        Some((tag, changed))
+    } else {
+        None
+    };
+
     let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for clip in &project.clips {
         for tag in &clip.hashtags {
@@ -1101,12 +1192,23 @@ fn tags(selector: &str, json: bool) -> Result<()> {
     rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
 
     if json {
-        let payload: Vec<serde_json::Value> = rows
+        let tags: Vec<serde_json::Value> = rows
             .iter()
             .map(|(tag, count)| serde_json::json!({ "tag": tag, "clips": count }))
             .collect();
+        let payload = if let Some((tag, changed)) = &applied {
+            serde_json::json!({
+                "tags": tags,
+                "applied": { "tag": tag, "clips_changed": changed },
+            })
+        } else {
+            serde_json::Value::Array(tags)
+        };
         println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
+    }
+    if let Some((tag, changed)) = applied {
+        println!("\n  Added #{tag} to {changed} clip(s).\n");
     }
     if rows.is_empty() {
         println!("\n  No hashtags yet. Titles and captions will grow some.\n");
@@ -1356,4 +1458,40 @@ fn truncate(text: &str, width: usize) -> String {
     let mut truncated: String = text.chars().take(width.saturating_sub(1)).collect();
     truncated.push('…');
     truncated
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{add_tag, aggregate_export_days, normalize_tag};
+
+    #[test]
+    fn tag_application_is_idempotent_and_case_insensitive() {
+        let mut hashtags = vec!["shorts".to_string()];
+        assert!(!add_tag(&mut hashtags, "SHORTS"));
+        assert!(add_tag(&mut hashtags, "podcast"));
+        assert_eq!(hashtags, ["shorts", "podcast"]);
+    }
+
+    #[test]
+    fn tag_input_is_normalized_and_rejects_spaces() {
+        assert_eq!(normalize_tag("  ##clipfarm ").unwrap(), "clipfarm");
+        assert!(normalize_tag("two words").is_err());
+        assert!(normalize_tag("").is_err());
+    }
+
+    #[test]
+    fn export_trend_groups_and_sorts_by_day() {
+        assert_eq!(
+            aggregate_export_days([
+                ("2025-04-02".to_string(), 30),
+                ("2025-04-01".to_string(), 10),
+                ("2025-04-02".to_string(), 20),
+            ]),
+            [
+                ("2025-04-01".to_string(), 1, 10),
+                ("2025-04-02".to_string(), 2, 50),
+            ]
+        );
+    }
 }

@@ -149,9 +149,11 @@ cargo run --release -p clipfarm-cli -- update-ytdlp
 cargo run --release -p clipfarm-cli -- prune --dry-run
 cargo run --release -p clipfarm-cli -- view-reset
 
-# Totals, the hashtags across a harvest, and a paste-ready bug report
+# Totals, daily export trend, hashtags, and a paste-ready bug report
 cargo run --release -p clipfarm-cli -- stats <project-id> --json
+cargo run --release -p clipfarm-cli -- stats <project-id> --trend
 cargo run --release -p clipfarm-cli -- tags <project-id>
+cargo run --release -p clipfarm-cli -- tags <project-id> --apply behindthescenes
 cargo run --release -p clipfarm-cli -- support
 
 # Doctor can copy what it found; open can land straight in a room
@@ -185,22 +187,21 @@ clipfarm open <project-id>
 The app has four rooms:
 
 - **The farm** — drop a file or paste a URL, pick a niche and feed, set the clip count
-  and ceiling, start the harvest.
+  and ceiling, then queue multiple sources and reorder them before the app harvests
+  them one at a time.
 - **The clips** — thumbnail grid with search, unexported / captions-off filters and
   hook or length ordering, a frame strip at the playhead where clicking a frame
-  moves the in-point, bulk keep / reject / style / render for everything that
-  matches, hook scores, inline title/caption editing, arrow-key navigation through
-  the filtered list, refine chat, caption/vertical toggles, a frame-accurate grab
-  at any point in the clip, one button that renders the whole harvest, raw and
-  rendered export, and `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` (or the header buttons) over
-  every explicit edit — refine, re-harvest, in-point, keep/reject, captions/9:16
-  toggles, bulk style, trend style, and typed titles or captions (one undo step
-  per typing burst, each named in the palette). The filter is remembered per
-  harvest in `<data>/views/` and "Reset the clips view" clears it.
+  moves the in-point, draggable trim-in/out sliders, and a side-by-side hook comparison.
+  Reorder the plan by dragging clips or using the Move buttons / `Alt+↑` and `Alt+↓`;
+  these alternatives stay available without drag. Bulk keep / reject / style / render
+  applies to matches, alongside inline title/caption editing, filtered arrow-key
+  navigation, refine chat, caption/vertical toggles, frame grabs, raw and rendered
+  exports, and undo/redo for explicit edits. The filter is remembered per harvest
+  in `<data>/views/` and "Reset the clips view" clears it.
 - **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
   feeds. Apply a caption style to the whole harvest.
-- **Tuning** — tool discovery, binary paths, local-model switch, data locations and
-  shortcuts.
+- **Tuning** — tool discovery, binary paths, local-model switch, system-following or
+  manual appearance, persistent export quality, data locations and shortcuts.
 - **Anything** — `⌘/Ctrl+K` opens a filterable list of every room, project and
   action: re-check tools, copy the found tools into `<data>/bin`, download the
   whisper model, update yt-dlp, render every clip, prune previews.
@@ -208,8 +209,9 @@ The app has four rooms:
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
 is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`R` and
 `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`,
-`⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Esc`), and the light/dark room
-switch in the sidebar is remembered in `config.json`.
+`⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Alt+↑/↓` to reorder the plan,
+`Esc`), and the light/dark room switch or system-following preference is remembered
+in `config.json`. The selected export quality is saved there too.
 
 ## Install
 

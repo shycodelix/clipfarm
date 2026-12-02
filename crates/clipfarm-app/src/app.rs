@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -87,6 +87,16 @@ struct Job {
     preview: bool,
 }
 
+#[derive(Clone)]
+struct HarvestRequest {
+    input: String,
+    name: String,
+    niche: Niche,
+    platform: Platform,
+    target_clips: usize,
+    max_seconds: f64,
+}
+
 enum JobEvent {
     Progress {
         stage: String,
@@ -129,6 +139,7 @@ pub struct ClipfarmApp {
 
     input: String,
     name: String,
+    harvest_queue: VecDeque<HarvestRequest>,
     niche: Niche,
     platform: Platform,
     target_clips: usize,
@@ -138,6 +149,7 @@ pub struct ClipfarmApp {
     /// Startup dependency check: every tool, the exact path it resolved to, and
     /// what the bundled FFmpeg can do. Refreshed from Tuning.
     preflight: Preflight,
+    preflight_rx: Option<Receiver<Preflight>>,
 
     job: Option<Job>,
     rx: Option<Receiver<JobEvent>>,
@@ -176,6 +188,8 @@ pub struct ClipfarmApp {
     frame_strips: HashMap<Uuid, Vec<TextureHandle>>,
     /// Search, switches and order for the clips room.
     clip_filter: ClipFilter,
+    compare_clip: Option<Uuid>,
+    trim_drag_undo: bool,
     /// Snapshots taken before an explicit edit, so Cmd/Ctrl+Z can put a clip
     /// back. `undo::Stack` owns the cap, the labels and the redo branch.
     undo: undo::Stack<Project>,
@@ -187,8 +201,15 @@ pub struct ClipfarmApp {
 impl ClipfarmApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config = AppConfig::load();
-        let preflight = tools::check_runtime_dependencies(&config);
-        let dark = config.dark.unwrap_or(true);
+        let dark = if config.follow_system_theme {
+            cc.egui_ctx
+                .system_theme()
+                .map(|theme| theme == egui::Theme::Dark)
+                .unwrap_or_else(|| config.dark.unwrap_or(true))
+        } else {
+            config.dark.unwrap_or(true)
+        };
+        let quality = quality_from_preset(&config.export_preset);
         let mut app = Self {
             dark,
             screen: Screen::Farm,
@@ -199,12 +220,14 @@ impl ClipfarmApp {
             selected: 0,
             input: String::new(),
             name: String::new(),
+            harvest_queue: VecDeque::new(),
             niche: Niche::Podcast,
             platform: Platform::TikTok,
             target_clips: 6,
             max_seconds: MAX_CLIP_SECONDS,
             config,
-            preflight,
+            preflight: tools::pending(),
+            preflight_rx: None,
             job: None,
             rx: None,
             thumbnails: HashMap::new(),
@@ -212,7 +235,7 @@ impl ClipfarmApp {
             warnings: Vec::new(),
             refine_text: String::new(),
             refine_log: Vec::new(),
-            quality: Quality::Balanced,
+            quality,
             screenshot_path: None,
             screenshot_frames: 0,
             screenshot_requested: false,
@@ -227,6 +250,8 @@ impl ClipfarmApp {
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
             clip_filter: ClipFilter::default(),
+            compare_clip: None,
+            trim_drag_undo: false,
             undo: undo::Stack::new(20),
             typing_undo: false,
         };
@@ -274,7 +299,7 @@ impl ClipfarmApp {
                 _ => {}
             }
         }
-        let _ = cc;
+        app.recheck();
         app
     }
 
@@ -298,6 +323,13 @@ impl ClipfarmApp {
         }
     }
 
+    fn toggle_theme(&mut self) {
+        self.dark = !self.dark;
+        self.config.follow_system_theme = false;
+        self.config.dark = Some(self.dark);
+        let _ = self.config.save();
+    }
+
     fn toast(&mut self, text: impl Into<String>, good: bool) {
         self.toasts.push(Toast {
             text: text.into(),
@@ -317,16 +349,42 @@ impl ClipfarmApp {
         }
     }
 
-    fn start_harvest(&mut self) {
-        if self.job.is_some() {
-            return;
-        }
+    fn enqueue_harvest(&mut self) -> bool {
         let input = self.input.trim().to_string();
         if input.is_empty() {
             self.toast("Give me a file or a link first.", false);
+            return false;
+        }
+        self.harvest_queue.push_back(HarvestRequest {
+            input: input.clone(),
+            name: self.name.trim().to_string(),
+            niche: self.niche,
+            platform: self.platform,
+            target_clips: self.target_clips,
+            max_seconds: self.max_seconds.min(MAX_CLIP_SECONDS),
+        });
+        self.input.clear();
+        self.name.clear();
+        self.toast(format!("Queued {}.", compact(&input, 72)), true);
+        true
+    }
+
+    fn start_harvest(&mut self) {
+        if !self.input.trim().is_empty() {
+            self.enqueue_harvest();
+        }
+        self.start_next_harvest();
+    }
+
+    fn start_next_harvest(&mut self) {
+        if self.job.is_some() {
             return;
         }
-        let source_kind = if Path::new(&input).is_file() {
+        let Some(request) = self.harvest_queue.pop_front() else {
+            self.toast("Add a source before starting the queue.", false);
+            return;
+        };
+        let source_kind = if Path::new(&request.input).is_file() {
             observe::SourceKind::Local
         } else {
             observe::SourceKind::Remote
@@ -346,11 +404,6 @@ impl ClipfarmApp {
             encoder_bucket: None,
         });
         let config = self.config.clone();
-        let name = self.name.trim().to_string();
-        let niche = self.niche;
-        let platform = self.platform;
-        let target_clips = self.target_clips;
-        let max_seconds = self.max_seconds.min(MAX_CLIP_SECONDS);
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
         self.job = Some(Job {
@@ -368,10 +421,14 @@ impl ClipfarmApp {
                 let tools = Tools::discover(&config)?;
                 let mut project = pipeline::create_project(
                     &tools,
-                    &input,
-                    if name.is_empty() { None } else { Some(name) },
-                    niche,
-                    platform,
+                    &request.input,
+                    if request.name.is_empty() {
+                        None
+                    } else {
+                        Some(request.name)
+                    },
+                    request.niche,
+                    request.platform,
                     &mut |fraction, message| {
                         let _ = tx.send(JobEvent::Progress {
                             stage: "ingest".into(),
@@ -381,8 +438,8 @@ impl ClipfarmApp {
                     },
                 )?;
                 let options = AnalyzeOptions {
-                    target_clips,
-                    max_seconds,
+                    target_clips: request.target_clips,
+                    max_seconds: request.max_seconds,
                     min_seconds: 10.0,
                 };
                 let report =
@@ -597,7 +654,19 @@ impl ClipfarmApp {
     }
 
     fn poll_jobs(&mut self, ctx: &Context) {
+        let preflight_result = self.preflight_rx.as_ref().map(|rx| rx.try_recv());
+        match preflight_result {
+            Some(Ok(report)) => {
+                self.preflight = report;
+                self.preflight_rx = None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.preflight_rx = None;
+            }
+            _ => {}
+        }
         let mut finished = false;
+        let mut advance_queue = false;
         let mut events = Vec::new();
         if let Some(rx) = self.rx.as_ref() {
             while let Ok(event) = rx.try_recv() {
@@ -618,6 +687,7 @@ impl ClipfarmApp {
                     }
                 }
                 JobEvent::Harvest { project, warnings } => {
+                    advance_queue = true;
                     let clips = project.clips.len();
                     let name = project.name.clone();
                     let whisper_used = self.config.whisper_cli.is_some();
@@ -802,6 +872,11 @@ impl ClipfarmApp {
                     finished = true;
                 }
                 JobEvent::Failed(error) => {
+                    advance_queue = self
+                        .job
+                        .as_ref()
+                        .map(|job| job.label == "Harvesting")
+                        .unwrap_or(false);
                     let category = observe::FailureCategory::from_error_text(&error);
                     self.toast(error, false);
                     let _ = self.record_event(observe::Event {
@@ -825,7 +900,10 @@ impl ClipfarmApp {
         if finished {
             self.job = None;
             self.rx = None;
-        } else if self.job.is_some() {
+            if advance_queue && !self.harvest_queue.is_empty() {
+                self.start_next_harvest();
+            }
+        } else if self.job.is_some() || self.preflight_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(90));
         }
         self.toasts
@@ -854,6 +932,23 @@ impl ClipfarmApp {
         }
     }
 
+    fn select_clip(&mut self, index: usize) {
+        if self.selected != index {
+            self.selected = index;
+            self.frame_previews.clear();
+            self.frame_strips.clear();
+            if self
+                .project
+                .as_ref()
+                .and_then(|project| project.clips.get(index))
+                .map(|clip| Some(clip.id) == self.compare_clip)
+                .unwrap_or(false)
+            {
+                self.compare_clip = None;
+            }
+        }
+    }
+
     fn pick_input(&mut self, path: &Path) {
         self.input = path.display().to_string();
         if let Some(stem) = path.file_stem() {
@@ -865,8 +960,14 @@ impl ClipfarmApp {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        let pending: Vec<(Uuid, PathBuf)> = project
-            .clips
+        let start = self.selected.saturating_sub(64);
+        let end = start.saturating_add(128).min(project.clips.len());
+        let keep: HashSet<Uuid> = project.clips[start..end]
+            .iter()
+            .map(|clip| clip.id)
+            .collect();
+        self.thumbnails.retain(|id, _| keep.contains(id));
+        let pending: Vec<(Uuid, PathBuf)> = project.clips[start..end]
             .iter()
             .filter(|clip| !self.thumbnails.contains_key(&clip.id))
             .filter_map(|clip| clip.thumbnail.clone().map(|path| (clip.id, path)))
@@ -881,6 +982,62 @@ impl ClipfarmApp {
             let texture =
                 ctx.load_texture(format!("thumb-{id}"), image, egui::TextureOptions::LINEAR);
             self.thumbnails.insert(id, texture);
+        }
+    }
+
+    fn reorder_enabled(&self) -> bool {
+        self.clip_filter.sort == ClipSort::Plan && !self.clip_filter.active()
+    }
+
+    fn move_selected(&mut self, offset: isize) {
+        if !self.reorder_enabled() {
+            return;
+        }
+        let Some(target) = self.selected.checked_add_signed(offset) else {
+            return;
+        };
+        let clip_id = self
+            .project
+            .as_ref()
+            .and_then(|project| project.clips.get(self.selected))
+            .map(|clip| clip.id);
+        if let Some(clip_id) = clip_id {
+            self.move_clip_to(clip_id, target);
+        }
+    }
+
+    fn move_clip_to(&mut self, clip_id: Uuid, target: usize) {
+        if !self.reorder_enabled() {
+            return;
+        }
+        let Some(from) = self
+            .project
+            .as_ref()
+            .and_then(|project| project.clips.iter().position(|clip| clip.id == clip_id))
+        else {
+            return;
+        };
+        if from == target {
+            return;
+        }
+        self.push_undo("plan order");
+        let selected_id = self
+            .project
+            .as_ref()
+            .and_then(|project| project.clips.get(self.selected))
+            .map(|clip| clip.id);
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        let clip = project.clips.remove(from);
+        let destination = target.min(project.clips.len());
+        project.clips.insert(destination, clip);
+        self.selected = selected_id
+            .and_then(|id| project.clips.iter().position(|clip| clip.id == id))
+            .unwrap_or(destination.min(project.clips.len().saturating_sub(1)));
+        match project::save_project(project) {
+            Ok(()) => self.toast("Plan order updated.", true),
+            Err(error) => self.toast(format!("Could not save order: {error}"), false),
         }
     }
 
@@ -974,9 +1131,7 @@ impl ClipfarmApp {
         ui.add_space(14.0);
         let theme_label = if self.dark { "Light room" } else { "Dark room" };
         if theme::quiet(ui, p, theme_label).clicked() {
-            self.dark = !self.dark;
-            self.config.dark = Some(self.dark);
-            let _ = self.config.save();
+            self.toggle_theme();
         }
         ui.horizontal(|ui| {
             theme::chip(ui, p.card_alt, p.ink, "⌘K");
@@ -1015,7 +1170,9 @@ impl ClipfarmApp {
             );
         }
         ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
-            let (dot, label) = if self.preflight.ready {
+            let (dot, label) = if self.preflight.checking {
+                (p.amber, "checking local tools".to_string())
+            } else if self.preflight.ready {
                 (p.mint, "engines ready".to_string())
             } else {
                 (p.amber, "engine missing".to_string())
@@ -1062,7 +1219,7 @@ impl ClipfarmApp {
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::quiet(ui, p, if self.dark { "☀ light" } else { "☾ dark" }).clicked() {
-                    self.dark = !self.dark;
+                    self.toggle_theme();
                 }
                 if theme::secondary(ui, p, "New harvest").clicked() {
                     self.project = None;
@@ -1218,14 +1375,18 @@ impl ClipfarmApp {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 let busy = self.job.is_some();
+                let can_start = !busy
+                    && (!self.harvest_queue.is_empty() || !self.input.trim().is_empty());
                 if ui
                     .add_enabled(
-                        !busy && !self.input.trim().is_empty(),
+                        can_start,
                         egui::Button::new(
                             RichText::new(if busy {
                                 "Harvesting…"
-                            } else {
+                            } else if self.harvest_queue.is_empty() {
                                 "Start the harvest"
+                            } else {
+                                "Start queue"
                             })
                             .strong()
                             .color(p.accent_ink),
@@ -1237,6 +1398,15 @@ impl ClipfarmApp {
                 {
                     let _ = self.config.save();
                     self.start_harvest();
+                }
+                if ui
+                    .add_enabled(
+                        !self.input.trim().is_empty(),
+                        egui::Button::new("Add to queue"),
+                    )
+                    .clicked()
+                {
+                    self.enqueue_harvest();
                 }
                 if let Some(job) = &self.job {
                     theme::progress_bar(ui, p, job.fraction, 220.0);
@@ -1252,6 +1422,48 @@ impl ClipfarmApp {
                 }
             });
         });
+
+        if !self.harvest_queue.is_empty() {
+            ui.add_space(8.0);
+            theme::kicker(ui, p, &format!("Harvest queue · {}", self.harvest_queue.len()));
+            let mut queue_action = None;
+            for (index, request) in self.harvest_queue.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}. {}", index + 1, compact(&request.input, 62)))
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                    if ui
+                        .add_enabled(index > 0, egui::Button::new("Move up"))
+                        .clicked()
+                    {
+                        queue_action = Some((index, -1));
+                    }
+                    if ui
+                        .add_enabled(index + 1 < self.harvest_queue.len(), egui::Button::new("Move down"))
+                        .clicked()
+                    {
+                        queue_action = Some((index, 1));
+                    }
+                    if ui.button("Remove").clicked() {
+                        queue_action = Some((index, 2));
+                    }
+                });
+            }
+            if let Some((index, action)) = queue_action {
+                match action {
+                    -1 if index > 0 => self.harvest_queue.swap(index, index - 1),
+                    1 if index + 1 < self.harvest_queue.len() => {
+                        self.harvest_queue.swap(index, index + 1)
+                    }
+                    2 => {
+                        self.harvest_queue.remove(index);
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         if !self.warnings.is_empty() {
             ui.add_space(8.0);
@@ -1453,6 +1665,10 @@ impl ClipfarmApp {
         let mut do_redo = false;
         let mut do_reanalyze = false;
         let mut do_refine = false;
+        let mut do_move: Option<isize> = None;
+        let mut do_reorder: Option<(Uuid, usize)> = None;
+        let mut trim_update: Option<(f64, f64)> = None;
+        let mut trim_drag_active = false;
         let mut dirty = false;
 
         let (name, niche, platform, clip_count) = {
@@ -1615,6 +1831,7 @@ impl ClipfarmApp {
             .map(|project| project.clips.len())
             .unwrap_or(0);
 
+        let allow_reorder = self.reorder_enabled();
         ui.horizontal_top(|ui| {
             // Clip grid.
             let grid_width = (ui.available_width() - 352.0).max(480.0);
@@ -1652,8 +1869,37 @@ impl ClipfarmApp {
                             let Some(clip) = clips.get(index) else {
                                 continue;
                             };
-                            if self.clip_card(ui, p, clip, index, index == self.selected) {
-                                self.selected = index;
+                            if allow_reorder {
+                                let (zone, payload) = ui.dnd_drop_zone::<Uuid, _>(
+                                    egui::Frame::default(),
+                                    |ui| {
+                                        ui.dnd_drag_source(
+                                            egui::Id::new(("clip-order", clip.id)),
+                                            clip.id,
+                                            |ui| {
+                                                self.clip_card(
+                                                    ui,
+                                                    p,
+                                                    clip,
+                                                    index,
+                                                    index == self.selected,
+                                                )
+                                            },
+                                        )
+                                        .inner
+                                    },
+                                );
+                                if zone.inner {
+                                    self.select_clip(index);
+                                    self.refine_log.clear();
+                                }
+                                if let Some(source) = payload {
+                                    if *source != clip.id {
+                                        do_reorder = Some((*source, index));
+                                    }
+                                }
+                            } else if self.clip_card(ui, p, clip, index, index == self.selected) {
+                                self.select_clip(index);
                                 self.refine_log.clear();
                             }
                         }
@@ -1679,6 +1925,28 @@ impl ClipfarmApp {
                         else {
                             return;
                         };
+                        if allow_reorder {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        self.selected > 0,
+                                        egui::Button::new("↑ Move earlier").frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    do_move = Some(-1);
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.selected + 1 < clip_count,
+                                        egui::Button::new("↓ Move later").frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    do_move = Some(1);
+                                }
+                            });
+                        }
                         egui::Frame::default()
                             .fill(p.card)
                             .inner_margin(Margin::same(16))
@@ -1777,6 +2045,56 @@ impl ClipfarmApp {
                                         );
                                     }
                                 }
+                                ui.collapsing("Compare hooks", |ui| {
+                                    let candidates: Vec<(Uuid, String, String)> = self
+                                        .project
+                                        .as_ref()
+                                        .map(|project| {
+                                            project
+                                                .clips
+                                                .iter()
+                                                .filter(|candidate| candidate.id != clip.id)
+                                                .map(|candidate| {
+                                                    (
+                                                        candidate.id,
+                                                        candidate.title.clone(),
+                                                        candidate.hook.clone(),
+                                                    )
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let chosen = self.compare_clip.and_then(|id| {
+                                        candidates.iter().find(|candidate| candidate.0 == id)
+                                    });
+                                    egui::ComboBox::from_id_salt(("compare-hook", clip.id))
+                                        .selected_text(
+                                            chosen
+                                                .map(|candidate| compact(&candidate.1, 34))
+                                                .unwrap_or_else(|| "Choose another clip".into()),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            for (id, title, _) in &candidates {
+                                                ui.selectable_value(
+                                                    &mut self.compare_clip,
+                                                    Some(*id),
+                                                    compact(title, 34),
+                                                );
+                                            }
+                                        });
+                                    if let Some((_, title, hook)) = self.compare_clip.and_then(|id| {
+                                        candidates.iter().find(|candidate| candidate.0 == id)
+                                    }) {
+                                        ui.columns(2, |columns| {
+                                            columns[0].label("Selected");
+                                            columns[0].label(&clip.hook);
+                                            columns[1].label(compact(title, 30));
+                                            columns[1].label(hook);
+                                        });
+                                    } else if candidates.is_empty() {
+                                        ui.label("Add another clip to compare its hook.");
+                                    }
+                                });
                                 ui.add_space(10.0);
                                 ui.horizontal_wrapped(|ui| {
                                     if let Some(project) = self.project.as_mut() {
@@ -1855,6 +2173,34 @@ impl ClipfarmApp {
                                     .size(11.0)
                                     .color(p.faint),
                                 );
+                                ui.add_space(6.0);
+                                theme::kicker(ui, p, "Trim handles");
+                                let source_end = self
+                                    .project
+                                    .as_ref()
+                                    .and_then(|project| project.media.as_ref())
+                                    .map(|media| media.duration)
+                                    .unwrap_or(clip.end);
+                                let mut in_point = clip.start;
+                                let in_min = (clip.end - MAX_CLIP_SECONDS).max(0.0);
+                                let in_max = (clip.end - 2.0).max(in_min);
+                                let in_response = ui.add(
+                                    egui::Slider::new(&mut in_point, in_min..=in_max)
+                                        .text("In")
+                                        .suffix("s"),
+                                );
+                                let mut out_point = clip.end;
+                                let out_min = in_point + 2.0;
+                                let out_max = source_end.min(in_point + MAX_CLIP_SECONDS).max(out_min);
+                                let out_response = ui.add(
+                                    egui::Slider::new(&mut out_point, out_min..=out_max)
+                                        .text("Out")
+                                        .suffix("s"),
+                                );
+                                if in_response.changed() || out_response.changed() {
+                                    trim_update = Some((in_point, out_point));
+                                }
+                                trim_drag_active |= in_response.dragged() || out_response.dragged();
                                 ui.add_space(6.0);
                                 let frame_at = self.frame_at.entry(clip.id).or_insert(0.0);
                                 ui.horizontal(|ui| {
@@ -1952,6 +2298,13 @@ impl ClipfarmApp {
                                             .clicked()
                                         {
                                             self.quality = quality;
+                                            self.config.export_preset = quality.label().to_string();
+                                            if let Err(error) = self.config.save() {
+                                                self.toast(
+                                                    format!("Could not save export preset: {error}"),
+                                                    false,
+                                                );
+                                            }
                                         }
                                     }
                                 });
@@ -1997,6 +2350,23 @@ impl ClipfarmApp {
         }
         if end_typing {
             self.typing_undo = false;
+        }
+        if let Some((start, end)) = trim_update {
+            if !self.trim_drag_undo {
+                self.push_undo("trim");
+                self.trim_drag_undo = true;
+            }
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    clip.start = start;
+                    clip.end = end;
+                    clip.enforce_cap();
+                }
+            }
+            self.save();
+        }
+        if !trim_drag_active {
+            self.trim_drag_undo = false;
         }
         if let Some(enabled) = toggle_captions {
             self.push_undo("captions");
@@ -2061,6 +2431,12 @@ impl ClipfarmApp {
         }
         if let Some(kind) = do_export {
             self.start_export(kind);
+        }
+        if let Some(offset) = do_move {
+            self.move_selected(offset);
+        }
+        if let Some((clip_id, target)) = do_reorder {
+            self.move_clip_to(clip_id, target);
         }
         if do_reanalyze {
             self.start_reanalyze();
@@ -2197,15 +2573,22 @@ impl ClipfarmApp {
         let mut download_model = false;
         let mut adopt_tools = false;
         let mut update_ytdlp = false;
-        for problem in &self.preflight.problems {
-            ui.label(
-                RichText::new(format!("! {}", compact(problem, 300)))
-                    .size(12.0)
-                    .color(p.amber),
-            );
-        }
-        if !self.preflight.problems.is_empty() {
-            ui.add_space(6.0);
+        if self.preflight.checking {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Checking local tools…").size(12.0).color(p.muted));
+            });
+        } else {
+            for problem in &self.preflight.problems {
+                ui.label(
+                    RichText::new(format!("! {}", compact(problem, 300)))
+                        .size(12.0)
+                        .color(p.amber),
+                );
+            }
+            if !self.preflight.problems.is_empty() {
+                ui.add_space(6.0);
+            }
         }
         for status in &self.preflight.tools {
             let good = status.path.is_some();
@@ -2262,6 +2645,15 @@ impl ClipfarmApp {
         ui.add_space(16.0);
         theme::card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width().min(880.0));
+            let theme_changed = ui
+                .checkbox(
+                    &mut self.config.follow_system_theme,
+                    RichText::new("Follow system appearance").size(12.0),
+                )
+                .changed();
+            if theme_changed && !self.config.follow_system_theme {
+                self.config.dark = Some(self.dark);
+            }
             theme::kicker(ui, p, "Binary paths (blank = look on PATH)");
             {
                 let bundled = self
@@ -2429,7 +2821,13 @@ impl ClipfarmApp {
     /// Re-run the startup check: what the resolver can see, and what the bundled
     /// FFmpeg can do. Called from Tuning and from the missing-tools banner.
     fn recheck(&mut self) {
-        self.preflight = tools::check_runtime_dependencies(&self.config);
+        self.preflight = tools::pending();
+        let config = self.config.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.preflight_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(tools::check_runtime_dependencies(&config));
+        });
     }
 
     /// Shown above every room while a required binary is missing, so the first
@@ -2438,38 +2836,51 @@ impl ClipfarmApp {
         if self.preflight.ready {
             return;
         }
+        let checking = self.preflight.checking;
         let mut recheck = false;
         let mut adopt = false;
         theme::card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width().min(1020.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("●").size(10.0).color(p.amber));
+                if checking {
+                    ui.spinner();
+                } else {
+                    ui.label(RichText::new("●").size(10.0).color(p.amber));
+                }
                 ui.label(
-                    RichText::new("The bundled FFmpeg is not where clipfarm expects it.")
-                        .size(13.0)
-                        .strong()
-                        .color(p.ink),
+                    RichText::new(if checking {
+                        "Checking local tools…"
+                    } else {
+                        "The bundled FFmpeg is not where clipfarm expects it."
+                    })
+                    .size(13.0)
+                    .strong()
+                    .color(p.ink),
                 );
             });
-            for problem in self.preflight.problems.iter().take(2) {
-                ui.label(
-                    RichText::new(compact(problem, 260))
-                        .size(11.0)
-                        .color(p.muted),
-                );
+            if !checking {
+                for problem in self.preflight.problems.iter().take(2) {
+                    ui.label(
+                        RichText::new(compact(problem, 260))
+                            .size(11.0)
+                            .color(p.muted),
+                    );
+                }
             }
             ui.horizontal(|ui| {
                 if theme::secondary(ui, p, "Re-check tools").clicked() {
                     recheck = true;
                 }
-                if theme::quiet(ui, p, "Copy the tools that already work").clicked() {
+                if !checking && theme::quiet(ui, p, "Copy the tools that already work").clicked() {
                     adopt = true;
                 }
-                ui.label(
-                    RichText::new("Reinstall clipfarm, or set CLIPFARM_FFMPEG=/path/to/ffmpeg.")
-                        .size(10.5)
-                        .color(p.faint),
-                );
+                if !checking {
+                    ui.label(
+                        RichText::new("Reinstall clipfarm, or set CLIPFARM_FFMPEG=/path/to/ffmpeg.")
+                            .size(10.5)
+                            .color(p.faint),
+                    );
+                }
             });
         });
         ui.add_space(10.0);
@@ -3428,6 +3839,11 @@ impl eframe::App for ClipfarmApp {
             }
             ctx.request_repaint();
         }
+        if self.config.follow_system_theme {
+            if let Some(system_theme) = ctx.system_theme() {
+                self.dark = system_theme == egui::Theme::Dark;
+            }
+        }
         let p = theme::palette(self.dark);
         theme::apply(ctx, &p);
 
@@ -3515,14 +3931,25 @@ impl eframe::App for ClipfarmApp {
                         visible.iter().position(|index| *index == self.selected)
                     {
                         if left && position > 0 {
-                            self.selected = visible[position - 1];
+                            self.select_clip(visible[position - 1]);
                         }
                         if right && position + 1 < visible.len() {
-                            self.selected = visible[position + 1];
+                            self.select_clip(visible[position + 1]);
                         }
                     } else if let Some(first) = visible.first() {
-                        self.selected = *first;
+                        self.select_clip(*first);
                     }
+                }
+                let (move_up, move_down) = ctx.input(|input| {
+                    (
+                        input.modifiers.alt && input.key_pressed(egui::Key::ArrowUp),
+                        input.modifiers.alt && input.key_pressed(egui::Key::ArrowDown),
+                    )
+                });
+                if move_up {
+                    self.move_selected(-1);
+                } else if move_down {
+                    self.move_selected(1);
                 }
             }
             // Plain K and R mark the selected clip kept or rejected; the command
@@ -3630,6 +4057,14 @@ impl eframe::App for ClipfarmApp {
     }
 }
 
+fn quality_from_preset(preset: &str) -> Quality {
+    match preset {
+        "high" => Quality::High,
+        "small" => Quality::Small,
+        _ => Quality::Balanced,
+    }
+}
+
 fn compact(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -3646,4 +4081,18 @@ fn open_path(path: &Path) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{quality_from_preset, Quality};
+
+    #[test]
+    fn persisted_export_preset_has_a_safe_fallback() {
+        assert_eq!(quality_from_preset("high"), Quality::High);
+        assert_eq!(quality_from_preset("balanced"), Quality::Balanced);
+        assert_eq!(quality_from_preset("small"), Quality::Small);
+        assert_eq!(quality_from_preset("unknown"), Quality::Balanced);
+    }
 }

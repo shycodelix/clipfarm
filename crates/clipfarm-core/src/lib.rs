@@ -1,3 +1,5 @@
+#![warn(missing_docs)]
+
 //! clipfarm core: everything that turns a long video into short, exportable clips.
 //!
 //! The crate is deliberately synchronous and subprocess-based. FFmpeg, yt-dlp and

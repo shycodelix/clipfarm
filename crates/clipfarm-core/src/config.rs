@@ -28,6 +28,12 @@ pub struct AppConfig {
     /// default the screenshots and the product were designed in.
     #[serde(default)]
     pub dark: Option<bool>,
+    /// Follow the operating system while retaining the last explicit light/dark choice.
+    #[serde(default)]
+    pub follow_system_theme: bool,
+    /// The app's last export quality preset: high, balanced, or small.
+    #[serde(default = "default_export_preset")]
+    pub export_preset: String,
     /// Local-only assistant. Any non-loopback endpoint is rejected at call time.
     #[serde(default = "default_llm_endpoint")]
     pub llm_endpoint: String,
@@ -51,6 +57,10 @@ fn default_llm_model() -> String {
     "llama3.2".to_string()
 }
 
+fn default_export_preset() -> String {
+    "balanced".to_string()
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -61,6 +71,8 @@ impl Default for AppConfig {
             whisper_model: None,
             ollama: None,
             dark: None,
+            follow_system_theme: false,
+            export_preset: default_export_preset(),
             llm_endpoint: default_llm_endpoint(),
             llm_model: default_llm_model(),
             llm_enabled: false,
@@ -282,6 +294,8 @@ mod tests {
     fn llm_disabled_by_default() {
         let config = AppConfig::default();
         assert!(!config.llm_allowed());
+        assert!(!config.follow_system_theme);
+        assert_eq!(config.export_preset, "balanced");
     }
 
     #[test]

@@ -153,12 +153,41 @@ pub struct Environment {
     pub config_path: String,
 }
 
+impl Environment {
+    /// The machine this process is on, without needing a config.
+    pub fn here() -> Environment {
+        Environment {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            data_dir: crate::project::data_dir().display().to_string(),
+            config_path: AppConfig::path().display().to_string(),
+        }
+    }
+}
+
+/// A report that says the check is running. The startup check runs on a worker
+/// thread, so the window opens at once; the UI shows this until the real report
+/// arrives.
+pub fn pending() -> Preflight {
+    Preflight {
+        ready: false,
+        checking: true,
+        tools: Vec::new(),
+        capabilities: Capabilities::default(),
+        problems: vec!["checking the bundled tools…".to_string()],
+        searched: Vec::new(),
+        environment: Environment::here(),
+    }
+}
+
 /// The startup dependency check. It never fails: it always returns a report the
 /// UI and `clipfarm doctor --json` can render, including the exact paths that
 /// were tried when something is missing.
 #[derive(Debug, Clone, Serialize)]
 pub struct Preflight {
     pub ready: bool,
+    /// True while the app checks runtime dependencies on a worker thread.
+    pub checking: bool,
     pub tools: Vec<ToolStatus>,
     pub capabilities: Capabilities,
     /// Actionable sentences for anything *required* that is missing.
@@ -184,6 +213,7 @@ pub fn check_runtime_dependencies(config: &AppConfig) -> Preflight {
     }
     Preflight {
         ready: problems.is_empty(),
+        checking: false,
         tools: status_rows(
             &inventory,
             &config.llm_endpoint,
