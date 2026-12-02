@@ -154,15 +154,27 @@ whatever `CARGO_PACKAGER_VERSION` you set, or fall back to the workspace version
 
 ### Signing, notarization and distribution
 
-Signing and notarization secrets are intentionally not committed. When you are distributing
-publicly:
+Signing and notarization secrets are intentionally not committed. The release
+workflow consumes them when they exist and skips them, loudly, when they do not, so
+an unsigned build still succeeds today.
 
-- **macOS:** provide a Developer ID Application key and Notarization credentials as
-  repository secrets and fill the matching fields in
-  `[package.metadata.packager]` (cargo-packager documents the secret names). Until then
-  the DMG is unsigned.
-- **Windows:** provide a code-signing certificate and its password as secrets and enable
-  the NSIS signing step in the packager profile. Until then the NSIS installer is unsigned.
+| Secret | What it unblocks |
+| --- | --- |
+| `APPLE_SIGNING_IDENTITY` | signs the macOS `.app`/`.dmg` (`macos.signing-identity`) |
+| `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID` | `notarytool submit --wait` + `stapler staple` for the `.dmg` |
+| `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | imports the `.pfx` into the runner's certificate store |
+| `WINDOWS_CERTIFICATE_THUMBPRINT` | signs the NSIS installer (`windows.certificate-thumbprint` + `digest-algorithm`) |
+
+The steps print `●` when they ran and `○` with the reason when they were skipped,
+so a release log says exactly how an installer was signed.
+
+- **macOS:** add `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD` and
+  `APPLE_TEAM_ID` as repository secrets; the workflow fills
+  `macos.signing-identity` and runs `notarytool` + `stapler` itself. Until then the
+  DMG is unsigned and not notarized.
+- **Windows:** add `WINDOWS_CERTIFICATE` (base64 `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
+  and `WINDOWS_CERTIFICATE_THUMBPRINT`; the workflow imports the certificate and
+  fills the NSIS signing fields. Until then the NSIS installer is unsigned.
 - **Linux:** `.deb` does not require code signing for installation, but you may want to
   upload to a PPA or package repository if you want `apt` fetches to verify the package.
 

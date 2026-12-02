@@ -188,11 +188,82 @@ jobs:
           ]
           PACKAGER_EOF
 
+      # Signing secrets are optional: when they are set the installers are signed
+      # (and the DMG notarized); when they are not, everything below is skipped
+      # and the build still succeeds, unsigned, exactly as before.
+      - name: Import the Windows signing certificate (when the secrets exist)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Host "  ○ no WINDOWS_CERTIFICATE; nothing to import"
+            exit 0
+          }
+          $path = Join-Path $env:RUNNER_TEMP "clipfarm.pfx"
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          Import-PfxCertificate -FilePath $path -CertStoreLocation "Cert:\CurrentUser\My" -Password $password | Out-Null
+          Write-Host "  ● certificate imported into Cert:\CurrentUser\My"
+
+      - name: Sign package (when the secrets exist)
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "macos.signing-identity = \"${APPLE_SIGNING_IDENTITY}\"" >> Packager.toml
+            echo "  ● DMG will be signed as ${APPLE_SIGNING_IDENTITY}"
+          else
+            echo "  ○ no APPLE_SIGNING_IDENTITY; the DMG stays unsigned"
+          fi
+          if [ -n "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]; then
+            cat >> Packager.toml << WINDOWS_SIGN_EOF
+          windows.certificate-thumbprint = "${WINDOWS_CERTIFICATE_THUMBPRINT}"
+          windows.digest-algorithm = "sha256"
+          WINDOWS_SIGN_EOF
+            echo "  ● NSIS installer will be signed"
+          else
+            echo "  ○ no WINDOWS_CERTIFICATE_THUMBPRINT; the installer stays unsigned"
+          fi
+
           cat Packager.toml
 
           cargo packager --release \
             --target ${{ matrix.target }} \
             -c Packager.toml
+
+      # A signed DMG that is not notarized is still quarantined by Gatekeeper,
+      # so this staples it when the Apple ID secrets exist.
+      - name: Notarize the .dmg (when the secrets exist)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo "  ○ no Apple ID secrets; the DMG is not notarized"
+            echo "    (see docs/PLATFORM.md#signing-notarization-and-distribution)"
+            exit 0
+          fi
+          DMG=$(ls dist/*.dmg | head -1)
+          echo "  ● notarizing $DMG"
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
 
       - name: Log packaging manifest
         if: always()

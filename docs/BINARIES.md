@@ -192,12 +192,23 @@ The comment field of `doctor --json` now includes an `environment` block (os, ar
 data dir, config path) so a pasted report says where the resolver looked.
 
 CI caches the download cache (`.cache/binaries`) with a key taken from the manifest
-hash, so an unchanged pin stops paying for ~150 MB on every run. The release
-workflow then re-checks the staged hashes against `scripts/binaries.lock.json`
-when one is committed, and asserts the finished `.deb` is heavy enough to contain
-the binaries. Dependabot watches the Rust crates and the workflow actions; the
-pinned runtime binaries are deliberately not in Dependabot, because they are bumped
-in the manifest with their checksums.
+hash, so an unchanged pin stops paying for ~150 MB on every run. Two workflows do
+the steps a phone cannot:
+
+- **`format`** (`.github/workflows/format.yml`) runs `cargo fmt` on every push to
+  `main` and commits the result (`Apply cargo fmt [skip fmt]`), so the `fmt --check`
+  gate stops failing on hand-written Rust.
+- **`binaries lock`** (`.github/workflows/binaries-lock.yml`, run from the Actions
+  tab) stages every pinned target, records the SHA-256 it verified (or observed, for
+  the sources that publish no checksum file) in `scripts/binaries.lock.json` and
+  commits it. After that one run, the release workflow's "The staged hashes still
+  match the lock" step protects every future download.
+
+The release workflow then re-checks the staged hashes against the lock when one is
+committed, and asserts the finished `.deb` is heavy enough to contain the binaries.
+Dependabot watches the Rust crates and the workflow actions; the pinned runtime
+binaries are deliberately not in Dependabot, because they are bumped in the manifest
+with their checksums.
 
 `clipfarm repair` copies every tool the resolver found into `<data>/bin` (via
 `binaries::adopt_all`), so a working setup survives the app being moved,

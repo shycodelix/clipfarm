@@ -1,0 +1,66 @@
+name: binaries lock
+
+# The one thing a phone cannot do is download and hash ~150 MB of binaries. This
+# runs on a runner, once, on demand: it stages every pinned target, records the
+# SHA-256 that was verified (or observed, for the sources that publish no checksum
+# file) in scripts/binaries.lock.json, and commits it.
+#
+# After one run the release workflow's "The staged hashes still match the lock"
+# step starts protecting every future download.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  lock:
+    name: record the verified hashes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the downloaded binaries
+        uses: actions/cache@v4
+        with:
+          path: .cache/binaries
+          key: clipfarm-lock-${{ hashFiles('scripts/binaries.manifest.json') }}
+          restore-keys: clipfarm-lock-
+
+      # One job, one lock file: the targets run in sequence so two jobs cannot
+      # commit the same JSON at once. Linux runners download the Windows and
+      # macOS assets too; the script skips the "does it run" check for a target
+      # this machine cannot execute, so only the hashes are recorded for those.
+      - name: Stage and record every hash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for target in \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            x86_64-pc-windows-msvc \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin
+          do
+            echo "::group::$target"
+            node scripts/fetch-binaries.mjs \
+              --target "$target" \
+              --dest "lock-stage/$target" \
+              --profile core \
+              --write-lock \
+              --strict
+            echo "::endgroup::"
+          done
+
+      - name: Commit the lock
+        run: |
+          if git diff --quiet scripts/binaries.lock.json; then
+            echo "the lock is already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/binaries.lock.json
+          git commit -m "Record the verified runtime binary hashes"
+          git push

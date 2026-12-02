@@ -47,3 +47,4 @@ crates/clipfarm-app/dist/
 # Staged bundled binaries (scripts/fetch-binaries.mjs output; the download cache
 # lives in .cache/ above)
 /staged-binaries/
+/lock-stage/
