@@ -143,6 +143,16 @@ impl Default for Capabilities {
     }
 }
 
+/// The machine the report came from, so a bug report or a CI log says where a
+/// path was looked for without asking.
+#[derive(Debug, Clone, Serialize)]
+pub struct Environment {
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub data_dir: String,
+    pub config_path: String,
+}
+
 /// The startup dependency check. It never fails: it always returns a report the
 /// UI and `clipfarm doctor --json` can render, including the exact paths that
 /// were tried when something is missing.
@@ -155,6 +165,7 @@ pub struct Preflight {
     pub problems: Vec<String>,
     /// Every candidate path the resolver checked.
     pub searched: Vec<String>,
+    pub environment: Environment,
 }
 
 /// Run the startup check. `ffmpeg`/`ffprobe` missing is a problem; everything
@@ -182,6 +193,12 @@ pub fn check_runtime_dependencies(config: &AppConfig) -> Preflight {
         capabilities: capabilities(&inventory),
         problems,
         searched: inventory.searched(),
+        environment: Environment {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            data_dir: crate::project::data_dir().display().to_string(),
+            config_path: AppConfig::path().display().to_string(),
+        },
     }
 }
 

@@ -32,10 +32,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Ingest a file or URL, analyze it, and save a project.
+    /// Ingest one or more files or URLs, analyze them, and save a project each.
     Ingest {
-        /// Local file path or http(s) URL.
-        input: String,
+        /// One or more local file paths or http(s) URLs.
+        #[arg(required = true, num_args = 1..)]
+        inputs: Vec<String>,
         #[arg(long)]
         name: Option<String>,
         #[arg(long, default_value = "generic")]
@@ -49,6 +50,9 @@ enum Command {
         /// Skip the analysis pass and just register the media.
         #[arg(long)]
         no_analyze: bool,
+        /// Print one JSON object per project instead of the clip tables.
+        #[arg(long)]
+        json: bool,
     },
     /// Re-run analysis for an existing project.
     Analyze {
@@ -62,9 +66,18 @@ enum Command {
         keep_exports: bool,
     },
     /// List projects.
-    Projects,
+    Projects {
+        /// Print the machine-readable list (used by CI and scripts).
+        #[arg(long)]
+        json: bool,
+    },
     /// List the clips in a project.
-    Clips { project: String },
+    Clips {
+        project: String,
+        /// Print the whole project as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Adjust a clip with a plain-English instruction.
     Refine {
         project: String,
@@ -122,6 +135,14 @@ enum Command {
     },
     /// Copy the tools clipfarm found into `<data>/bin`, so they survive an upgrade.
     Repair,
+    /// Replace the managed yt-dlp with the newest release, SHA-256 verified.
+    UpdateYtdlp,
+    /// Delete previews and temporary work files; projects and exports stay.
+    Prune {
+        /// Only report what would go; delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Open the desktop app on a project (prints the path in headless builds).
     Open { project: Option<String> },
     /// Where clipfarm keeps projects, exports and config.
@@ -163,43 +184,70 @@ fn run() -> Result<()> {
             println!("config    {}", AppConfig::path().display());
             Ok(())
         }
-        Command::Projects => list_projects(),
+        Command::Projects { json } => list_projects(json),
         Command::Trends { niche } => trends(niche),
         Command::Ingest {
-            input,
+            inputs,
             name,
             niche,
             platform,
             clips,
             max_seconds,
             no_analyze,
+            json,
         } => {
-            let tools = Tools::discover(&config)?;
             let niche = Niche::parse(&niche)?;
             let platform = Platform::parse(&platform)?;
-            banner();
-            let mut project = pipeline::create_project(
-                &tools,
-                &input,
-                name,
-                niche,
-                platform,
-                &mut |fraction, message| progress("ingest", fraction, message),
-            )?;
-            if no_analyze {
-                println!(
-                    "\n  saved project {} ({})",
-                    short_id(project.id),
-                    project.name
-                );
+            if !json {
+                banner();
+            }
+            let mut harvested = Vec::new();
+            for input in &inputs {
+                let tools = Tools::discover(&config)?;
+                let mut project = pipeline::create_project(
+                    &tools,
+                    input,
+                    name.clone(),
+                    niche,
+                    platform,
+                    &mut |fraction, message| progress("ingest", fraction, message),
+                )?;
+                if !no_analyze {
+                    analyze_project(&tools, &mut project, clips, max_seconds, false)?;
+                }
+                harvested.push(project);
+            }
+            if json {
+                let summaries: Vec<serde_json::Value> = harvested
+                    .iter()
+                    .map(|project| {
+                        serde_json::json!({
+                            "id": project.id,
+                            "name": project.name,
+                            "clips": project.clips.len(),
+                            "duration": project
+                                .media
+                                .as_ref()
+                                .map(|media| media.duration)
+                                .unwrap_or(0.0),
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&summaries)?);
                 return Ok(());
             }
-            analyze_project(&tools, &mut project, clips, max_seconds, false)?;
-            print_clips(&project);
-            println!(
-                "\n  Next: clipfarm export {} 1 --raw\n",
-                short_id(project.id)
-            );
+            for project in &harvested {
+                if no_analyze {
+                    println!(
+                        "\n  saved project {} ({})",
+                        short_id(project.id),
+                        project.name
+                    );
+                } else {
+                    print_clips(project);
+                    println!("\n  Next: clipfarm export {} 1 --raw\n", short_id(project.id));
+                }
+            }
             Ok(())
         }
         Command::Analyze {
@@ -214,8 +262,12 @@ fn run() -> Result<()> {
             print_clips(&project);
             Ok(())
         }
-        Command::Clips { project } => {
+        Command::Clips { project, json } => {
             let project = project::load_project(&project)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&project)?);
+                return Ok(());
+            }
             print_clips(&project);
             Ok(())
         }
@@ -358,18 +410,121 @@ fn run() -> Result<()> {
         }
         Command::Models { download } => models_command(download),
         Command::Repair => repair(&config),
-        Command::Open { project } => {
-            let hint = project
-                .as_deref()
-                .map(|selector| format!(" --project {selector}"))
-                .unwrap_or_default();
-            println!(
-                "Run the desktop app with:\n\n  cargo run -p clipfarm-app --release --{hint}\n"
-            );
-            println!("(The CLI is the engine; the app is the review room.)");
+        Command::UpdateYtdlp => {
+            let path = clipfarm_core::updates::update_yt_dlp(&mut |fraction, message| {
+                progress("yt-dlp", fraction, message)
+            })?;
+            println!("\n  ✓ yt-dlp updated · {}\n", path.display());
+            println!("  Run `clipfarm doctor` to confirm the resolver sees it.");
             Ok(())
         }
+        Command::Prune { dry_run } => prune(dry_run),
+        Command::Open { project } => open_app(project),
     }
+}
+
+/// Launch the desktop app beside this CLI, rather than only printing a hint.
+/// Falls back to the command line when no app binary is next to it.
+fn open_app(project: Option<String>) -> Result<()> {
+    let app = clipfarm_core::binaries::locate("clipfarm-app", None).found;
+    if let Some(app) = app {
+        let mut command = std::process::Command::new(&app.path);
+        if let Some(selector) = project.as_deref() {
+            command.arg("--project").arg(selector);
+        }
+        match command.spawn() {
+            Ok(_) => {
+                println!("\n  ● opened {}\n", app.path.display());
+                return Ok(());
+            }
+            Err(error) => {
+                println!("\n  ! could not open {}: {error}", app.path.display());
+            }
+        }
+    }
+    let hint = project
+        .as_deref()
+        .map(|selector| format!(" --project {selector}"))
+        .unwrap_or_default();
+    println!("Run the desktop app with:\n\n  cargo run -p clipfarm-app --release --{hint}\n");
+    println!("(The CLI is the engine; the app is the review room.)");
+    Ok(())
+}
+
+/// Delete previews and temporary whisper work files. Projects, downloaded media
+/// and exports are left alone; `--dry-run` only reports.
+fn prune(dry_run: bool) -> Result<()> {
+    let mut removed = 0usize;
+    let mut freed: u64 = 0;
+
+    let previews = data_dir().join("previews");
+    if let Ok(entries) = std::fs::read_dir(&previews) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            freed += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            if dry_run {
+                println!("  · would remove {}", path.display());
+            } else if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    // Temporary whisper work folders are named `clipfarm-<uuid>`; nothing else
+    // in the temp directory belongs to clipfarm.
+    let temp = std::env::temp_dir();
+    if let Ok(entries) = std::fs::read_dir(&temp) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if !name.starts_with("clipfarm-") || !path.is_dir() {
+                continue;
+            }
+            freed += directory_bytes(&path);
+            if dry_run {
+                println!("  · would remove {}", path.display());
+            } else if std::fs::remove_dir_all(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    if dry_run {
+        println!(
+            "\n  {} to reclaim from previews and work files. Nothing was deleted.\n",
+            human_bytes(freed)
+        );
+        println!("  Run `clipfarm prune` to delete them.");
+    } else {
+        println!(
+            "\n  {} file(s) pruned, {} reclaimed.\n",
+            removed,
+            human_bytes(freed)
+        );
+    }
+    Ok(())
+}
+
+fn directory_bytes(path: &std::path::Path) -> u64 {
+    let mut total = 0;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            total += directory_bytes(&path);
+        } else {
+            total += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        }
+    }
+    total
 }
 
 fn analyze_project(
@@ -550,8 +705,12 @@ fn repair(config: &AppConfig) -> Result<()> {
     Ok(())
 }
 
-fn list_projects() -> Result<()> {
+fn list_projects(json: bool) -> Result<()> {
     let projects = project::list_projects()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&projects)?);
+        return Ok(());
+    }
     if projects.is_empty() {
         println!(
             "\n  No harvests yet. Try:\n\n    clipfarm ingest ~/Videos/interview.mp4 --niche podcast\n"

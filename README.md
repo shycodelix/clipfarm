@@ -138,6 +138,16 @@ cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
 # Whisper weights on demand, and a portable copy of the tools you already have
 cargo run --release -p clipfarm-cli -- models --download
 cargo run --release -p clipfarm-cli -- repair
+
+# Open the app on a project, update the managed yt-dlp, clean up previews
+cargo run --release -p clipfarm-cli -- open <project-id>
+cargo run --release -p clipfarm-cli -- update-ytdlp
+cargo run --release -p clipfarm-cli -- prune --dry-run
+
+# Several inputs at once, and machine-readable listings for scripts and CI
+cargo run --release -p clipfarm-cli -- ingest a.mp4 b.mp4 --niche podcast --json
+cargo run --release -p clipfarm-cli -- projects --json
+cargo run --release -p clipfarm-cli -- clips <project-id> --json
 ```
 
 The first run prints the project id. Everything lands in the clipfarm data directory
@@ -147,7 +157,13 @@ The first run prints the project id. Everything lands in the clipfarm data direc
 
 ```bash
 cargo run --release -p clipfarm-app
+
+# or, from anywhere the CLI is installed, on a project:
+clipfarm open <project-id>
 ```
+
+`clipfarm open` launches the app binary the resolver finds next to the CLI (or on
+`PATH`), and falls back to printing the command when there is none.
 
 The app has four rooms:
 
@@ -328,10 +344,12 @@ in [docs/PLATFORM.md](docs/PLATFORM.md#verification-status)).
 - **Previewing a cut is a frame, not a player.** `clipfarm frame <project> <clip> --at 4.5`
   extracts that exact frame from the source (`-ss` before `-i`, so it is frame-accurate)
   and writes a PNG. A scrubbable in-app player is the next milestone.
-- **yt-dlp is updated by replacing the bundled copy, not from inside the app yet.** The
-  pinned release is verified in CI; an in-app updater needs its `SHA2-256SUMS` parsed and
-  hashed in Rust first. `clipfarm repair` copies the tools you already have into
-  `<data>/bin`, so a moved or upgraded app keeps working.
+- **yt-dlp is updated with `clipfarm update-ytdlp`, not from a feed inside the app.**
+  It asks GitHub for the newest release, downloads the standalone build for this
+  platform, computes SHA-256 in-tree and refuses anything that does not match that
+  release's `SHA2-256SUMS` — a missing checksum is a refusal too. `clipfarm repair`
+  copies the tools you already have into `<data>/bin`, so a moved or upgraded app
+  keeps working.
 - **Mobile is not shipped.** The core is portable, but the desktop UI and binary
   dependencies are not. See [docs/PLATFORM.md](docs/PLATFORM.md#mobile-feasibility).
 

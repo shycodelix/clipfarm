@@ -58,6 +58,9 @@ jobs:
         run: |
           cargo run -p clipfarm-cli -- doctor
           cargo run -p clipfarm-cli -- trends
+          cargo run -p clipfarm-cli -- projects --json
+          cargo run -p clipfarm-cli -- models
+          cargo run -p clipfarm-cli -- prune --dry-run
 
   # The zero-missing-FFmpeg contract, end to end: stage the real binaries the
   # installers ship, then make the app's own resolver find them next to the app.

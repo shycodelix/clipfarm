@@ -181,7 +181,9 @@ never fails, so it can run at startup before anything is spawned. It returns:
   than failing at export);
 - `problems` — actionable sentences, each naming the directories that were tried
   and the environment variable that fixes it;
-- `searched` — every candidate path.
+- `searched` — every candidate path;
+- `environment` — the OS, architecture, data directory and config path, so a report
+  pasted into an issue says where the resolver looked.
 
 The app runs the same check on startup. While a required tool is missing it shows
 a banner above every room with the reason, the paths it looked at, and a
@@ -191,6 +193,22 @@ a banner above every room with the reason, the paths it looked at, and a
 `binaries::adopt_all`), so a working setup survives the app being moved,
 reinstalled or upgraded. Already-managed copies are left alone.
 
+## 7. Keeping yt-dlp current
+
+The installer pins a release, but feeds change under it. `clipfarm update-ytdlp`
+asks GitHub for the newest release, finds the standalone asset for this platform
+(`yt-dlp_linux`, `yt-dlp_linux_aarch64`, `yt-dlp_macos`, `yt-dlp.exe`), reads that
+release's `SHA2-256SUMS`, downloads the bytes and compares them with
+`updates::sha256` (the hash is computed in-tree: one text file and one binary, no
+cryptography dependency). A platform with no standalone build, a release with no
+checksum line, or a mismatch is refused and nothing is written. The verified copy
+goes into `<data>/bin`, which the resolver checks before `PATH`, and is run once
+so a broken download cannot become the tool clipfarm uses.
+
+`clipfarm prune` deletes previews and `clipfarm-<uuid>` work folders (projects,
+downloaded media and exports stay); `--dry-run` only reports what it would reclaim.
+
+
 ## 6. Whisper weights on demand
 
 `clipfarm models` shows the model the resolver sees; `clipfarm models --download`
@@ -199,7 +217,7 @@ fetches `ggml-base.en.bin` into `<data>/models` (`models::download`, written to 
 trusts half a model). That is the one click that turns optional captions on without
 putting hundreds of megabytes in every installer.
 
-## 6. Patterns adapted from the reference projects
+## 8. Patterns adapted from the reference projects
 
 | Reference | Pattern taken | Where it lands |
 | --- | --- | --- |
