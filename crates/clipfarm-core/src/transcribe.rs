@@ -74,7 +74,10 @@ pub fn transcribe(
     if !status.success() {
         return Err(anyhow!(
             "whisper.cpp failed: {}",
-            String::from_utf8_lossy(&stderr).lines().last().unwrap_or("unknown error")
+            String::from_utf8_lossy(&stderr)
+                .lines()
+                .last()
+                .unwrap_or("unknown error")
         ));
     }
     let json_path = find_json(&prefix).ok_or_else(|| {
