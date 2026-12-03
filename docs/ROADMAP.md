@@ -1,0 +1,72 @@
+# Clipfarm Roadmap
+
+This roadmap separates shipped work from follow-ups that still need engineering, release access, or user decisions. Clipfarm is a native Rust/egui desktop application; web-only items such as TypeScript, Next.js, SEO routes, and browser ARIA are not applicable to the current product.
+
+## Implemented in the current roadmap pass (CI verification pending)
+
+- Debounced still-frame refresh while scrubbing; stale results are discarded when the playhead or selected clip changes.
+- Bounded, validated HTTPS trend-feed refresh with local persistence and bundled-profile fallback diagnostics.
+- `profile-media` CLI measurements for probe and sampled frame extraction latency.
+- Managed verified yt-dlp updates take precedence over bundled copies, with rollback protection on replacement.
+- Versionless project files migrate in memory; newer schema versions are rejected safely.
+- Windows per-user installer configuration and install/doctor/uninstall smoke checks in release CI.
+- Hash-pinned WinGet manifests and conditional Homebrew Cask generation from release assets.
+- Palette contrast and release-manifest generator tests; documentation for actual shipping limitations.
+
+## Release gates and distribution
+
+1. **Manual visual QA — maintainer action.** Review Farm, Clips, Trend Desk and Tuning in dark/light themes at normal and HiDPI scaling on Windows, macOS and Linux. Exercise keyboard focus, command palette, narrow/resized windows, frame scrubbing and error states. Record screenshots or issues; automated build success cannot replace this pass.
+2. **Sign and notarize installers — credentials required.** Configure the documented Apple and Windows signing secrets, then run a versioned release and verify Gatekeeper, SmartScreen, certificate identity and uninstaller behavior on clean machines.
+3. **Publish WinGet — maintainer submission.** Validate generated manifests against the community repository's current schema and submit the versioned directory to `microsoft/winget-pkgs`. Check upgrade and uninstall paths after merge.
+4. **Publish Homebrew Cask — repository decision.** Produce both macOS DMGs, create or select a tap, review the generated Cask, and submit it. The current v0.2.1 release has no DMGs, so it cannot produce a usable Cask.
+5. **Platform release coverage.** Decide whether Linux arm64 and macOS builds are required/reliable enough to become required matrix legs; add clean-install launch checks for those platforms before changing their optional status.
+
+## Performance and media
+
+1. **Establish benchmark baselines.** Run `clipfarm profile-media` on representative short/long files and codecs; capture probe, first/middle/last seek and hardware/CPU context as CI artifacts. Set budgets only after collecting stable runner data.
+2. **Reduce preview process overhead.** If measurements show scrubbing is slow, evaluate a persistent FFmpeg decoder or bounded asynchronous preview queue. Preserve cancellation, prevent stale frames, cap memory, and keep export work responsive.
+3. **Continuous in-app playback.** Add silent or audio playback only after choosing a supported decoder/audio backend and validating licensing, packaging and platform behavior. The current preview is an exact still, not a player; the rendered preview opens in the system player.
+4. **Model-based subject tracking.** Select a redistributable face/person model, document its license and download/upgrade path, then compare its crops against the current motion/edge heuristic. Keep a no-model fallback and allow users to disable analysis.
+5. **Bound generated media growth.** Add storage visibility and retention controls for previews/intermediates, with dry-run cleanup and never-delete-export guarantees.
+
+## UX, accessibility and interaction
+
+1. **Manual interaction audit.** Verify keyboard-only navigation, focus visibility, shortcut discoverability, undo/redo, cancellation, and status announcements on supported desktop platforms.
+2. **Preview-state feedback.** In the visual QA pass, confirm scrubbing communicates when a still is updating, handles missing source media, and never displays a stale frame as current. Tune debounce only from measured behavior.
+3. **Responsive desktop layouts.** Test the minimum supported window size, ultrawide screens, DPI scaling and long translated/user-generated text. Fix overflow at its layout cause rather than shrinking text.
+4. **Accessible media review.** Ensure timeline controls expose useful labels/values and keyboard increments, and that selected clip, trim bounds and export state are understandable without color alone.
+5. **Recovery and data safety.** Exercise interrupted downloads, failed exports, read-only directories, malformed project/feed files and disk-full errors; preserve source files and completed exports.
+6. **Audio/video player controls.** If in-app playback is approved, include play/pause, frame/short seek, mute/volume, keyboard bindings, focus behavior and reduced-motion-compatible feedback as one cohesive flow.
+
+## Automation and release quality
+
+1. **Required CI checks.** Keep formatting, Clippy, workspace tests, app build, CLI smoke tests, resolver tests and Linux FFmpeg integration tests required. Require the full matrix to pass before release.
+2. **Windows installer verification.** Confirm silent install/doctor/uninstall on a clean runner, including spaces in install paths, cancellation/failed install recovery and update-over-existing-install behavior.
+3. **Release manifest validation.** Add schema validation for WinGet YAML and Cask syntax, and test missing/partial architecture assets and prerelease versions before attaching generated files.
+4. **Reproducible binary inputs.** Periodically verify upstream checksums and pinned release assets; alert on removed assets or checksum drift without silently changing pins.
+5. **Cross-platform smoke coverage.** Launch the packaged app and CLI on macOS and Linux, check bundled tool lookup and desktop integration, and retain logs as release artifacts.
+6. **Performance regression checks.** Once baselines exist, track startup, thumbnail generation, scrub-to-frame latency, export throughput and peak memory without making noisy hosted-runner measurements release blockers prematurely.
+
+## Data, trust and sharing
+
+1. **Trend-feed format contract.** Publish a versioned JSON example/schema and explain required enums, limits, partial-profile fallback, source attribution and the 2 MiB cap.
+2. **Feed freshness and provenance.** If users need recurring refreshes, store fetch time and feed identity locally, display the last successful refresh, and never replace a valid feed with a failed or invalid response.
+3. **Project format evolution.** Add explicit migrations and fixtures whenever schema v2 is introduced; test direct-path loading, project listing, backups and downgrade refusal.
+4. **Export/share metadata.** Offer optional platform-specific metadata presets and a reviewable export summary; do not claim SEO or OpenGraph support for a desktop-only app.
+5. **Release integrity.** Publish checksums and signed provenance for every installer, verify them from a clean download, and keep the download page aligned with actual release assets.
+
+## Developer experience
+
+1. **Single CI verification path.** Document canonical local commands and keep GitHub Actions authoritative for cross-platform formatting, linting, tests and builds.
+2. **Fast feedback.** Split quick unit/lint checks from slow binary-download and packaging jobs while preserving required dependencies and cache keys.
+3. **Test fixtures.** Add small deterministic media fixtures for codecs, short durations and seek edge cases; avoid checking in large licensed media.
+4. **Command documentation.** Keep `clipfarm commands --json`, README examples and architecture docs synchronized as CLI options evolve.
+5. **Maintenance policy.** Review action versions, Rust MSRV, external binary licenses and pinned tool releases on a scheduled cadence.
+
+## Blocked or intentionally not implemented
+
+- Continuous in-app audio/video playback needs an approved media backend and a separate implementation/QA pass; this change adds still-frame scrubbing only.
+- Model-based face tracking needs a model choice and redistribution license.
+- A mobile port needs a different UI and media-process architecture; the current desktop subprocess design is not an iOS app.
+- Signing/notarization needs maintainer credentials; package-manager listings need submissions and/or a tap.
+- Visual QA on real desktop environments must be performed by a maintainer.
