@@ -182,20 +182,17 @@ fn a_verified_managed_ytdlp_update_precedes_the_bundle_then_falls_back_to_it() {
     stage(&bundled_ytdlp);
     stage(&managed_ytdlp);
 
-    let updated = locate_managed_first_in(
-        "yt-dlp",
-        None,
-        &[bundled.clone()],
-        &[managed.clone()],
-        None,
-    );
+    let updated =
+        locate_managed_first_in("yt-dlp", None, &[bundled.clone()], &[managed.clone()], None);
     let hit = updated.found.expect("managed update should be selected");
     assert_eq!(hit.path, managed_ytdlp);
     assert_eq!(hit.source, BinarySource::Managed);
 
     std::fs::remove_file(managed.join(plain("yt-dlp"))).expect("remove managed update");
     let fallback = locate_managed_first_in("yt-dlp", None, &[bundled], &[managed], None);
-    let hit = fallback.found.expect("bundled copy should remain a fallback");
+    let hit = fallback
+        .found
+        .expect("bundled copy should remain a fallback");
     assert_eq!(hit.path, bundled_ytdlp);
     assert_eq!(hit.source, BinarySource::Bundled);
 }

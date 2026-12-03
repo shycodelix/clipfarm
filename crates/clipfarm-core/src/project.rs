@@ -96,7 +96,8 @@ pub fn save_project(project: &mut Project) -> Result<()> {
 }
 
 fn parse_project_json(text: &str) -> Result<Project> {
-    let mut value: serde_json::Value = serde_json::from_str(text).context("Invalid project JSON")?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(text).context("Invalid project JSON")?;
     let object = value
         .as_object_mut()
         .ok_or_else(|| anyhow!("Project JSON must be an object"))?;

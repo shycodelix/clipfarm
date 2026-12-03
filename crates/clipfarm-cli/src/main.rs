@@ -340,7 +340,7 @@ fn run() -> Result<()> {
         Command::ProfileMedia { input, samples } => {
             let tools = Tools::discover(&config)?;
             profile_media(&tools, &input, samples)
-        },
+        }
         Command::Ingest {
             inputs,
             name,
@@ -1530,10 +1530,7 @@ fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize) -> Resu
     let media = clipfarm_core::media::probe(tools, input)?;
     let probe_seconds = probe_started.elapsed().as_secs_f64();
     let positions = sample_times(media.duration, samples)?;
-    let scratch = std::env::temp_dir().join(format!(
-        "clipfarm-profile-{}",
-        uuid::Uuid::new_v4()
-    ));
+    let scratch = std::env::temp_dir().join(format!("clipfarm-profile-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&scratch)?;
 
     let result = (|| -> Result<Vec<f64>> {

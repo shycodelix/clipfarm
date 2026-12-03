@@ -134,8 +134,7 @@ fn install_verified_binary(partial: &std::path::Path, destination: &std::path::P
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("yt-dlp");
-        let backup =
-            destination.with_file_name(format!("{name}.backup-{}", uuid::Uuid::new_v4()));
+        let backup = destination.with_file_name(format!("{name}.backup-{}", uuid::Uuid::new_v4()));
         std::fs::rename(destination, &backup)
             .context("Could not preserve the current yt-dlp before updating it")?;
         if let Err(error) = std::fs::rename(partial, destination) {
