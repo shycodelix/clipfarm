@@ -217,8 +217,8 @@ installers or the release itself.
 
 For a tag run or a versioned `workflow_dispatch`, the `attach` job downloads all installer
 artifacts, flattens them into one directory, generates manifests from the packaged files,
-and creates or updates the matching GitHub Release. Development-only dispatches publish
-workflow artifacts without creating a release.
+writes SHA-256 checksums, attests the release assets, and creates or updates the matching
+GitHub Release. Development-only dispatches publish workflow artifacts without creating a release.
 
 
 ### Verification status

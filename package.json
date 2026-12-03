@@ -10,6 +10,7 @@
     "binaries:list": "node scripts/fetch-binaries.mjs --list",
     "binaries:fetch": "node scripts/fetch-binaries.mjs",
     "binaries:fetch:all": "node scripts/fetch-binaries.mjs --profile full --write-lock",
-    "binaries:verify": "node scripts/fetch-binaries.mjs --verify-only"
+    "binaries:verify": "node scripts/fetch-binaries.mjs --verify-only",
+    "release:manifests:test": "node scripts/test-write-release-manifests.mjs"
   }
 }

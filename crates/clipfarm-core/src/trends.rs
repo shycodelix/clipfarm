@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -25,9 +26,12 @@ pub struct TrendProfile {
     pub hook_patterns: Vec<String>,
     pub hashtags: Vec<String>,
     pub notes: String,
-    /// Where this profile came from ("bundled" or a local feed).
+    /// Where this profile came from ("bundled" or a user-selected HTTPS feed).
     #[serde(default = "user_feed_source")]
     pub source: String,
+    /// Time of the last successful feed refresh, if one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshed_at: Option<DateTime<Utc>>,
 }
 
 fn user_feed_source() -> String {
@@ -137,6 +141,7 @@ pub fn profile(niche: Niche, platform: Platform) -> TrendProfile {
         hashtags,
         notes: notes.to_string(),
         source: "bundled".into(),
+        refreshed_at: None,
     }
 }
 
@@ -297,12 +302,33 @@ pub fn load_override() -> Option<Vec<TrendProfile>> {
     load_override_result().ok().flatten()
 }
 
+fn feed_identity(url: &str) -> Result<String> {
+    let authority = url
+        .split_once("://")
+        .map(|(_, remainder)| remainder)
+        .unwrap_or_default()
+        .split(|character| matches!(character, '/' | '?' | '#'))
+        .next()
+        .unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let identity = host
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(255)
+        .collect::<String>();
+    if identity.is_empty() {
+        return Err(anyhow!("Trend feed URL must include a host"));
+    }
+    Ok(identity)
+}
+
 /// Fetch a user-selected HTTPS feed and atomically replace the local override.
 pub fn refresh_from_url(url: &str) -> Result<usize> {
     let url = url.trim();
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err(anyhow!("Trend feeds must use HTTPS"));
     }
+    let identity = feed_identity(url)?;
 
     let response = ureq::AgentBuilder::new()
         .https_only(true)
@@ -324,8 +350,10 @@ pub fn refresh_from_url(url: &str) -> Result<usize> {
 
     let text = std::str::from_utf8(&bytes).context("Trend feed must be UTF-8 JSON")?;
     let mut profiles = parse_profiles(text)?;
+    let refreshed_at = Utc::now();
     for profile in &mut profiles {
-        profile.source = "user feed".into();
+        profile.source = format!("HTTPS feed ({identity})");
+        profile.refreshed_at = Some(refreshed_at);
     }
     save_override(&profiles)?;
     Ok(profiles.len())
@@ -427,6 +455,15 @@ mod tests {
         let error = refresh_from_url("http://example.invalid/trends.json")
             .expect_err("plain HTTP must be rejected");
         assert!(error.to_string().contains("HTTPS"));
+    }
+
+    #[test]
+    fn feed_identity_keeps_the_host_and_drops_credentials_and_path() {
+        assert_eq!(
+            feed_identity("https://creator:secret@example.com:8443/profiles?token=private").unwrap(),
+            "example.com:8443"
+        );
+        assert_eq!(feed_identity("HTTPS://example.com/trends.json").unwrap(), "example.com");
     }
 
     #[test]

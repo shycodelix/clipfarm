@@ -232,7 +232,7 @@ pub fn chip(ui: &mut Ui, fill: Color32, text_color: Color32, text: &str) -> Resp
 
 /// Lighten an sRGB color toward white by `t` (0 = unchanged, 1 = white).
 fn lighten(c: Color32, t: f32) -> Color32 {
-    let t = t.max(0.0).min(1.0);
+    let t = t.clamp(0.0, 1.0);
     Color32::from_rgb(
         (c.r() as f32 + (255.0 - c.r() as f32) * t) as u8,
         (c.g() as f32 + (255.0 - c.g() as f32) * t) as u8,
@@ -328,7 +328,7 @@ pub fn brand(ui: &mut Ui, p: &Palette, logomark_size: f32) -> f32 {
         egui::vec2(logomark_size, logomark_size),
         egui::Sense::hover(),
     );
-    mark(&ui.painter(), mark_rect, p);
+    mark(ui.painter(), mark_rect, p);
 
     let word = "clipfarm";
     let eyebrow = "local clip studio";

@@ -26,7 +26,7 @@ long VOD ──► speech/VAD ──► clip planning ──► review ──┬
 | **Windows** (NSIS installer, `.exe`) | [clipfarm-app_0.2.1_x64-setup.exe](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-app_0.2.1_x64-setup.exe) |
 | **Linux** (Debian/Ubuntu, `.deb`) | [clipfarm-x86_64-unknown-linux-gnu.deb](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-x86_64-unknown-linux-gnu.deb) |
 
-Past releases are in [Releases](https://github.com/shycodelix/clipfarm/releases).
+New tagged releases include `SHA256SUMS` plus GitHub build provenance; verify downloads with `sha256sum -c SHA256SUMS` and `gh attestation verify <asset> --repo shycodelix/clipfarm`. Past releases are in [Releases](https://github.com/shycodelix/clipfarm/releases).
 
 ### What the installers include
 
@@ -152,6 +152,7 @@ cargo run --release -p clipfarm-cli -- repair
 cargo run --release -p clipfarm-cli -- open <project-id>
 cargo run --release -p clipfarm-cli -- update-ytdlp
 cargo run --release -p clipfarm-cli -- prune --dry-run
+cargo run --release -p clipfarm-cli -- prune --older-than-days 30 --dry-run
 cargo run --release -p clipfarm-cli -- view-reset
 
 # Totals, daily export trend, hashtags, and a paste-ready bug report
@@ -162,6 +163,7 @@ cargo run --release -p clipfarm-cli -- tags <project-id> --apply behindthescenes
 cargo run --release -p clipfarm-cli -- trends
 # Optional network request: refresh from your own HTTPS JSON profile feed
 cargo run --release -p clipfarm-cli -- trends --refresh https://example.com/trends.json
+# Feed contract: docs/trends-v1.schema.json and docs/trends-v1.example.json
 cargo run --release -p clipfarm-cli -- support
 
 # Doctor can copy what it found; open can land straight in a room
@@ -178,7 +180,9 @@ cargo run --release -p clipfarm-cli -- clips <project-id> --json
 ```
 
 The first run prints the project id. Everything lands in the clipfarm data directory
-(see [Where things live](#where-things-live)).
+(see [Where things live](#where-things-live)). Trend-feed validation, freshness, and
+fallback rules are in [Trend feed v1](docs/TRENDS.md), with a [schema](docs/trends-v1.schema.json)
+and [example](docs/trends-v1.example.json).
 
 ### Open the desktop app
 
@@ -354,7 +358,12 @@ its origin, and every candidate it checked.
 
 ```bash
 cargo fmt --check
+cargo clippy --workspace --all-targets
 cargo test --workspace            # unit tests + engine tests
+cargo build -p clipfarm-app
+
+# Release manifest generation and syntax checks
+npm run release:manifests:test
 
 # Binary resolution: override → bundled → <data>/bin → PATH, no FFmpeg needed
 cargo test -p clipfarm-core --test binary_resolution

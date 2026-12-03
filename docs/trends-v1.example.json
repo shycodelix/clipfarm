@@ -1,0 +1,29 @@
+[
+  {
+    "id": "podcast-tiktok",
+    "niche": "podcast",
+    "platform": "tiktok",
+    "min_seconds": 22,
+    "max_seconds": 45,
+    "cut_every": 6,
+    "caption_style": "clean",
+    "hook_patterns": [
+      "the part where {topic}",
+      "nobody warns you about {topic}"
+    ],
+    "hashtags": ["tiktok", "podcast", "interview"],
+    "notes": "Let the answer land. Cut on breaths, not beats."
+  },
+  {
+    "id": "gaming-shorts",
+    "niche": "gaming",
+    "platform": "youtube_shorts",
+    "min_seconds": 20,
+    "max_seconds": 42,
+    "cut_every": 2.2,
+    "caption_style": "bold",
+    "hook_patterns": ["this {topic} play should not work"],
+    "hashtags": ["shorts", "gaming", "gameplay"],
+    "notes": "Open on the action frame and keep captions on the callout."
+  }
+]

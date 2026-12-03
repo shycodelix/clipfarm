@@ -2,6 +2,7 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use uuid::Uuid;
 
 use crate::model::{
@@ -267,27 +268,46 @@ pub fn view_dir() -> PathBuf {
     data_dir().join("views")
 }
 
-/// Delete every preview file, returning `(files removed, bytes reclaimed)`.
-/// Projects, downloaded media and exports are never touched.
-pub fn prune_previews() -> Result<(usize, u64)> {
+/// Preview files eligible for pruning, with their sizes. A cutoff keeps newer
+/// files; projects, downloaded media and exports are never included.
+pub fn preview_files_before(cutoff: Option<SystemTime>) -> Vec<(PathBuf, u64)> {
     let directory = data_dir().join("previews");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let modified = metadata.modified().ok()?;
+            if cutoff.is_some_and(|cutoff| modified > cutoff) {
+                return None;
+            }
+            Some((path, metadata.len()))
+        })
+        .collect()
+}
+
+/// Delete eligible preview files, returning `(files removed, bytes reclaimed)`.
+pub fn prune_previews_before(cutoff: Option<SystemTime>) -> Result<(usize, u64)> {
     let mut removed = 0usize;
     let mut bytes = 0u64;
-    let Ok(entries) = std::fs::read_dir(&directory) else {
-        return Ok((0, 0));
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-        if std::fs::remove_file(&path).is_ok() {
+    for (path, size) in preview_files_before(cutoff) {
+        if std::fs::remove_file(path).is_ok() {
             removed += 1;
             bytes += size;
         }
     }
     Ok((removed, bytes))
+}
+
+/// Delete every preview file, returning `(files removed, bytes reclaimed)`.
+pub fn prune_previews() -> Result<(usize, u64)> {
+    prune_previews_before(None)
 }
 
 pub fn clip_budget(project: &Project) -> f64 {
@@ -399,6 +419,43 @@ mod tests {
     fn non_object_project_json_returns_an_error_without_panicking() {
         for text in ["null", "[]", "1", "\"legacy\""] {
             assert!(parse_project_json(text).is_err(), "accepted {text}");
+        }
+    }
+
+    #[test]
+    fn pruning_previews_respects_the_age_cutoff() {
+        use std::time::{Duration, SystemTime};
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let previous_home = std::env::var_os("CLIPFARM_HOME");
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::env::set_var("CLIPFARM_HOME", temp.path());
+        let previews = data_dir().join("previews");
+        std::fs::create_dir_all(&previews).expect("previews dir");
+        let cutoff = SystemTime::now() - Duration::from_secs(3600);
+        let old_path = previews.join("old.jpg");
+        let new_path = previews.join("new.jpg");
+        std::fs::write(&old_path, b"old").expect("old preview");
+        let old_file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&old_path)
+            .expect("open old preview");
+        old_file
+            .set_modified(cutoff - Duration::from_secs(1))
+            .expect("age old preview");
+        std::fs::write(&new_path, b"new").expect("new preview");
+
+        let candidates = preview_files_before(Some(cutoff));
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, old_path);
+        assert_eq!(prune_previews_before(Some(cutoff)).unwrap(), (1, 3));
+        assert!(!old_path.exists());
+        assert!(new_path.exists());
+
+        if let Some(previous_home) = previous_home {
+            std::env::set_var("CLIPFARM_HOME", previous_home);
+        } else {
+            std::env::remove_var("CLIPFARM_HOME");
         }
     }
 

@@ -12,7 +12,7 @@ use clipfarm_core::tools::{self, Tools};
 use clipfarm_core::util::{human_bytes, human_duration};
 use clipfarm_core::{AppConfig, Project, MAX_CLIP_SECONDS};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Parser)]
 #[command(
@@ -212,6 +212,9 @@ enum Command {
         /// Only report what would go; delete nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Keep newer preview and work files; omit to prune all eligible files.
+        #[arg(long, value_name = "DAYS")]
+        older_than_days: Option<u64>,
     },
     /// Forget the saved clips view (search, filters, order, frame position).
     ViewReset,
@@ -695,7 +698,10 @@ fn run() -> Result<()> {
             println!("  Run `clipfarm doctor` to confirm the resolver sees it.");
             Ok(())
         }
-        Command::Prune { dry_run } => prune(dry_run),
+        Command::Prune {
+            dry_run,
+            older_than_days,
+        } => prune(dry_run, older_than_days),
         Command::ViewReset => view_reset(),
         Command::Commands { json } => commands(json),
         Command::Open { project, screen } => open_app(project, screen.map(RoomArg::slug)),
@@ -736,52 +742,65 @@ fn open_app(project: Option<String>, screen: Option<&'static str>) -> Result<()>
     Ok(())
 }
 
-/// Delete previews and temporary whisper work files. Projects, downloaded media
-/// and exports are left alone; `--dry-run` only reports.
-fn prune(dry_run: bool) -> Result<()> {
+/// Delete generated previews and UUID-named work files. Projects, downloaded media
+/// and exports are left alone; `--dry-run` reports without deleting anything.
+fn prune(dry_run: bool, older_than_days: Option<u64>) -> Result<()> {
+    let cutoff = older_than_days.map(cutoff_from_days);
+    let previews = project::preview_files_before(cutoff);
+    let work_dirs = temp_work_dirs_before(cutoff);
     if dry_run {
-        let previews = data_dir().join("previews");
-        let mut bytes = 0u64;
-        if let Ok(entries) = std::fs::read_dir(&previews) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    bytes += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-                    println!("  · would remove {}", path.display());
-                }
-            }
+        let mut bytes = previews.iter().map(|(_, size)| *size).sum::<u64>();
+        for path in &work_dirs {
+            bytes += directory_bytes(path);
         }
-        for path in temp_work_dirs() {
-            bytes += directory_bytes(&path);
+        for (path, _) in &previews {
             println!("  · would remove {}", path.display());
         }
+        for path in &work_dirs {
+            println!("  · would remove {}", path.display());
+        }
+        let age = older_than_days
+            .map(|days| format!("older than {days} day(s)"))
+            .unwrap_or_else(|| "all eligible".into());
         println!(
-            "\n  {} to reclaim from previews and work files. Nothing was deleted.\n",
+            "\n  {} to reclaim from {age} previews and work files. Nothing was deleted.\n",
             human_bytes(bytes)
         );
-        println!("  Run `clipfarm prune` to delete them.");
+        let command = older_than_days
+            .map(|days| format!("clipfarm prune --older-than-days {days}"))
+            .unwrap_or_else(|| "clipfarm prune".into());
+        println!("  Run `{command}` to delete them.");
         return Ok(());
     }
 
-    let (removed, mut freed) = project::prune_previews()?;
-    let mut removed = removed;
-    for path in temp_work_dirs() {
-        freed += directory_bytes(&path);
+    let (mut removed, mut freed) = project::prune_previews_before(cutoff)?;
+    for path in work_dirs {
+        let size = directory_bytes(&path);
         if std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
+            freed += size;
         }
     }
     println!(
-        "\n  {} file(s) pruned, {} reclaimed.\n",
+        "\n  {} generated item(s) pruned, {} reclaimed.\n",
         removed,
         human_bytes(freed)
     );
     Ok(())
 }
 
-/// Temporary whisper work folders are named `clipfarm-<uuid>`; nothing else in the
-/// temp directory belongs to clipfarm.
-fn temp_work_dirs() -> Vec<std::path::PathBuf> {
+fn cutoff_from_days(days: u64) -> SystemTime {
+    SystemTime::now()
+        .checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn is_temp_work_dir_name(name: &str) -> bool {
+    name.strip_prefix("clipfarm-")
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
+fn temp_work_dirs_before(cutoff: Option<SystemTime>) -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
         for entry in entries.flatten() {
@@ -790,7 +809,17 @@ fn temp_work_dirs() -> Vec<std::path::PathBuf> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
-            if name.starts_with("clipfarm-") && path.is_dir() {
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_temp_work_dir_name(name)
+                && metadata.is_dir()
+                && cutoff.map_or(true, |cutoff| {
+                    metadata
+                        .modified()
+                        .is_ok_and(|modified| modified <= cutoff)
+                })
+            {
                 dirs.push(path);
             }
         }
@@ -805,10 +834,13 @@ fn directory_bytes(path: &std::path::Path) -> u64 {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
             total += directory_bytes(&path);
         } else {
-            total += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            total += metadata.len();
         }
     }
     total
@@ -1501,9 +1533,18 @@ fn trends(niche: Option<String>, refresh: Option<String>) -> Result<()> {
                 .join(" ")
         );
         println!("    {}", profile.notes);
+        if let Some(refreshed_at) = profile.refreshed_at.as_ref() {
+            println!(
+                "    Source: {} · refreshed {} UTC",
+                profile.source,
+                refreshed_at.format("%Y-%m-%d %H:%M")
+            );
+        } else {
+            println!("    Source: {}", profile.source);
+        }
     }
     println!(
-        "\n  Refresh from your own HTTPS JSON feed with `clipfarm trends --refresh <URL>`\n  Local override: {}\n",
+        "\n  Refresh from your own HTTPS JSON feed with `clipfarm trends --refresh <URL>`\n  Feed contract: docs/trends-v1.schema.json\n  Local override: {}\n",
         data_dir().join("trends.json").display()
     );
     Ok(())
@@ -1608,7 +1649,9 @@ fn truncate(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_tag, aggregate_export_days, normalize_tag, sample_times};
+    use super::{
+        add_tag, aggregate_export_days, is_temp_work_dir_name, normalize_tag, sample_times,
+    };
 
     #[test]
     fn tag_application_is_idempotent_and_case_insensitive() {
@@ -1631,6 +1674,15 @@ mod tests {
         assert_eq!(sample_times(60.0, 1).unwrap(), [29.875]);
         assert!(sample_times(0.0, 3).is_err());
         assert!(sample_times(60.0, 21).is_err());
+    }
+
+    #[test]
+    fn prune_only_matches_owned_uuid_work_folders() {
+        let id = uuid::Uuid::new_v4();
+        assert!(is_temp_work_dir_name(&format!("clipfarm-{id}")));
+        assert!(!is_temp_work_dir_name("clipfarm-it-1234"));
+        assert!(!is_temp_work_dir_name("clipfarm-profile-1234"));
+        assert!(!is_temp_work_dir_name("other-tool-1234"));
     }
 
     #[test]

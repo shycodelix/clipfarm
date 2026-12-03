@@ -210,7 +210,9 @@ the steps a phone cannot:
   match the lock" step protects every future download.
 
 The release workflow then re-checks the staged hashes against the lock when one is
-committed, and asserts the finished `.deb` is heavy enough to contain the binaries.
+committed, asserts the finished `.deb` is heavy enough to contain the binaries, writes
+`SHA256SUMS` for release assets, and publishes GitHub build provenance attestations. Verify
+local downloads with `sha256sum -c SHA256SUMS` and `gh attestation verify <asset> --repo shycodelix/clipfarm`.
 Dependabot watches the Rust crates and the workflow actions; the pinned runtime
 binaries are deliberately not in Dependabot, because they are bumped in the manifest
 with their checksums.
@@ -233,8 +235,9 @@ checksum line, or a mismatch is refused and nothing is written. The verified cop
 goes into `<data>/bin`, which the `yt-dlp` resolver checks before the installer-bundled
 copy and `PATH`, and is run once so a broken download cannot become the tool clipfarm uses.
 
-`clipfarm prune` deletes previews and `clipfarm-<uuid>` work folders (projects,
-downloaded media and exports stay); `--dry-run` only reports what it would reclaim.
+`clipfarm prune` deletes previews and only UUID-named `clipfarm-<uuid>` work folders (projects,
+downloaded media and exports stay). `--dry-run` reports the files and estimated bytes without
+changing anything; `--older-than-days N` keeps newer generated files and work folders.
 
 
 ## 6. Whisper weights on demand

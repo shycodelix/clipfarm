@@ -11,7 +11,10 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 - Versionless project files migrate in memory; newer schema versions are rejected safely.
 - Windows per-user installer configuration and install/doctor/uninstall smoke checks in release CI.
 - Hash-pinned WinGet manifests and conditional Homebrew Cask generation from release assets.
-- Palette contrast and release-manifest generator tests; documentation for actual shipping limitations.
+- Palette contrast checks, Clippy warning cleanup, release-manifest structure/syntax tests, and documentation for actual shipping limitations.
+- Versioned trend-feed schema/example; successful refresh provenance and timestamp are stored and shown, while failed feeds preserve the last valid file.
+- Preview retention by age and UUID-only temporary-work cleanup; dry-run estimates remain available before deletion.
+- Release checksum generation and GitHub build-provenance attestation are wired into tagged/versioned releases; no release was dispatched.
 
 ## Release gates and distribution
 
@@ -27,7 +30,7 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 2. **Reduce preview process overhead.** If measurements show scrubbing is slow, evaluate a persistent FFmpeg decoder or bounded asynchronous preview queue. Preserve cancellation, prevent stale frames, cap memory, and keep export work responsive.
 3. **Continuous in-app playback.** Add silent or audio playback only after choosing a supported decoder/audio backend and validating licensing, packaging and platform behavior. The current preview is an exact still, not a player; the rendered preview opens in the system player.
 4. **Model-based subject tracking.** Select a redistributable face/person model, document its license and download/upgrade path, then compare its crops against the current motion/edge heuristic. Keep a no-model fallback and allow users to disable analysis.
-5. **Bound generated media growth.** Add storage visibility and retention controls for previews/intermediates, with dry-run cleanup and never-delete-export guarantees.
+5. **Bound generated media growth.** Implemented in `clipfarm prune`: dry-run size estimates, optional age filtering, and cleanup limited to previews and UUID-named work folders; projects, downloaded media and exports are excluded.
 
 ## UX, accessibility and interaction
 
@@ -41,19 +44,19 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 ## Automation and release quality
 
 1. **Required CI checks.** Keep formatting, Clippy, workspace tests, app build, CLI smoke tests, resolver tests and Linux FFmpeg integration tests required. Require the full matrix to pass before release.
-2. **Windows installer verification.** Confirm silent install/doctor/uninstall on a clean runner, including spaces in install paths, cancellation/failed install recovery and update-over-existing-install behavior.
-3. **Release manifest validation.** Add schema validation for WinGet YAML and Cask syntax, and test missing/partial architecture assets and prerelease versions before attaching generated files.
+2. **Windows installer verification.** Silent install/doctor/uninstall now exercises a path with spaces. Still verify cancellation/failed-install recovery and upgrade-over-existing-install behavior using two released versions.
+3. **Release manifest validation.** Generated WinGet YAML is parsed and the Cask is syntax-checked in CI; generator tests cover missing/partial assets and prerelease versions. Still validate against the current official WinGet community schema before submission.
 4. **Reproducible binary inputs.** Periodically verify upstream checksums and pinned release assets; alert on removed assets or checksum drift without silently changing pins.
 5. **Cross-platform smoke coverage.** Launch the packaged app and CLI on macOS and Linux, check bundled tool lookup and desktop integration, and retain logs as release artifacts.
 6. **Performance regression checks.** Once baselines exist, track startup, thumbnail generation, scrub-to-frame latency, export throughput and peak memory without making noisy hosted-runner measurements release blockers prematurely.
 
 ## Data, trust and sharing
 
-1. **Trend-feed format contract.** Publish a versioned JSON example/schema and explain required enums, limits, partial-profile fallback, source attribution and the 2 MiB cap.
-2. **Feed freshness and provenance.** If users need recurring refreshes, store fetch time and feed identity locally, display the last successful refresh, and never replace a valid feed with a failed or invalid response.
+1. **Trend-feed format contract.** Implemented in `docs/TRENDS.md`, with a versioned example/schema, enums, bounds, partial-profile fallback, source rules and the 2 MiB cap.
+2. **Feed freshness and provenance.** Implemented: refresh time and host are stored locally and shown in Trend Desk/CLI; failed or invalid refreshes leave the last valid file intact.
 3. **Project format evolution.** Add explicit migrations and fixtures whenever schema v2 is introduced; test direct-path loading, project listing, backups and downgrade refusal.
 4. **Export/share metadata.** Offer optional platform-specific metadata presets and a reviewable export summary; do not claim SEO or OpenGraph support for a desktop-only app.
-5. **Release integrity.** Publish checksums and signed provenance for every installer, verify them from a clean download, and keep the download page aligned with actual release assets.
+5. **Release integrity.** Tagged/versioned releases now publish SHA-256 checksums and GitHub provenance attestations. Maintainer follow-up: verify a real release from a clean download and keep the download page aligned with its assets.
 
 ## Developer experience
 

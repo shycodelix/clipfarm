@@ -2571,6 +2571,15 @@ impl ClipfarmApp {
                 .color(p.ink),
             );
             ui.label(RichText::new(&current.notes).size(12.5).color(p.muted));
+            let provenance = match current.refreshed_at.as_ref() {
+                Some(refreshed_at) => format!(
+                    "Source: {} · refreshed {} UTC",
+                    current.source,
+                    refreshed_at.format("%Y-%m-%d %H:%M")
+                ),
+                None => format!("Source: {}", current.source),
+            };
+            ui.label(RichText::new(provenance).size(11.0).color(p.faint));
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
