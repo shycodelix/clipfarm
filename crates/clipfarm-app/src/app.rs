@@ -2545,8 +2545,7 @@ impl ClipfarmApp {
             );
             ui.add_space(8.0);
         }
-        let current =
-            trends::resolve_with_override(niche, platform, override_profiles.as_deref());
+        let current = trends::resolve_with_override(niche, platform, override_profiles.as_deref());
         theme::card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width().min(880.0));
             ui.horizontal(|ui| {
@@ -2608,8 +2607,7 @@ impl ClipfarmApp {
             if other == platform {
                 continue;
             }
-            let profile =
-                trends::resolve_with_override(niche, other, override_profiles.as_deref());
+            let profile = trends::resolve_with_override(niche, other, override_profiles.as_deref());
             theme::flat_frame(p).show(ui, |ui| {
                 ui.set_width(ui.available_width().min(880.0));
                 ui.horizontal(|ui| {

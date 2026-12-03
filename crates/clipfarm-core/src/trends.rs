@@ -226,16 +226,17 @@ pub fn validate_profiles(profiles: &[TrendProfile]) -> Result<()> {
             ));
         }
         if profile.hook_patterns.is_empty()
-            || profile.hook_patterns.iter().any(|pattern| pattern.trim().is_empty())
+            || profile
+                .hook_patterns
+                .iter()
+                .any(|pattern| pattern.trim().is_empty())
         {
             return Err(anyhow!(
                 "Trend profile `{}` must include non-empty hook patterns",
                 profile.id
             ));
         }
-        if profile.hashtags.is_empty()
-            || profile.hashtags.iter().any(|tag| tag.trim().is_empty())
-        {
+        if profile.hashtags.is_empty() || profile.hashtags.iter().any(|tag| tag.trim().is_empty()) {
             return Err(anyhow!(
                 "Trend profile `{}` must include non-empty hashtags",
                 profile.id
@@ -413,13 +414,9 @@ mod tests {
         let custom_id = custom.id.clone();
         let profiles = [custom];
 
-        let selected =
-            resolve_with_override(Niche::Podcast, Platform::TikTok, Some(&profiles));
-        let fallback = resolve_with_override(
-            Niche::Podcast,
-            Platform::InstagramReels,
-            Some(&profiles),
-        );
+        let selected = resolve_with_override(Niche::Podcast, Platform::TikTok, Some(&profiles));
+        let fallback =
+            resolve_with_override(Niche::Podcast, Platform::InstagramReels, Some(&profiles));
 
         assert_eq!(selected.id, custom_id);
         assert_eq!(fallback, profile(Niche::Podcast, Platform::InstagramReels));
