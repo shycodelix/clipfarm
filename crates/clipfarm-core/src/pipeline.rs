@@ -38,6 +38,7 @@ pub fn create_project(
     project.source = Some(ingested.source);
     project.media = Some(ingested.media);
     progress(1.0, "project ready");
+    crate::cancel::check()?;
     save_project(&mut project)?;
     Ok(project)
 }
@@ -108,6 +109,7 @@ pub fn analyze(
                 project.transcript = transcript;
             }
             Ok(None) => {}
+            Err(error) if crate::cancel::is_cancel(&error) => return Err(error),
             Err(error) => warnings.push(format!("Transcription skipped: {error}")),
         }
     } else if media_info.has_audio {
@@ -140,6 +142,7 @@ pub fn analyze(
         }
     }
 
+    crate::cancel::check()?;
     save_project(project)?;
     progress(1.0, "clips are ready");
     Ok(AnalysisReport {

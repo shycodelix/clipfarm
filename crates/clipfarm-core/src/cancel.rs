@@ -6,7 +6,9 @@
 //! one. Long loops ask [`check`] (or test [`is_cancelled`]) and end with
 //! [`Cancelled`], which callers tell apart from a real failure with [`is_cancel`].
 
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// The sentence a stopped job shows. Kept here so the UI and the error agree.
 pub const MESSAGE: &str = "Cancelled.";
@@ -46,6 +48,23 @@ pub fn check() -> anyhow::Result<()> {
         Err(Cancelled.into())
     } else {
         Ok(())
+    }
+}
+
+/// Wait for a subprocess without giving up the chance to stop it. Use this only
+/// when the child has no unread piped output; callers that drain a pipe need to
+/// keep checking [`is_cancelled`] in their read loop so the pipe cannot deadlock.
+pub fn wait_child(child: &mut Child) -> anyhow::Result<ExitStatus> {
+    loop {
+        if is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Cancelled.into());
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

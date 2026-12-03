@@ -133,9 +133,10 @@ pub fn thumbnail(tools: &Tools, input: &Path, at: f64, out: &Path) -> Result<Pat
         .args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4"])
         .arg(out)
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .status()
+        .stderr(Stdio::null())
+        .spawn()
         .with_context(|| format!("Could not run {}", tools.ffmpeg.display()))?;
+    let status = crate::cancel::wait_child(&mut child)?;
     if !status.success() {
         return Err(anyhow!("FFmpeg could not extract a thumbnail at {at:.2}s"));
     }

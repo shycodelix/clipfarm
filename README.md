@@ -205,7 +205,8 @@ The app has four rooms:
   manual appearance, persistent export quality, data locations and shortcuts.
 - **Anything** — `⌘/Ctrl+K` opens a filterable list of every room, project and
   action: re-check tools, copy the found tools into `<data>/bin`, download the
-  whisper model, update yt-dlp, render every clip, prune previews.
+  whisper model, update yt-dlp, render every clip, stop the running job, prune
+  previews.
 
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
 is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`R` and

@@ -596,11 +596,16 @@ fn run() -> Result<()> {
                         "clips": project.clips.len(),
                         "exported": report.exported(),
                         "failed": report.failed(),
+                        "cancelled": report.cancelled,
                         "kind": if raw { "raw" } else { "rendered" },
                         "outcomes": outcomes,
                         "failures": failures,
                     }))?
                 );
+                return Ok(());
+            }
+            if report.cancelled {
+                println!("\n  Stopped. Completed exports are kept.\n");
                 return Ok(());
             }
             for outcome in &report.outcomes {
@@ -1391,7 +1396,7 @@ fn list_projects(json: bool) -> Result<()> {
 
 /// A damaged project file must not disappear silently: `list_projects` skips it
 /// so the rest of the shelf still lists, and this says which file was skipped.
-fn note_unreadable(paths: &[std::path::PathBuf]) {
+fn note_unreadable(paths: &[(std::path::PathBuf, String)]) {
     if paths.is_empty() {
         return;
     }

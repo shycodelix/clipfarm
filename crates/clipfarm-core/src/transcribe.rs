@@ -1,7 +1,9 @@
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::model::{Transcript, Word};
 use crate::tools::Tools;
@@ -28,7 +30,7 @@ pub fn transcribe(
 
     progress(0.12, "transcribing with whisper.cpp");
     let prefix = work_dir.join("whisper-output");
-    let output = Command::new(whisper)
+    let mut child = Command::new(whisper)
         .arg("--model")
         .arg(model)
         .arg("--file")
@@ -42,16 +44,37 @@ pub fn transcribe(
         ])
         .arg(&prefix)
         .args(["--print-progress"])
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("Could not run {}", whisper.display()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("No whisper.cpp error output"))?;
+    let stderr_handle = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut reader = std::io::BufReader::new(stderr);
+        let _ = reader.read_to_end(&mut bytes);
+        bytes
+    });
+    let status = loop {
+        if crate::cancel::is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::cancel::Cancelled.into());
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = stderr_handle.join().unwrap_or_default();
 
-    if !output.status.success() {
+    if !status.success() {
         return Err(anyhow!(
             "whisper.cpp failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .last()
-                .unwrap_or("unknown error")
+            String::from_utf8_lossy(&stderr).lines().last().unwrap_or("unknown error")
         ));
     }
     let json_path = find_json(&prefix).ok_or_else(|| {
@@ -69,12 +92,15 @@ pub fn transcribe(
 }
 
 fn extract_audio(tools: &Tools, media: &Path, out: &Path) -> Result<()> {
-    let status = Command::new(&tools.ffmpeg)
+    let mut child = Command::new(&tools.ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(media)
         .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
         .arg(out)
-        .status()?;
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let status = crate::cancel::wait_child(&mut child)?;
     if !status.success() {
         return Err(anyhow!("FFmpeg could not extract audio for transcription."));
     }

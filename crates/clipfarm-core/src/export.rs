@@ -545,6 +545,8 @@ pub struct BatchReport {
     pub outcomes: Vec<ExportOutcome>,
     /// The plan index and a one-line reason, for the clips that failed.
     pub failures: Vec<(usize, String)>,
+    /// True when the user requested a stop before every selected clip finished.
+    pub cancelled: bool,
 }
 
 impl BatchReport {
@@ -559,6 +561,12 @@ impl BatchReport {
     /// A line for the toast: "9 exported, 1 failed — could not read clip 7".
     pub fn summary(&self, raw: bool) -> String {
         let label = if raw { "raw trims" } else { "shorts" };
+        if self.cancelled {
+            return format!(
+                "Stopped after {} completed export(s); completed exports are kept.",
+                self.outcomes.len()
+            );
+        }
         match self.failures.first() {
             Some((index, reason)) => format!(
                 "{} exported as {label}, {} failed (clip {}: {reason}).",
@@ -607,6 +615,7 @@ pub fn export_batch_in(
         if crate::cancel::is_cancelled() {
             // A stop between clips is honest: what landed is recorded, the rest
             // is simply not exported yet.
+            report.cancelled = true;
             progress(position as f32 / total as f32, "stopping after this clip");
             break;
         }
@@ -634,6 +643,7 @@ pub fn export_batch_in(
             Err(error) => {
                 if crate::cancel::is_cancel(&error) {
                     // A stopped clip is not a broken one; leave the rest alone.
+                    report.cancelled = true;
                     progress(overall(1.0), "stopped");
                     break;
                 }

@@ -20,6 +20,7 @@ const RELEASE_URL: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/l
 
 /// Replace the managed yt-dlp with the newest release, returning its path.
 pub fn update_yt_dlp(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
+    crate::cancel::check()?;
     let asset = asset_for_platform()?;
     progress(0.0, "asking GitHub for the latest yt-dlp");
     let release: serde_json::Value = ureq::get(RELEASE_URL)
@@ -60,6 +61,7 @@ pub fn update_yt_dlp(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
 
     progress(0.1, &format!("downloading {asset} for {tag}"));
     let bytes = download_bytes(&format!("{base}/{asset}"), progress)?;
+    crate::cancel::check()?;
     let actual = hex(&sha256(&bytes));
     if actual != expected {
         return Err(anyhow!(
@@ -145,6 +147,7 @@ fn download_text(url: &str) -> Result<String> {
 }
 
 fn download_bytes(url: &str, progress: &mut dyn FnMut(f32, &str)) -> Result<Vec<u8>> {
+    crate::cancel::check()?;
     let response = ureq::get(url)
         .timeout(Duration::from_secs(900))
         .set("User-Agent", "clipfarm-update")
@@ -157,6 +160,7 @@ fn download_bytes(url: &str, progress: &mut dyn FnMut(f32, &str)) -> Result<Vec<
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
+        crate::cancel::check()?;
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;

@@ -61,6 +61,7 @@ enum PaletteCommand {
     NewHarvest,
     OpenProject(Uuid),
     RecheckTools,
+    StopJob,
     AdoptTools,
     DownloadModel,
     UpdateYtdlp,
@@ -113,6 +114,7 @@ enum JobEvent {
     Batch {
         clips: usize,
         failed: usize,
+        cancelled: bool,
         kind: ExportKind,
     },
     Frame(Box<(Uuid, PathBuf)>),
@@ -257,6 +259,16 @@ impl ClipfarmApp {
             typing_undo: false,
         };
         app.refresh_projects();
+        let broken = project::unreadable_projects();
+        if !broken.is_empty() {
+            app.toast(
+                format!(
+                    "{} project file(s) could not be read. `clipfarm projects` names them.",
+                    broken.len()
+                ),
+                false,
+            );
+        }
         app.observe = observe::Store::new(app.config.observe_enabled).ok();
         if let Some(observe) = app.observe.as_ref() {
             let _ = observe.append(observe::Event {
@@ -406,6 +418,7 @@ impl ClipfarmApp {
         });
         let config = self.config.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: "Harvesting".into(),
@@ -490,6 +503,7 @@ impl ClipfarmApp {
         let target_clips = self.target_clips;
         let max_seconds = self.max_seconds.min(MAX_CLIP_SECONDS);
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: "Re-harvesting".into(),
@@ -555,6 +569,7 @@ impl ClipfarmApp {
             quality: Quality::Small,
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: "Previewing".into(),
@@ -611,6 +626,7 @@ impl ClipfarmApp {
             quality,
         };
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: if kind == ExportKind::Raw {
@@ -794,6 +810,7 @@ impl ClipfarmApp {
                 JobEvent::Batch {
                     clips,
                     failed,
+                    cancelled,
                     kind,
                 } => {
                     self.refresh_projects();
@@ -808,7 +825,12 @@ impl ClipfarmApp {
                     } else {
                         "shorts"
                     };
-                    if failed > 0 {
+                    if cancelled {
+                        self.toast(
+                            format!("Stopped after {clips} {label}; completed exports are kept."),
+                            false,
+                        );
+                    } else if failed > 0 {
                         self.toast(
                             format!(
                                 "{clips} exported as {label}; {failed} failed. The reason is on the clip."
@@ -878,7 +900,7 @@ impl ClipfarmApp {
                         // A stop the user asked for is not a failure to report,
                         // and it stops the rest of the queue with it.
                         self.harvest_queue.clear();
-                        self.toast("Stopped. Exports already written are kept.", false);
+                        self.toast("Stopped.", false);
                         finished = true;
                         continue;
                     }
@@ -2960,6 +2982,7 @@ impl ClipfarmApp {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: "Model".into(),
@@ -3002,6 +3025,13 @@ impl ClipfarmApp {
             hint: "drop a file or paste a link".into(),
             command: PaletteCommand::NewHarvest,
         });
+        if self.job.is_some() {
+            entries.push(PaletteEntry {
+                label: "Stop the running job".into(),
+                hint: "Esc · kills the tool at its next step".into(),
+                command: PaletteCommand::StopJob,
+            });
+        }
         entries.push(PaletteEntry {
             label: "Re-check tools".into(),
             hint: "resolver and FFmpeg capabilities".into(),
@@ -3133,6 +3163,7 @@ impl ClipfarmApp {
             }
             PaletteCommand::OpenProject(id) => self.load(id),
             PaletteCommand::RecheckTools => self.recheck(),
+            PaletteCommand::StopJob => cancel::request(),
             PaletteCommand::AdoptTools => self.adopt_tools(),
             PaletteCommand::DownloadModel => self.start_model_download(),
             PaletteCommand::UpdateYtdlp => self.start_ytdlp_update(),
@@ -3286,6 +3317,7 @@ impl ClipfarmApp {
         let config = self.config.clone();
         let quality = self.quality;
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: "Rendering all".into(),
@@ -3318,6 +3350,7 @@ impl ClipfarmApp {
                 Ok(report) => JobEvent::Batch {
                     clips: report.exported(),
                     failed: report.failed(),
+                    cancelled: report.cancelled,
                     kind,
                 },
                 Err(error) => JobEvent::Failed(format!("{error:#}")),
@@ -3347,6 +3380,7 @@ impl ClipfarmApp {
             .join("previews")
             .join(format!("{}-frame.png", &clip_id.to_string()[..8]));
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         // The chosen frame is view state: remember it now, so a grab that fails
         // still returns to the same place next time.
@@ -3362,7 +3396,7 @@ impl ClipfarmApp {
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<PathBuf> {
                 let tools = Tools::discover(&config)?;
-                clipfarm_core::preview_frame(&tools, &snapshot, &clip, at, &output)
+                clipfarm_core::preview_frame(&tools, &snapshot, &clip, at as f64, &output)
             })();
             let event = match result {
                 Ok(path) => JobEvent::Frame(Box::new((clip_id, path))),
@@ -3378,6 +3412,7 @@ impl ClipfarmApp {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: "yt-dlp".into(),
@@ -3438,6 +3473,7 @@ impl ClipfarmApp {
         let snapshot = project.clone();
         let directory = project::data_dir().join("previews");
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.save_filter();
         self.job = Some(Job {
@@ -3451,7 +3487,7 @@ impl ClipfarmApp {
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<Vec<PathBuf>> {
                 let tools = Tools::discover(&config)?;
-                clipfarm_core::preview_strip(&tools, &snapshot, &clip, at, 4, &directory)
+                clipfarm_core::preview_strip(&tools, &snapshot, &clip, at as f64, 4, &directory)
             })();
             let event = match result {
                 Ok(paths) => JobEvent::Strip(Box::new((clip_id, paths))),
@@ -3556,6 +3592,7 @@ impl ClipfarmApp {
         let config = self.config.clone();
         let quality = self.quality;
         let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
         self.rx = Some(rx);
         self.job = Some(Job {
             label: "Rendering matches".into(),
@@ -3587,6 +3624,7 @@ impl ClipfarmApp {
                 Ok(report) => JobEvent::Batch {
                     clips: report.exported(),
                     failed: report.failed(),
+                    cancelled: report.cancelled,
                     kind: ExportKind::Rendered,
                 },
                 Err(error) => JobEvent::Failed(format!("{error:#}")),

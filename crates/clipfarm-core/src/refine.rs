@@ -451,19 +451,19 @@ mod tests {
     #[test]
     fn a_strip_frame_moves_the_in_point_inside_the_source() {
         // clip(): 50s long, starts at 10s, source is 500s.
-        let (_project, mut clip) = clip();
-        let note = shift_in_point(&mut clip, 2.0, 500.0).expect("moved");
+        let (_project, mut window) = clip();
+        let note = shift_in_point(&mut window, 2.0, 500.0).expect("moved");
         assert!(note.contains("12.00"), "{note}");
-        assert!((clip.duration() - 50.0).abs() < 0.01);
+        assert!((window.duration() - 50.0).abs() < 0.01);
 
         // Far past the end: clamp to the last possible window, never panic.
-        let (_project, mut clip) = clip();
-        assert!(shift_in_point(&mut clip, 10_000.0, 500.0).is_some());
-        assert!(clip.end <= 500.0 + 1e-6);
-        assert!(clip.duration() <= MAX_CLIP_SECONDS + 1e-6);
+        let (_project, mut late) = clip();
+        assert!(shift_in_point(&mut late, 10_000.0, 500.0).is_some());
+        assert!(late.end <= 500.0 + 1e-6);
+        assert!(late.duration() <= MAX_CLIP_SECONDS + 1e-6);
 
         // No shift, or already at an edge: nothing to say.
-        assert!(shift_in_point(&mut clip, 0.0, 500.0).is_none());
-        assert!(shift_in_point(&mut clip, 10.0, 500.0).is_none());
+        assert!(shift_in_point(&mut late, 0.0, 500.0).is_none());
+        assert!(shift_in_point(&mut late, 10.0, 500.0).is_none());
     }
 }
