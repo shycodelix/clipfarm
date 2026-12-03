@@ -26,7 +26,7 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 
 ## Performance and media
 
-1. **Establish benchmark baselines.** Run `clipfarm profile-media` on representative short/long files and codecs; capture probe, first/middle/last seek and hardware/CPU context as CI artifacts. Set budgets only after collecting stable runner data.
+1. **Establish benchmark baselines.** CI now captures `profile-media` output and runner CPU context for repeatable synthetic 2-second/360p edge, 12-second/360p H.264, and 90-second/720p H.264 + MPEG-4 samples. These are initial references, not representative real-media performance or stable budgets; compare repeated runs and maintainer-provided media before setting thresholds.
 2. **Reduce preview process overhead.** If measurements show scrubbing is slow, evaluate a persistent FFmpeg decoder or bounded asynchronous preview queue. Preserve cancellation, prevent stale frames, cap memory, and keep export work responsive.
 3. **Continuous in-app playback.** Add silent or audio playback only after choosing a supported decoder/audio backend and validating licensing, packaging and platform behavior. The current preview is an exact still, not a player; the rendered preview opens in the system player.
 4. **Model-based subject tracking.** Select a redistributable face/person model, document its license and download/upgrade path, then compare its crops against the current motion/edge heuristic. Keep a no-model fallback and allow users to disable analysis.
@@ -61,8 +61,8 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 ## Developer experience
 
 1. **Single CI verification path.** Document canonical local commands and keep GitHub Actions authoritative for cross-platform formatting, linting, tests and builds.
-2. **Fast feedback.** Split quick unit/lint checks from slow binary-download and packaging jobs while preserving required dependencies and cache keys.
-3. **Test fixtures.** Add small deterministic media fixtures for codecs, short durations and seek edge cases; avoid checking in large licensed media.
+2. **Fast feedback.** Formatting/manifest validation, the Rust/CLI matrix, FFmpeg integration, synthetic profiling, and bundled-binary resolution now run as separate parallel CI jobs; installer packaging stays in the separate release workflow.
+3. **Test fixtures.** CI now generates deterministic 2-second and 12-second H.264 plus 90-second H.264/MPEG-4 profiling media, and the pipeline test creates its 36-second fixture at runtime; no large or licensed media is checked in. Add targeted cut-boundary fixtures when reproducible edge cases are found.
 4. **Command documentation.** Keep `clipfarm commands --json`, README examples and architecture docs synchronized as CLI options evolve.
 5. **Maintenance policy.** Review action versions, Rust MSRV, external binary licenses and pinned tool releases on a scheduled cadence.
 

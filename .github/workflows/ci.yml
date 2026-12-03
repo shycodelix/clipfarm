@@ -6,6 +6,23 @@ on:
   pull_request:
 
 jobs:
+  quality:
+    name: Formatting and manifest checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install Ruby for generated manifest parsing
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ruby
+      - name: Format
+        run: cargo fmt --check
+      - name: Release manifest generator
+        run: node scripts/test-write-release-manifests.mjs
+
   test:
     name: test (${{ matrix.os }})
     strategy:
@@ -17,13 +34,13 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
 
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libxkbcommon-dev libwayland-dev libx11-dev ruby
+          sudo apt-get install -y ffmpeg libxkbcommon-dev libwayland-dev libx11-dev
 
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
@@ -32,17 +49,12 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Format
-        run: cargo fmt --check
-
-      - name: Release manifest generator
-        run: node scripts/test-write-release-manifests.mjs
-
       - name: Clippy
         run: cargo clippy --workspace --all-targets
 
+      # The FFmpeg pipeline runs in its own Linux job below, alongside this matrix.
       - name: Unit tests
-        run: cargo test --workspace
+        run: cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports
 
       # Binary resolution is pure path logic: it needs no FFmpeg, only temp dirs.
       - name: Resolver tests
@@ -51,12 +63,6 @@ jobs:
       - name: Build desktop app
         run: cargo build -p clipfarm-app
 
-      - name: FFmpeg integration test (Linux)
-        if: runner.os == 'Linux'
-        env:
-          CLIPFARM_TEST_FFMPEG: /usr/bin/ffmpeg
-        run: cargo test -p clipfarm-core --test ffmpeg_pipeline -- --nocapture
-
       - name: CLI smoke test
         run: |
           cargo run -p clipfarm-cli -- doctor
@@ -64,7 +70,84 @@ jobs:
           cargo run -p clipfarm-cli -- projects --json
           cargo run -p clipfarm-cli -- models
           cargo run -p clipfarm-cli -- prune --dry-run
+          cargo run -p clipfarm-cli -- prune --older-than-days 30 --dry-run
           cargo run -p clipfarm-cli -- commands --json
+
+  ffmpeg-integration:
+    name: FFmpeg pipeline (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the end-to-end pipeline test
+        env:
+          CLIPFARM_TEST_FFMPEG: /usr/bin/ffmpeg
+        run: cargo test -p clipfarm-core --test ffmpeg_pipeline -- --nocapture
+
+  performance-baseline:
+    name: Synthetic media profile (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate reproducible media and capture profile
+        run: |
+          set -euo pipefail
+          mkdir -p target/profile-media
+          {
+            echo "runner: $RUNNER_OS $RUNNER_ARCH"
+            lscpu | grep -E 'Architecture:|CPU\(s\):|Model name:' || true
+            ffmpeg -version | head -n 1
+          } > target/profile-media/runner.txt
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=640x360:rate=30:duration=2' -an \
+            -c:v libx264 -preset ultrafast -crf 30 -pix_fmt yuv420p \
+            target/profile-media/edge-2s-360p-h264.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/edge-2s-360p-h264.mp4 --samples 3 \
+            | tee target/profile-media/edge-2s-360p-h264.txt
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=640x360:rate=30:duration=12' -an \
+            -c:v libx264 -preset ultrafast -crf 30 -pix_fmt yuv420p \
+            target/profile-media/short-360p-h264.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/short-360p-h264.mp4 --samples 3 \
+            | tee target/profile-media/short-360p-h264.txt
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=1280x720:rate=30:duration=90' -an \
+            -c:v libx264 -preset ultrafast -crf 30 -pix_fmt yuv420p \
+            target/profile-media/long-720p-h264.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-h264.mp4 --samples 5 \
+            | tee target/profile-media/long-720p-h264.txt
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=1280x720:rate=30:duration=90' -an \
+            -c:v mpeg4 -q:v 5 -pix_fmt yuv420p \
+            target/profile-media/long-720p-mpeg4.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-mpeg4.mp4 --samples 5 \
+            | tee target/profile-media/long-720p-mpeg4.txt
+      - name: Upload profile results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: synthetic-media-profile-${{ github.sha }}
+          path: target/profile-media/*.txt
+          if-no-files-found: warn
 
   # The zero-missing-FFmpeg contract, end to end: stage the real binaries the
   # installers ship, then make the app's own resolver find them next to the app.
