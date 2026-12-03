@@ -27,7 +27,7 @@ pub const DARK: Palette = Palette {
     card_alt: Color32::from_rgb(34, 37, 45),
     ink: Color32::from_rgb(242, 239, 233),
     muted: Color32::from_rgb(154, 160, 172),
-    faint: Color32::from_rgb(96, 101, 112),
+    faint: Color32::from_rgb(138, 144, 155),
     line: Color32::from_rgb(44, 48, 57),
     accent: Color32::from_rgb(255, 107, 74),
     accent_ink: Color32::from_rgb(26, 12, 8),
@@ -43,13 +43,70 @@ pub const LIGHT: Palette = Palette {
     card_alt: Color32::from_rgb(236, 231, 220),
     ink: Color32::from_rgb(26, 24, 22),
     muted: Color32::from_rgb(101, 96, 89),
-    faint: Color32::from_rgb(148, 141, 132),
+    faint: Color32::from_rgb(107, 102, 94),
     line: Color32::from_rgb(216, 209, 197),
-    accent: Color32::from_rgb(224, 76, 48),
+    accent: Color32::from_rgb(183, 54, 33),
     accent_ink: Color32::from_rgb(255, 250, 244),
-    mint: Color32::from_rgb(28, 122, 80),
-    amber: Color32::from_rgb(150, 96, 18),
+    mint: Color32::from_rgb(23, 110, 71),
+    amber: Color32::from_rgb(138, 84, 11),
 };
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::{Color32, DARK, LIGHT};
+
+    fn luminance(color: Color32) -> f64 {
+        fn linear(channel: u8) -> f64 {
+            let channel = f64::from(channel) / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        }
+
+        0.2126 * linear(color.r())
+            + 0.7152 * linear(color.g())
+            + 0.0722 * linear(color.b())
+    }
+
+    fn contrast(foreground: Color32, background: Color32) -> f64 {
+        let (lighter, darker) = {
+            let foreground = luminance(foreground);
+            let background = luminance(background);
+            if foreground > background {
+                (foreground, background)
+            } else {
+                (background, foreground)
+            }
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn palette_text_colors_meet_wcag_aa_on_surfaces() {
+        for palette in [DARK, LIGHT] {
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                for foreground in [
+                    palette.ink,
+                    palette.muted,
+                    palette.faint,
+                    palette.accent,
+                    palette.mint,
+                    palette.amber,
+                ] {
+                    let ratio = contrast(foreground, background);
+                    assert!(
+                        ratio >= 4.5,
+                        "contrast {ratio:.2}:1 for {foreground:?} on {background:?}"
+                    );
+                }
+            }
+            let ratio = contrast(palette.accent_ink, palette.accent);
+            assert!(ratio >= 4.5, "accent label contrast {ratio:.2}:1");
+        }
+    }
+}
 
 pub fn palette(dark: bool) -> Palette {
     if dark {

@@ -168,7 +168,7 @@ impl AppConfig {
 
     /// whisper.cpp has shipped under several executable names; all of them count.
     pub fn locate_whisper(&self) -> Lookup {
-        let mut lookup = binaries::locate("whisper-cli", self.whisper_cli.clone());
+        let lookup = binaries::locate("whisper-cli", self.whisper_cli.clone());
         if lookup.found.is_some() {
             return lookup;
         }

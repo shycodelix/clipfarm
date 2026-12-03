@@ -39,7 +39,7 @@ jobs:
         run: cargo clippy --workspace --all-targets
 
       - name: Unit tests
-        run: cargo test --workspace --lib
+        run: cargo test --workspace
 
       # Binary resolution is pure path logic: it needs no FFmpeg, only temp dirs.
       - name: Resolver tests

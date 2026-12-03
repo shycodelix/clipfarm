@@ -125,7 +125,7 @@ pub fn thumbnail(tools: &Tools, input: &Path, at: f64, out: &Path) -> Result<Pat
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let status = Command::new(&tools.ffmpeg)
+    let mut child = Command::new(&tools.ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-y", "-ss"])
         .arg(format!("{:.3}", at.max(0.0)))
         .arg("-i")
