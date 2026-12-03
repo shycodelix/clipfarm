@@ -210,6 +210,7 @@ pub fn run_ffmpeg_with_progress(
     total_seconds: f64,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<()> {
+    crate::cancel::check()?;
     let mut command = Command::new(&tools.ffmpeg);
     command
         .args([
@@ -233,6 +234,12 @@ pub fn run_ffmpeg_with_progress(
     let total = total_seconds.max(0.1);
     let mut last_message = String::new();
     for line in reader.lines().map_while(Result::ok) {
+        if crate::cancel::is_cancelled() {
+            // A stop has to end the child: FFmpeg owns the pipe this loop reads.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::cancel::Cancelled.into());
+        }
         if let Some(seconds) = parse_progress_seconds(&line) {
             let fraction = (seconds / total).clamp(0.0, 0.999) as f32;
             progress(fraction, &last_message);

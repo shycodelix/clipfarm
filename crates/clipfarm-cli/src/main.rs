@@ -161,6 +161,12 @@ enum Command {
         /// Only clips with this status: planned, kept, rejected or exported.
         #[arg(long)]
         only: Option<String>,
+        /// Write into this folder instead of the project's export folder.
+        #[arg(long, value_name = "DIR")]
+        out: Option<String>,
+        /// Order the batch, default is the plan order.
+        #[arg(long, value_enum, default_value_t = ClipSortArg::Plan)]
+        sort: ClipSortArg,
         /// Print one JSON object instead of the per-clip lines.
         #[arg(long)]
         json: bool,
@@ -533,6 +539,8 @@ fn run() -> Result<()> {
             search,
             unexported,
             only,
+            out,
+            sort,
             json,
         } => {
             let tools = Tools::discover(&config)?;
@@ -543,13 +551,8 @@ fn run() -> Result<()> {
             } else {
                 ExportKind::Rendered
             };
-            let indices = listing_filter(
-                search.as_deref(),
-                unexported,
-                only_status,
-                ClipSortArg::Plan,
-            )
-            .order(&project.clips);
+            let filter = listing_filter(search.as_deref(), unexported, only_status, sort);
+            let indices = filter.order(&project.clips);
             if indices.is_empty() {
                 println!(
                     "\n  No clip matches that. {} clips in the project.\n",
@@ -557,12 +560,14 @@ fn run() -> Result<()> {
                 );
                 return Ok(());
             }
-            let report = clipfarm_core::export_batch(
+            let out_dir: Option<&std::path::Path> = out.as_deref().map(std::path::Path::new);
+            let report = clipfarm_core::export_batch_in(
                 &tools,
                 &mut project,
                 &indices,
                 kind,
                 quality.into(),
+                out_dir,
                 &mut |fraction, message| progress("export", fraction, message),
             )?;
             if json {
@@ -1352,6 +1357,7 @@ fn commands(json: bool) -> Result<()> {
 
 fn list_projects(json: bool) -> Result<()> {
     let projects = project::list_projects()?;
+    note_unreadable(&project::unreadable_projects());
     if json {
         println!("{}", serde_json::to_string_pretty(&projects)?);
         return Ok(());
@@ -1381,6 +1387,22 @@ fn list_projects(json: bool) -> Result<()> {
     }
     println!();
     Ok(())
+}
+
+/// A damaged project file must not disappear silently: `list_projects` skips it
+/// so the rest of the shelf still lists, and this says which file was skipped.
+fn note_unreadable(paths: &[std::path::PathBuf]) {
+    if paths.is_empty() {
+        return;
+    }
+    eprintln!(
+        "\n  ⚠ {} project file(s) could not be read and were skipped:",
+        paths.len()
+    );
+    for (path, reason) in paths {
+        eprintln!("    {} — {reason}", path.display());
+    }
+    eprintln!("  clipfarm never deletes a project; move the file aside to clear this.\n");
 }
 
 fn print_clips(project: &Project) {

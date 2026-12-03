@@ -46,6 +46,7 @@ pub fn detect(tools: &Tools, input: &Path, options: &VadOptions) -> Result<Vec<S
     if !input.is_file() {
         return Err(anyhow!("Media file not found: {}", input.display()));
     }
+    crate::cancel::check()?;
     let mut child = Command::new(&tools.ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(input)
@@ -84,6 +85,12 @@ pub fn detect(tools: &Tools, input: &Path, options: &VadOptions) -> Result<Vec<S
     let mut frame_index = 0usize;
 
     loop {
+        if crate::cancel::is_cancelled() {
+            // Stopping means ending FFmpeg: it owns the pipe this loop reads.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::cancel::Cancelled.into());
+        }
         let read = stdout.read(&mut buffer)?;
         if read == 0 {
             break;

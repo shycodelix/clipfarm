@@ -17,7 +17,7 @@ pub const SHORTCUTS: [(&str, &str); 13] = [
     ("⌘/Ctrl + 1…4", "switch rooms"),
     ("⌘/Ctrl + E", "render the selected clip"),
     ("⌘/Ctrl + N", "start a new harvest"),
-    ("Esc", "dismiss the toast or an overlay"),
+    ("Esc", "stop the running job, or dismiss the toast"),
 ];
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use clipfarm_core::analyze::AnalyzeOptions;
+use clipfarm_core::cancel;
 use clipfarm_core::export::{ExportOptions, ExportOutcome, Quality};
 use clipfarm_core::model::{
     Clip, ClipStatus, ExportKind, Niche, Platform, Project, MAX_CLIP_SECONDS,
@@ -873,6 +874,14 @@ impl ClipfarmApp {
                     finished = true;
                 }
                 JobEvent::Failed(error) => {
+                    if cancel::says_cancelled(&error) {
+                        // A stop the user asked for is not a failure to report,
+                        // and it stops the rest of the queue with it.
+                        self.harvest_queue.clear();
+                        self.toast("Stopped. Exports already written are kept.", false);
+                        finished = true;
+                        continue;
+                    }
                     advance_queue = self
                         .job
                         .as_ref()
@@ -901,6 +910,8 @@ impl ClipfarmApp {
         if finished {
             self.job = None;
             self.rx = None;
+            // A stop covers one job only: the next one starts uncancelled.
+            cancel::reset();
             if advance_queue && !self.harvest_queue.is_empty() {
                 self.start_next_harvest();
             }
@@ -3779,6 +3790,12 @@ impl ClipfarmApp {
                         .monospace()
                         .color(p.faint),
                 );
+                ui.add_space(8.0);
+                if cancel::is_cancelled() {
+                    ui.label(RichText::new("stopping…").size(10.5).color(p.amber));
+                } else if theme::quiet(ui, p, "Stop").clicked() {
+                    cancel::request();
+                }
             }
             ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(toast) = self.toasts.last() {
@@ -3986,8 +4003,15 @@ impl eframe::App for ClipfarmApp {
                 self.start_export(ExportKind::Rendered);
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !self.palette_open {
-                self.toasts.clear();
-                self.help_open = false;
+                if self.help_open {
+                    self.help_open = false;
+                } else if self.job.is_some() {
+                    // A job in progress is the loudest thing on screen, so Esc
+                    // stops it before it bothers with a toast.
+                    cancel::request();
+                } else {
+                    self.toasts.clear();
+                }
             }
         }
 

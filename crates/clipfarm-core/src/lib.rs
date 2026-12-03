@@ -8,6 +8,7 @@
 
 pub mod analyze;
 pub mod binaries;
+pub mod cancel;
 pub mod captions;
 pub mod config;
 pub mod export;
@@ -34,8 +35,9 @@ pub mod view;
 pub use analyze::{plan_clips, AnalyzeOptions, PlanOutcome};
 pub use config::AppConfig;
 pub use export::{
-    export_all, export_batch, export_clip, export_indices, preview_frame, preview_strip,
-    sidecar_subtitles, BatchReport, ExportOptions, ExportOutcome, Quality,
+    export_all, export_all_in, export_batch, export_batch_in, export_clip, export_indices,
+    export_indices_in, preview_frame, preview_strip, sidecar_subtitles, BatchReport, ExportOptions,
+    ExportOutcome, Quality,
 };
 pub use model::{
     Caption, CaptionStyle, Clip, ClipSettings, ExportKind, MediaInfo, Niche, Platform, Project,

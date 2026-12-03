@@ -88,6 +88,7 @@ pub fn export_clip(
     options: &ExportOptions,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<ExportOutcome> {
+    crate::cancel::check()?;
     clip.validate_duration()?;
     if clip.duration() > MAX_CLIP_SECONDS + 1e-6 {
         return Err(anyhow!("Refusing to export more than 60 seconds."));
@@ -453,11 +454,24 @@ pub fn export_all(
     quality: Quality,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<Vec<ExportOutcome>> {
+    export_all_in(tools, project, kind, quality, None, progress)
+}
+
+/// The same pass, but into a folder the caller chose instead of the project's
+/// export folder. `clipfarm export-all --out` uses it; the app passes `None`.
+pub fn export_all_in(
+    tools: &Tools,
+    project: &mut Project,
+    kind: ExportKind,
+    quality: Quality,
+    dir: Option<&Path>,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<Vec<ExportOutcome>> {
     let indices: Vec<usize> = (0..project.clips.len()).collect();
     if indices.is_empty() {
         return Err(anyhow!("This project has no clips yet."));
     }
-    export_indices(tools, project, &indices, kind, quality, progress)
+    export_indices_in(tools, project, &indices, kind, quality, dir, progress)
 }
 
 /// Export the given plan indices, in order, saving after each clip so a failure
@@ -471,16 +485,33 @@ pub fn export_indices(
     quality: Quality,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<Vec<ExportOutcome>> {
+    export_indices_in(tools, project, indices, kind, quality, None, progress)
+}
+
+/// [`export_indices`] with an optional output folder.
+pub fn export_indices_in(
+    tools: &Tools,
+    project: &mut Project,
+    indices: &[usize],
+    kind: ExportKind,
+    quality: Quality,
+    dir: Option<&Path>,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<Vec<ExportOutcome>> {
     let total = indices.len();
     if total == 0 {
         return Err(anyhow!("Nothing to export."));
     }
+    if let Some(dir) = dir {
+        std::fs::create_dir_all(dir)?;
+    }
     let mut outcomes = Vec::new();
     for (position, index) in indices.iter().enumerate() {
+        crate::cancel::check()?;
         let Some(clip) = project.clips.get(*index).cloned() else {
             continue;
         };
-        let output = crate::pipeline::export_path(project, &clip, *index, kind);
+        let output = export_output(project, &clip, *index, kind, dir);
         let options = ExportOptions {
             kind,
             output,
@@ -551,12 +582,34 @@ pub fn export_batch(
     quality: Quality,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<BatchReport> {
+    export_batch_in(tools, project, indices, kind, quality, None, progress)
+}
+
+/// [`export_batch`] with an optional output folder.
+pub fn export_batch_in(
+    tools: &Tools,
+    project: &mut Project,
+    indices: &[usize],
+    kind: ExportKind,
+    quality: Quality,
+    dir: Option<&Path>,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<BatchReport> {
     let total = indices.len();
     if total == 0 {
         return Err(anyhow!("Nothing to export."));
     }
+    if let Some(dir) = dir {
+        std::fs::create_dir_all(dir)?;
+    }
     let mut report = BatchReport::default();
     for (position, index) in indices.iter().enumerate() {
+        if crate::cancel::is_cancelled() {
+            // A stop between clips is honest: what landed is recorded, the rest
+            // is simply not exported yet.
+            progress(position as f32 / total as f32, "stopping after this clip");
+            break;
+        }
         let overall = |fraction: f32| (position as f32 + fraction) / total as f32;
         let Some(clip) = project.clips.get(*index).cloned() else {
             report
@@ -564,7 +617,7 @@ pub fn export_batch(
                 .push((*index, "the clip disappeared mid-export".to_string()));
             continue;
         };
-        let output = crate::pipeline::export_path(project, &clip, *index, kind);
+        let output = export_output(project, &clip, *index, kind, dir);
         let options = ExportOptions {
             kind,
             output,
@@ -579,6 +632,11 @@ pub fn export_batch(
                 report.outcomes.push(outcome);
             }
             Err(error) => {
+                if crate::cancel::is_cancel(&error) {
+                    // A stopped clip is not a broken one; leave the rest alone.
+                    progress(overall(1.0), "stopped");
+                    break;
+                }
                 progress(overall(1.0), &format!("clip {} failed", index + 1));
                 report.failures.push((*index, format!("{error:#}")));
             }
@@ -609,12 +667,32 @@ pub fn preview_strip(
     std::fs::create_dir_all(directory)?;
     let mut paths = Vec::with_capacity(count);
     for index in 0..count {
+        crate::cancel::check()?;
         let offset = at_seconds + index as f64 * STRIP_STEP_SECONDS;
         let path = directory.join(format!("{short}-strip-{index}.png"));
         preview_frame(tools, project, clip, offset, &path)?;
         paths.push(path);
     }
     Ok(paths)
+}
+
+/// Where one export lands: the project's export folder, or the folder a caller
+/// chose. The file name is always the plan-order one, so two runs agree.
+fn export_output(
+    project: &Project,
+    clip: &Clip,
+    index: usize,
+    kind: ExportKind,
+    dir: Option<&Path>,
+) -> PathBuf {
+    let default = crate::pipeline::export_path(project, clip, index, kind);
+    match dir {
+        Some(dir) => match default.file_name() {
+            Some(name) => dir.join(name),
+            None => default,
+        },
+        None => default,
+    }
 }
 
 #[cfg(test)]

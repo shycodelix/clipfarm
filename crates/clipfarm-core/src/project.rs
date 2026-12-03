@@ -120,8 +120,11 @@ pub fn load_project(selector: &str) -> Result<Project> {
                 .find(|summary| summary.name.eq_ignore_ascii_case(selector))
         })
     {
-        let text = std::fs::read_to_string(project_path(summary.id))?;
-        return Ok(serde_json::from_str(&text)?);
+        let path = project_path(summary.id);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("Could not read {}", path.display()))?;
+        return serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a clipfarm project", path.display()));
     }
     Err(anyhow!(
         "No project matches `{selector}`. Try `clipfarm projects`."
@@ -172,6 +175,33 @@ pub fn list_projects() -> Result<Vec<ProjectSummary>> {
     }
     summaries.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     Ok(summaries)
+}
+
+/// Project files that could not be read, with the reason. `list_projects` skips
+/// them so one damaged file cannot hide the rest of the shelf; this is how that
+/// skip gets reported instead of staying invisible.
+pub fn unreadable_projects() -> Vec<(PathBuf, String)> {
+    let dir = projects_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut broken = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let reason = match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<Project>(&text) {
+                Ok(_) => continue,
+                Err(error) => error.to_string(),
+            },
+            Err(error) => error.to_string(),
+        };
+        broken.push((path, reason));
+    }
+    broken.sort();
+    broken
 }
 
 pub fn delete_project(id: Uuid) -> Result<()> {
@@ -268,6 +298,23 @@ mod tests {
 
     fn clone_clip_settings_defaults() -> bool {
         ClipSettings::default().vertical
+    }
+
+    #[test]
+    fn a_damaged_project_file_is_reported_rather_than_hidden() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let unique = format!("/tmp/clipfarm-test-{}", Uuid::new_v4());
+        std::env::set_var("CLIPFARM_HOME", &unique);
+        std::fs::create_dir_all(projects_dir()).expect("projects dir");
+        let broken = projects_dir().join(format!("{}.json", Uuid::new_v4()));
+        std::fs::write(&broken, "{ not a project").expect("write");
+        assert!(list_projects().expect("list").is_empty());
+        let reported = unreadable_projects();
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].0, broken);
+        assert!(!reported[0].1.is_empty());
+        std::env::remove_var("CLIPFARM_HOME");
+        std::fs::remove_dir_all(unique).ok();
     }
 
     #[test]

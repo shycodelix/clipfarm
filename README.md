@@ -136,6 +136,7 @@ cargo run --release -p clipfarm-cli -- export <project-id> 1
 # Every clip in one go, or just the ones a search picks
 cargo run --release -p clipfarm-cli -- export-all <project-id>
 cargo run --release -p clipfarm-cli -- export-all <project-id> --search "mara" --unexported
+cargo run --release -p clipfarm-cli -- export-all <project-id> --sort hook --out ~/Desktop/shorts
 cargo run --release -p clipfarm-cli -- export-all <project-id> --json
 cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
 
@@ -210,8 +211,11 @@ Paths are read from the text field; drag-and-drop works on the farm screen. The 
 is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`R` and
 `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`,
 `⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Alt+↑/↓` to reorder the plan,
-`Esc`), and the light/dark room switch or system-following preference is remembered
-in `config.json`. The selected export quality is saved there too.
+`Esc` to stop the running job or dismiss an overlay), and the light/dark room switch
+or system-following preference is remembered in `config.json`. The selected export
+quality is saved there too. A job also stops from the **Stop** button in the bottom
+bar: the engine kills its FFmpeg/yt-dlp child at the next checkpoint, a batch stops
+between clips rather than mid-file, and exports already written stay on disk.
 
 ## Install
 

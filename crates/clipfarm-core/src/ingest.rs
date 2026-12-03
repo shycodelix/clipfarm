@@ -58,6 +58,7 @@ pub fn ingest_url(
             "yt-dlp is not installed. Install it (pipx install yt-dlp) or drop a local file instead."
         )
     })?;
+    crate::cancel::check()?;
     ensure_dir(destination)?;
     let title_file = destination.join("title.txt");
     let _ = std::fs::remove_file(&title_file);
@@ -103,6 +104,13 @@ pub fn ingest_url(
 
     let percent = regex::Regex::new(r"(\d{1,3}(?:\.\d+)?)%").expect("static regex");
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if crate::cancel::is_cancelled() {
+            // yt-dlp keeps downloading until it is told otherwise; a killed
+            // download leaves a `.part` file the next run replaces.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::cancel::Cancelled.into());
+        }
         if let Some(capture) = percent.captures(&line) {
             if let Some(value) = capture
                 .get(1)
@@ -190,6 +198,7 @@ pub fn ingest_any(
     destination: &Path,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<IngestResult> {
+    crate::cancel::check()?;
     if is_url(input) {
         ingest_url(tools, input, destination, progress)
     } else {

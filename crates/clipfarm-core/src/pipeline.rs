@@ -28,6 +28,7 @@ pub fn create_project(
     platform: Platform,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<Project> {
+    crate::cancel::check()?;
     let mut project = new_project("Untitled harvest", niche, platform, None, None);
     let destination = project_media_dir(project.id);
     let ingested = ingest_any(tools, input, &destination, progress)?;
@@ -70,10 +71,13 @@ pub fn analyze(
     };
 
     let mut warnings = Vec::new();
+    crate::cancel::check()?;
     progress(0.04, "listening for the good parts");
     let speech: Vec<SpeechSegment> = if media_info.has_audio {
         match vad::detect(tools, &source, &VadOptions::default()) {
             Ok(segments) => segments,
+            // A stop is not a warning to work around.
+            Err(error) if crate::cancel::is_cancel(&error) => return Err(error),
             Err(error) => {
                 warnings.push(format!("VAD failed, using fixed windows: {error}"));
                 Vec::new()
@@ -89,6 +93,7 @@ pub fn analyze(
     } else {
         progress(0.22, &format!("found {} stretches of speech", speech.len()));
     }
+    crate::cancel::check()?;
 
     let mut transcribed = false;
     if media_info.has_audio && tools.whisper_ready() {
@@ -112,6 +117,7 @@ pub fn analyze(
     }
 
     progress(0.74, "picking hooks");
+    crate::cancel::check()?;
     let mut plan_progress = |fraction: f32, message: &str| {
         progress(0.74 + fraction * 0.18, message);
     };
@@ -123,8 +129,10 @@ pub fn analyze(
     project.updated_at = chrono::Utc::now();
 
     progress(0.92, "stealing thumbnails");
+    crate::cancel::check()?;
     let thumbnail_dir = project_media_dir(project.id).join("thumbs");
     for clip in &mut project.clips {
+        crate::cancel::check()?;
         let at = clip.start + (clip.duration() * 0.25).min(2.5);
         let path = thumbnail_dir.join(format!("{}.jpg", clip.id));
         if media::thumbnail(tools, &source, at, &path).is_ok() {

@@ -29,6 +29,7 @@ progress through a callback.
 | `model` | `Project`, `Clip`, `Word`, `Caption`, enums, the 60s constant and invariants |
 | `project` | data directory, atomic JSON save/load, listing, export folders |
 | `binaries` | the one resolver: override → bundled copy → `<data>/bin` → `PATH`, with the candidate list kept for diagnostics |
+| `cancel` | the one stop flag: `request`/`reset`/`is_cancelled`/`check` and the `Cancelled` error a stopped job returns |
 | `config` | `config.json`, env overrides, loopback check for the LLM; delegates every tool path to `binaries` |
 | `tools` | discovery and health of FFmpeg/ffprobe/yt-dlp/whisper/Ollama, encoder and libass probing, the `check_runtime_dependencies` preflight report |
 | `media` | ffprobe normalization, thumbnails, smart-frame heuristic, FFmpeg progress runner |
@@ -143,8 +144,12 @@ The UI runs one media job at a time and sends `JobEvent::{Progress, Harvest,
 Exported, Failed}` over an `mpsc` channel. Queued harvests start sequentially after the
 current harvest completes; dependency preflight/rechecks use a separate worker channel.
 FFmpeg progress is parsed from `-progress pipe:1` (`out_time_us` and `speed`).
-In-app cancellation is not exposed in v0.2; the UI stays responsive and the job bar is
-honest about progress.
+Cancellation is cooperative and process-wide: `cancel::request()` flips one flag, and
+the running loop (FFmpeg progress, the VAD audio pipe, the yt-dlp download, the export
+batch) notices it at its next checkpoint, kills the child process and returns
+`cancel::Cancelled`. The UI reports that as "Stopped" rather than a failure, drops the
+rest of the harvest queue, and resets the flag before the next job. A batch stops
+between clips, so files already written stay referenced in the project.
 
 ## Extension points
 
