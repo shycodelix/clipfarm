@@ -815,9 +815,7 @@ fn temp_work_dirs_before(cutoff: Option<SystemTime>) -> Vec<std::path::PathBuf> 
             if is_temp_work_dir_name(name)
                 && metadata.is_dir()
                 && cutoff.map_or(true, |cutoff| {
-                    metadata
-                        .modified()
-                        .is_ok_and(|modified| modified <= cutoff)
+                    metadata.modified().is_ok_and(|modified| modified <= cutoff)
                 })
             {
                 dirs.push(path);

@@ -460,10 +460,14 @@ mod tests {
     #[test]
     fn feed_identity_keeps_the_host_and_drops_credentials_and_path() {
         assert_eq!(
-            feed_identity("https://creator:secret@example.com:8443/profiles?token=private").unwrap(),
+            feed_identity("https://creator:secret@example.com:8443/profiles?token=private")
+                .unwrap(),
             "example.com:8443"
         );
-        assert_eq!(feed_identity("HTTPS://example.com/trends.json").unwrap(), "example.com");
+        assert_eq!(
+            feed_identity("HTTPS://example.com/trends.json").unwrap(),
+            "example.com"
+        );
     }
 
     #[test]
