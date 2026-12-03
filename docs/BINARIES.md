@@ -17,6 +17,7 @@ installer                        deb / NSIS exe / dmg
         │
         ▼
 crates/clipfarm-core/src/binaries.rs   override → bundled → <data>/bin → PATH
+                                      yt-dlp: override → update → bundled → PATH
         │
         ├── crates/clipfarm-core/src/tools.rs   check_runtime_dependencies()
         ├── clipfarm doctor [--json]
@@ -142,7 +143,7 @@ present. A release cannot be published with a broken bundle.
 ## 4. Resolution at runtime
 
 `crates/clipfarm-core/src/binaries.rs` is the only place a tool path is decided.
-Every tool, in this order:
+For most tools, lookup order is:
 
 1. **Explicit override** — `CLIPFARM_FFMPEG`, `CLIPFARM_FFPROBE`,
    `CLIPFARM_YTDLP`, `CLIPFARM_WHISPER`, `CLIPFARM_OLLAMA` (the `…_PATH` spelling
@@ -152,6 +153,10 @@ Every tool, in this order:
    Linux: the install directory, then `binaries/` and `bin/` inside it.
 3. **Managed sidecar** — `<data>/bin`.
 4. **`PATH`**.
+
+`yt-dlp` checks an explicit override, then the verified update in `<data>/bin`,
+then its bundled copy and `PATH`. This lets `clipfarm update-ytdlp` update a native
+installation without replacing or modifying installer-owned files.
 
 The bundled directory is *scanned*, not guessed: any file named `ffmpeg` or
 starting with `ffmpeg-`/`ffmpeg_` counts. A new target triple, a renamed asset or
@@ -225,8 +230,8 @@ release's `SHA2-256SUMS`, downloads the bytes and compares them with
 `updates::sha256` (the hash is computed in-tree: one text file and one binary, no
 cryptography dependency). A platform with no standalone build, a release with no
 checksum line, or a mismatch is refused and nothing is written. The verified copy
-goes into `<data>/bin`, which the resolver checks before `PATH`, and is run once
-so a broken download cannot become the tool clipfarm uses.
+goes into `<data>/bin`, which the `yt-dlp` resolver checks before the installer-bundled
+copy and `PATH`, and is run once so a broken download cannot become the tool clipfarm uses.
 
 `clipfarm prune` deletes previews and `clipfarm-<uuid>` work folders (projects,
 downloaded media and exports stay); `--dry-run` only reports what it would reclaim.

@@ -14,7 +14,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -34,6 +34,9 @@ jobs:
 
       - name: Format
         run: cargo fmt --check
+
+      - name: Release manifest generator
+        run: node scripts/test-write-release-manifests.mjs
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets
@@ -69,14 +72,14 @@ jobs:
     name: bundled binaries (linux x86_64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       # The archive cache is keyed on the manifest: a bump re-downloads, and an
       # unchanged pin stops paying for the ~150 MB on every run.
       - name: Cache the downloaded binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .cache/binaries
           key: clipfarm-binaries-${{ hashFiles('scripts/binaries.manifest.json') }}

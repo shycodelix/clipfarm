@@ -9,10 +9,11 @@
 | Linux (x64, arm64) | egui/eframe, X11/Wayland, GL | `.deb`, `.AppImage` | FFmpeg, ffprobe, yt-dlp bundled; `libxkbcommon`, Wayland/X11 libs for the window |
 
 clipfarm bundles **FFmpeg, ffprobe and yt-dlp** inside the Linux, Windows and macOS
-installers (as external binaries shipped by cargo-packager), and resolves the bundled
-copy before `<data>/bin`, an explicit config path or `PATH`. The app still diagnoses
-missing or misconfigured tools in **Tuning** and with `clipfarm doctor`, which now also
-works when nothing is installed. The staging, packaging and resolution contract is in
+installers (as external binaries shipped by cargo-packager). Most tools resolve explicit
+config overrides, then the bundled copy, `<data>/bin` and `PATH`; a verified yt-dlp update
+in `<data>/bin` takes precedence over its bundle. The app still diagnoses missing or
+misconfigured tools in **Tuning** and with `clipfarm doctor`, which also works when nothing
+is installed. The staging, packaging and resolution contract is in
 [BINARIES.md](BINARIES.md).
 
 **What is bundled:**
@@ -100,9 +101,10 @@ placement details are in the macOS DMG and Windows installer sections below.
 ### Windows installer (NSIS)
 
 The Windows package is an NSIS installer produced by cargo-packager. The app bundle, CLI
-binary, shortcuts and an uninstaller are all configured in
-`crates/clipfarm-app/Cargo.toml` under `[package.metadata.packager]` and the NSIS profile
-`crates/clipfarm-app/nsis.toml`.
+binary, shortcuts and per-user install mode are configured in
+`crates/clipfarm-app/Cargo.toml` under `[package.metadata.packager]`. The release workflow
+smoke-installs the generated installer, runs the installed CLI's bundled-tool check, then
+silently uninstalls it.
 
 Current Windows behavior (tuned for a self-contained, user-scoped install):
 
@@ -116,6 +118,10 @@ Current Windows behavior (tuned for a self-contained, user-scoped install):
   to run from the shortcut, the Start menu, or the install directory.
 - **Uninstaller:** the NSIS install registers an entry in Add/Remove programs and an
   uninstaller that removes the app, CLI, shortcuts and install directory when invoked.
+- **WinGet:** a versioned, hash-pinned manifest is checked in at
+  `packaging/winget/` for v0.2.1. Each tagged release also emits fresh WinGet manifest
+  files from the packaged installer; submission to the community `winget-pkgs` source is
+  still a maintainer action, so the package is not yet discoverable with `winget install`.
 
 ### macOS DMG
 
@@ -125,10 +131,12 @@ available on PATH on macOS you can either:
 
 - add a post-install script to the DMG that symlinks or copies the CLI into a PATH
   location chosen by the user, or
-- ship a separate Homebrew/Linuxbrew-style formula (planned, not yet published).
+- install the release's generated Homebrew Cask in a tap.
 
-Until that is added, the macOS route gives you the desktop app; the CLI is available from
-the app bundle's `clipfarm` binary or from a source/build checkout.
+The release workflow emits a hash-pinned Cask file only when both Apple-silicon and Intel
+DMGs are present. The current `v0.2.1` release has no DMG, so it cannot yet supply a usable
+Cask. A Homebrew tap still needs to be created and the generated Cask submitted there; no
+separate tap repository or third-party package listing is created automatically.
 
 ### Linux `.deb`
 
@@ -148,8 +156,10 @@ owner field is six digits. If your build container uses an oversized UID, packag
 ### Versioning
 
 Package version is derived from the git tag in CI (`v0.2.0` -> `0.2.0`) so the installer
-version matches the release. On `workflow_dispatch` from `main` (no tag) the version is
-`0.0.0-dev` and you should push a tag to publish real release artifacts. Local builds use
+version matches the release. On `workflow_dispatch`, leave `release_version` blank for
+`0.0.0-dev` artifacts, or enter a version such as `0.2.2` to build and publish that
+version from the selected ref. The release workflow creates the matching `v0.2.2` tag when
+needed and attaches installers plus hash-pinned package-manager manifests. Local builds use
 whatever `CARGO_PACKAGER_VERSION` you set, or fall back to the workspace version.
 
 ### Signing, notarization and distribution
@@ -181,10 +191,12 @@ so a release log says exactly how an installer was signed.
 ### CI workflow
 
 The release workflow in `.github/workflows/release.yml` runs on any tag matching `v*` and
-on `workflow_dispatch`. For each platform/target/format in the matrix it:
+on `workflow_dispatch`. Leave its `release_version` input blank for development artifacts,
+or supply a version such as `0.2.2` to publish the selected ref as `v0.2.2`. For each
+platform/target/format in the matrix it:
 
 1. checks out the repo,
-2. installs the Rust toolchain for that target,
+2. installs the Rust toolchain, `cargo-packager`, and NSIS on Windows,
 3. installs platform prerequisites (windowing libs; no system FFmpeg on purpose),
 4. builds `clipfarm-cli` and `clipfarm-app` in release mode for the target,
 5. stages and verifies the bundled runtime binaries with
@@ -193,16 +205,20 @@ on `workflow_dispatch`. For each platform/target/format in the matrix it:
    fails the release unless every required tool resolves as `bundled` with `libass`,
 7. runs `cargo packager` for the chosen format into `dist/`, with the binaries and the
    licence notices in the generated `Packager.toml`,
-8. uploads `dist/` as a workflow artifact named `clipfarm-<format>-<target>`.
+8. smoke-installs the Windows NSIS package, checks the installed CLI finds the bundled tools,
+   and verifies silent uninstall,
+9. uploads `dist/` as a workflow artifact named `clipfarm-<format>-<target>`. The tagged
+   release then receives hash-pinned WinGet manifests and, when both DMGs exist, a Homebrew
+   Cask file.
 
 The macOS legs are marked `optional` in the matrix: they build and attach when a macOS
 runner is available, and an unavailable runner no longer blocks the Windows and Linux
 installers or the release itself.
 
-When the trigger is a tag, the `attach` job downloads all installer artifacts, flattens
-them into a single directory, and attaches every file to the GitHub Release. Artifacts are
-also downloadable from the Actions run for any run, including `workflow_dispatch` builds
-from `main`.
+For a tag run or a versioned `workflow_dispatch`, the `attach` job downloads all installer
+artifacts, flattens them into one directory, generates manifests from the packaged files,
+and creates or updates the matching GitHub Release. Development-only dispatches publish
+workflow artifacts without creating a release.
 
 
 ### Verification status

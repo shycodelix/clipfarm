@@ -117,7 +117,7 @@ enum JobEvent {
         cancelled: bool,
         kind: ExportKind,
     },
-    Frame(Box<(Uuid, PathBuf)>),
+    Frame(Box<(Uuid, f32, PathBuf, bool)>),
     Strip(Box<(Uuid, Vec<PathBuf>)>),
     Done(String),
     Failed(String),
@@ -189,6 +189,8 @@ pub struct ClipfarmApp {
     frame_at: HashMap<Uuid, f32>,
     frame_previews: HashMap<Uuid, TextureHandle>,
     frame_strips: HashMap<Uuid, Vec<TextureHandle>>,
+    frame_preview_due: Option<(Uuid, Instant)>,
+    frame_scrub_dragging: bool,
     /// Search, switches and order for the clips room.
     clip_filter: ClipFilter,
     compare_clip: Option<Uuid>,
@@ -252,6 +254,8 @@ impl ClipfarmApp {
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
+            frame_preview_due: None,
+            frame_scrub_dragging: false,
             clip_filter: ClipFilter::default(),
             compare_clip: None,
             trim_drag_undo: false,
@@ -843,22 +847,36 @@ impl ClipfarmApp {
                     finished = true;
                 }
                 JobEvent::Frame(payload) => {
-                    let (clip_id, path) = *payload;
-                    match image::open(&path) {
-                        Ok(dynamic) => {
-                            let rgba = dynamic.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-                            let texture = ctx.load_texture(
-                                format!("frame-{clip_id}"),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            );
-                            self.frame_previews.insert(clip_id, texture);
-                            self.toast("Frame grabbed. Check the cut, not the vibes.", true);
-                        }
-                        Err(error) => {
-                            self.toast(format!("Could not read {}: {error}", path.display()), false)
+                    let (clip_id, at, path, notify) = *payload;
+                    let selected_id = self
+                        .project
+                        .as_ref()
+                        .and_then(|project| project.clips.get(self.selected))
+                        .map(|clip| clip.id);
+                    let selected_at = self.frame_at.get(&clip_id).copied().unwrap_or(0.0);
+                    if selected_id == Some(clip_id) && (selected_at - at).abs() < 0.001 {
+                        match image::open(&path) {
+                            Ok(dynamic) => {
+                                let rgba = dynamic.to_rgba8();
+                                let size = [rgba.width() as usize, rgba.height() as usize];
+                                let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                                let texture = ctx.load_texture(
+                                    format!("frame-{clip_id}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                self.frame_previews.insert(clip_id, texture);
+                                if notify {
+                                    self.toast(
+                                        "Frame grabbed. Check the cut, not the vibes.",
+                                        true,
+                                    );
+                                }
+                            }
+                            Err(error) => self.toast(
+                                format!("Could not read {}: {error}", path.display()),
+                                false,
+                            ),
                         }
                     }
                     finished = true;
@@ -955,6 +973,8 @@ impl ClipfarmApp {
                 self.thumbnails.clear();
                 self.frame_previews.clear();
                 self.frame_strips.clear();
+                self.frame_preview_due = None;
+                self.frame_scrub_dragging = false;
                 self.warnings.clear();
                 self.refine_log.clear();
                 self.load_filter(id);
@@ -971,6 +991,8 @@ impl ClipfarmApp {
             self.selected = index;
             self.frame_previews.clear();
             self.frame_strips.clear();
+            self.frame_preview_due = None;
+            self.frame_scrub_dragging = false;
             if self
                 .project
                 .as_ref()
@@ -2239,17 +2261,25 @@ impl ClipfarmApp {
                                 trim_drag_active |= in_response.dragged() || out_response.dragged();
                                 ui.add_space(6.0);
                                 let frame_at = self.frame_at.entry(clip.id).or_insert(0.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Frame").size(10.5).color(p.faint));
-                                    ui.add(
-                                        egui::Slider::new(
-                                            frame_at,
-                                            0.0..=clip.duration().max(0.1) as f32,
+                                let frame_end = clip.duration().max(0.1) as f32;
+                                *frame_at = (*frame_at).clamp(0.0, frame_end);
+                                let frame_response = ui
+                                    .horizontal(|ui| {
+                                        ui.label(RichText::new("Frame").size(10.5).color(p.faint));
+                                        ui.add(
+                                            egui::Slider::new(frame_at, 0.0..=frame_end)
+                                                .suffix("s")
+                                                .show_value(true),
                                         )
-                                        .suffix("s")
-                                        .show_value(true),
-                                    );
-                                });
+                                    })
+                                    .inner;
+                                self.frame_scrub_dragging = frame_response.dragged();
+                                if frame_response.changed() {
+                                    self.frame_preview_due = Some((
+                                        clip.id,
+                                        Instant::now() + Duration::from_millis(180),
+                                    ));
+                                }
                                 if theme::quiet(ui, p, "Grab this exact frame").clicked() {
                                     do_frame = true;
                                 }
@@ -2441,7 +2471,7 @@ impl ClipfarmApp {
             self.start_preview();
         }
         if do_frame {
-            self.start_frame_preview();
+            self.start_frame_preview(true);
         }
         if do_strip {
             self.start_frame_strip();
@@ -2494,12 +2524,29 @@ impl ClipfarmApp {
                 .color(p.ink),
         );
         ui.label(
-            RichText::new("Offline profiles for each niche and feed. They are opinionated on purpose; the app never pretends to know today's meme.")
-                .size(12.5)
-                .color(p.muted),
+            RichText::new(
+                "Offline by default. Refresh from a trusted HTTPS JSON feed with `clipfarm trends --refresh <URL>`.",
+            )
+            .size(12.5)
+            .color(p.muted),
         );
         ui.add_space(16.0);
-        let current = trends::resolve(niche, platform);
+        let (override_profiles, override_error) = match trends::load_override_result() {
+            Ok(profiles) => (profiles, None),
+            Err(error) => (None, Some(format!("{error:#}"))),
+        };
+        if let Some(error) = &override_error {
+            ui.colored_label(
+                p.amber,
+                format!(
+                    "Could not load saved trend profiles; using bundled defaults. Check {}: {error}",
+                    project::data_dir().join("trends.json").display()
+                ),
+            );
+            ui.add_space(8.0);
+        }
+        let current =
+            trends::resolve_with_override(niche, platform, override_profiles.as_deref());
         theme::card_frame(p).show(ui, |ui| {
             ui.set_width(ui.available_width().min(880.0));
             ui.horizontal(|ui| {
@@ -2561,7 +2608,8 @@ impl ClipfarmApp {
             if other == platform {
                 continue;
             }
-            let profile = trends::resolve(niche, other);
+            let profile =
+                trends::resolve_with_override(niche, other, override_profiles.as_deref());
             theme::flat_frame(p).show(ui, |ui| {
                 ui.set_width(ui.available_width().min(880.0));
                 ui.horizontal(|ui| {
@@ -2585,7 +2633,7 @@ impl ClipfarmApp {
         ui.add_space(10.0);
         ui.label(
             RichText::new(format!(
-                "Drop your own profiles at {} to override the bundled ones.",
+                "Saved trend profiles: {}",
                 project::data_dir().join("trends.json").display()
             ))
             .size(10.5)
@@ -3359,9 +3407,41 @@ impl ClipfarmApp {
         });
     }
 
-    /// Grab one exact frame at the playhead so a cut can be checked without
-    /// rendering the clip, and show it in the inspector.
-    fn start_frame_preview(&mut self) {
+    fn start_due_frame_preview(&mut self, ctx: &Context) {
+        if self.screen != Screen::Clips {
+            self.frame_preview_due = None;
+            self.frame_scrub_dragging = false;
+            return;
+        }
+        let now = Instant::now();
+        let Some((clip_id, due)) = self.frame_preview_due else {
+            return;
+        };
+        let busy = self.job.is_some();
+        if !frame_preview_ready(now, due, self.frame_scrub_dragging, busy) {
+            let wait = if self.frame_scrub_dragging || busy {
+                Duration::from_millis(90)
+            } else {
+                due.saturating_duration_since(now)
+            };
+            ctx.request_repaint_after(wait.max(Duration::from_millis(10)));
+            return;
+        }
+        let selected_id = self
+            .project
+            .as_ref()
+            .and_then(|project| project.clips.get(self.selected))
+            .map(|clip| clip.id);
+        if selected_id != Some(clip_id) {
+            self.frame_preview_due = None;
+            return;
+        }
+        self.frame_preview_due = None;
+        self.start_frame_preview(false);
+    }
+
+    /// Grab the selected still, or quietly refresh it after timeline scrubbing.
+    fn start_frame_preview(&mut self, notify: bool) {
         if self.job.is_some() {
             return;
         }
@@ -3382,13 +3462,12 @@ impl ClipfarmApp {
         let (tx, rx) = std::sync::mpsc::channel();
         cancel::reset();
         self.rx = Some(rx);
-        // The chosen frame is view state: remember it now, so a grab that fails
-        // still returns to the same place next time.
+        self.frame_preview_due = None;
         self.save_filter();
         self.job = Some(Job {
-            label: "Frame".into(),
+            label: if notify { "Frame" } else { "Scrub preview" }.into(),
             stage: "preview".into(),
-            message: format!("grabbing the frame at {at:.1}s"),
+            message: format!("updating the frame at {at:.1}s"),
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
@@ -3399,7 +3478,7 @@ impl ClipfarmApp {
                 clipfarm_core::preview_frame(&tools, &snapshot, &clip, at as f64, &output)
             })();
             let event = match result {
-                Ok(path) => JobEvent::Frame(Box::new((clip_id, path))),
+                Ok(path) => JobEvent::Frame(Box::new((clip_id, at, path, notify))),
                 Err(error) => JobEvent::Failed(format!("{error:#}")),
             };
             let _ = tx.send(event);
@@ -3861,6 +3940,7 @@ impl ClipfarmApp {
 impl eframe::App for ClipfarmApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_jobs(ctx);
+        self.start_due_frame_preview(ctx);
         self.ensure_thumbnails(ctx);
 
         // Headless verification mode: let the layout settle, ask the backend for
@@ -4126,6 +4206,10 @@ impl eframe::App for ClipfarmApp {
     }
 }
 
+fn frame_preview_ready(now: Instant, due: Instant, dragging: bool, busy: bool) -> bool {
+    !dragging && !busy && now >= due
+}
+
 fn quality_from_preset(preset: &str) -> Quality {
     match preset {
         "high" => Quality::High,
@@ -4154,7 +4238,19 @@ fn open_path(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{quality_from_preset, Quality};
+    use super::{frame_preview_ready, quality_from_preset, Quality};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn scrub_preview_waits_for_an_idle_settled_slider() {
+        let now = Instant::now();
+        let due = now - Duration::from_millis(1);
+        assert!(frame_preview_ready(now, due, false, false));
+        assert!(!frame_preview_ready(now, due, true, false));
+        assert!(!frame_preview_ready(now, due, false, true));
+        let future = now + Duration::from_millis(1);
+        assert!(!frame_preview_ready(now, future, false, false));
+    }
 
     #[test]
     fn persisted_export_preset_has_a_safe_fallback() {

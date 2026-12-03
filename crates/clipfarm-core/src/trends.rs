@@ -1,8 +1,14 @@
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read;
+use std::time::Duration;
 
 use crate::model::{CaptionStyle, Niche, Platform};
 use crate::project::data_dir;
+
+const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
 
 /// A trend profile is the editing brief clipfarm follows: how fast to cut, how
 /// long a clip should be, which hooks are native to the feed, and what hashtags
@@ -20,7 +26,12 @@ pub struct TrendProfile {
     pub hashtags: Vec<String>,
     pub notes: String,
     /// Where this profile came from ("bundled" or a local feed).
+    #[serde(default = "user_feed_source")]
     pub source: String,
+}
+
+fn user_feed_source() -> String {
+    "user feed".into()
 }
 
 /// Bundled profiles are opinionated starting points, not scraped trend data.
@@ -170,41 +181,178 @@ fn hook_patterns(niche: Niche) -> [&'static str; 3] {
 }
 
 pub fn all() -> Vec<TrendProfile> {
+    let overrides = load_override();
+    all_with_override(overrides.as_deref())
+}
+
+/// Return the complete niche/platform matrix using a preloaded override set.
+pub fn all_with_override(overrides: Option<&[TrendProfile]>) -> Vec<TrendProfile> {
     let mut profiles = Vec::with_capacity(Niche::ALL.len() * Platform::ALL.len());
     for niche in Niche::ALL {
         for platform in Platform::ALL {
-            profiles.push(resolve(niche, platform));
+            profiles.push(resolve_with_override(niche, platform, overrides));
         }
     }
     profiles
 }
 
-/// Users (or a scheduled trend script) can drop a JSON array of profiles at
-/// `<data>/trends.json`. Any matching niche+platform wins over the bundled one.
-pub fn load_override() -> Option<Vec<TrendProfile>> {
-    let path = data_dir().join("trends.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let profiles: Vec<TrendProfile> = serde_json::from_str(&text).ok()?;
+/// Validate a user-provided profile set before it can affect clip planning.
+pub fn validate_profiles(profiles: &[TrendProfile]) -> Result<()> {
     if profiles.is_empty() {
-        None
-    } else {
-        Some(profiles)
+        return Err(anyhow!("A trend feed must contain at least one profile"));
     }
+
+    let mut ids = BTreeSet::new();
+    let mut combinations = BTreeSet::new();
+    for profile in profiles {
+        if profile.id.trim().is_empty() || profile.notes.trim().is_empty() {
+            return Err(anyhow!("Trend profile ids and notes cannot be empty"));
+        }
+        if !profile.min_seconds.is_finite()
+            || !profile.max_seconds.is_finite()
+            || profile.min_seconds < 2.0
+            || profile.min_seconds >= profile.max_seconds
+            || profile.max_seconds > 60.0
+        {
+            return Err(anyhow!(
+                "Trend profile `{}` must have a minimum below its maximum, between 2 and 60 seconds",
+                profile.id
+            ));
+        }
+        if !profile.cut_every.is_finite() || profile.cut_every <= 0.0 {
+            return Err(anyhow!(
+                "Trend profile `{}` must have a positive cut interval",
+                profile.id
+            ));
+        }
+        if profile.hook_patterns.is_empty()
+            || profile.hook_patterns.iter().any(|pattern| pattern.trim().is_empty())
+        {
+            return Err(anyhow!(
+                "Trend profile `{}` must include non-empty hook patterns",
+                profile.id
+            ));
+        }
+        if profile.hashtags.is_empty()
+            || profile.hashtags.iter().any(|tag| tag.trim().is_empty())
+        {
+            return Err(anyhow!(
+                "Trend profile `{}` must include non-empty hashtags",
+                profile.id
+            ));
+        }
+        if !ids.insert(profile.id.trim().to_ascii_lowercase()) {
+            return Err(anyhow!("Duplicate trend profile id `{}`", profile.id));
+        }
+        let combination = format!("{}:{}", profile.niche.slug(), profile.platform.slug());
+        if !combinations.insert(combination) {
+            return Err(anyhow!(
+                "Trend feed has more than one profile for {} on {}",
+                profile.niche.label(),
+                profile.platform.label()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_profiles(text: &str) -> Result<Vec<TrendProfile>> {
+    let profiles: Vec<TrendProfile> =
+        serde_json::from_str(text).context("Invalid trend feed JSON")?;
+    validate_profiles(&profiles)?;
+    Ok(profiles)
+}
+
+/// Users can provide a JSON array at `<data>/trends.json`; matching profiles
+/// override the bundled defaults. Invalid files are reported to callers that can
+/// surface the problem, while `load_override` keeps a safe fallback for batch work.
+pub fn load_override_result() -> Result<Option<Vec<TrendProfile>>> {
+    let path = data_dir().join("trends.json");
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Could not read {}", path.display()))
+        }
+    };
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take((MAX_PROFILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Could not read {}", path.display()))?;
+    if bytes.len() > MAX_PROFILE_BYTES {
+        return Err(anyhow!("Trend profile file exceeds the 2 MiB size limit"))
+            .with_context(|| format!("Invalid trend profiles in {}", path.display()));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .with_context(|| format!("Trend profiles in {} must be UTF-8", path.display()))?;
+    parse_profiles(text)
+        .map(Some)
+        .with_context(|| format!("Invalid trend profiles in {}", path.display()))
+}
+
+/// Load valid local profiles, falling back silently when an override is invalid.
+pub fn load_override() -> Option<Vec<TrendProfile>> {
+    load_override_result().ok().flatten()
+}
+
+/// Fetch a user-selected HTTPS feed and atomically replace the local override.
+pub fn refresh_from_url(url: &str) -> Result<usize> {
+    let url = url.trim();
+    if !url.to_ascii_lowercase().starts_with("https://") {
+        return Err(anyhow!("Trend feeds must use HTTPS"));
+    }
+
+    let response = ureq::AgentBuilder::new()
+        .https_only(true)
+        .timeout(Duration::from_secs(30))
+        .timeout_connect(Duration::from_secs(8))
+        .build()
+        .get(url)
+        .call()
+        .context("Could not fetch the trend feed")?;
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take((MAX_PROFILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .context("Could not read the trend feed")?;
+    if bytes.len() > MAX_PROFILE_BYTES {
+        return Err(anyhow!("Trend feed exceeds the 2 MiB size limit"));
+    }
+
+    let text = std::str::from_utf8(&bytes).context("Trend feed must be UTF-8 JSON")?;
+    let mut profiles = parse_profiles(text)?;
+    for profile in &mut profiles {
+        profile.source = "user feed".into();
+    }
+    save_override(&profiles)?;
+    Ok(profiles.len())
 }
 
 pub fn resolve(niche: Niche, platform: Platform) -> TrendProfile {
-    if let Some(profiles) = load_override() {
-        if let Some(found) = profiles
-            .into_iter()
-            .find(|candidate| candidate.niche == niche && candidate.platform == platform)
-        {
-            return found;
-        }
-    }
-    profile(niche, platform)
+    let overrides = load_override();
+    resolve_with_override(niche, platform, overrides.as_deref())
+}
+
+/// Resolve a profile from a preloaded override set, falling back to bundled data.
+pub fn resolve_with_override(
+    niche: Niche,
+    platform: Platform,
+    overrides: Option<&[TrendProfile]>,
+) -> TrendProfile {
+    overrides
+        .and_then(|profiles| {
+            profiles
+                .iter()
+                .find(|candidate| candidate.niche == niche && candidate.platform == platform)
+        })
+        .cloned()
+        .unwrap_or_else(|| profile(niche, platform))
 }
 
 pub fn save_override(profiles: &[TrendProfile]) -> Result<()> {
+    validate_profiles(profiles)?;
     let path = data_dir().join("trends.json");
     let json = serde_json::to_string_pretty(profiles)?;
     crate::util::write_atomic(&path, &json)
@@ -223,6 +371,65 @@ mod tests {
             assert!(!profile.hook_patterns.is_empty());
             assert!(profile.hashtags.len() >= 3);
         }
+    }
+
+    #[test]
+    fn rejects_invalid_and_duplicate_trend_profiles() {
+        let mut invalid = profile(Niche::Podcast, Platform::TikTok);
+        invalid.max_seconds = 61.0;
+        assert!(validate_profiles(&[invalid]).is_err());
+
+        let first = profile(Niche::Podcast, Platform::TikTok);
+        let duplicate = profile(Niche::Podcast, Platform::TikTok);
+        assert!(validate_profiles(&[first, duplicate]).is_err());
+        assert!(validate_profiles(&[]).is_err());
+    }
+
+    #[test]
+    fn accepts_a_partial_set_of_unique_profiles() {
+        let profiles = [
+            profile(Niche::Podcast, Platform::TikTok),
+            profile(Niche::Gaming, Platform::YoutubeShorts),
+        ];
+        assert!(validate_profiles(&profiles).is_ok());
+    }
+
+    #[test]
+    fn feed_profiles_without_a_source_are_marked_as_user_feed() {
+        let mut value = serde_json::to_value(profile(Niche::Podcast, Platform::TikTok))
+            .expect("serialize profile");
+        value
+            .as_object_mut()
+            .expect("profile object")
+            .remove("source");
+
+        let parsed: TrendProfile = serde_json::from_value(value).expect("parse feed profile");
+        assert_eq!(parsed.source, "user feed");
+    }
+
+    #[test]
+    fn partial_overrides_fall_back_to_the_bundled_profile() {
+        let custom = profile(Niche::Podcast, Platform::TikTok);
+        let custom_id = custom.id.clone();
+        let profiles = [custom];
+
+        let selected =
+            resolve_with_override(Niche::Podcast, Platform::TikTok, Some(&profiles));
+        let fallback = resolve_with_override(
+            Niche::Podcast,
+            Platform::InstagramReels,
+            Some(&profiles),
+        );
+
+        assert_eq!(selected.id, custom_id);
+        assert_eq!(fallback, profile(Niche::Podcast, Platform::InstagramReels));
+    }
+
+    #[test]
+    fn remote_refresh_rejects_http_before_making_a_request() {
+        let error = refresh_from_url("http://example.invalid/trends.json")
+            .expect_err("plain HTTP must be rejected");
+        assert!(error.to_string().contains("HTTPS"));
     }
 
     #[test]

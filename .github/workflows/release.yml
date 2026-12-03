@@ -13,6 +13,11 @@ name: release
 # a release cannot ship with a "FFmpeg not detected" surprise.
 on:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional x.y.z to publish a versioned release; blank builds development installers only."
+        required: false
+        type: string
   push:
     tags: ["v*"]
 
@@ -63,7 +68,7 @@ jobs:
             optional: true
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -81,6 +86,13 @@ jobs:
 
       - name: Build release binaries
         run: cargo build --release --target ${{ matrix.target }} -p clipfarm-cli -p clipfarm-app
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Install NSIS (Windows)
+        if: runner.os == 'Windows'
+        run: choco install nsis --yes --no-progress
 
       # Fetch, verify, extract and rename every bundled runtime binary into the
       # packager's binaries directory as `<tool>-<target-triple>[.exe]`.
@@ -139,14 +151,22 @@ jobs:
             echo "on a machine that can download, and commit the result."
           fi
 
-      - name: Version from tag
+      - name: Version from tag or release input
         id: version
         shell: bash
+        env:
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             ver="${GITHUB_REF_NAME#v}"
+          elif [[ -n "$RELEASE_VERSION_INPUT" ]]; then
+            ver="${RELEASE_VERSION_INPUT#v}"
           else
             ver="0.0.0-dev"
+          fi
+          if [[ "$ver" != "0.0.0-dev" && ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::release_version must be a semantic version such as 0.2.2"
+            exit 1
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
 
@@ -188,6 +208,13 @@ jobs:
           ]
           PACKAGER_EOF
 
+          if [[ "$TARGET" == *windows* ]]; then
+            cat >> Packager.toml <<'NSIS_EOF'
+          [nsis]
+          install-mode = "currentUser"
+          NSIS_EOF
+          fi
+
       # Signing secrets are optional: when they are set the installers are signed
       # (and the DMG notarized); when they are not, everything below is skipped
       # and the build still succeeds, unsigned, exactly as before.
@@ -218,15 +245,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            echo "macos.signing-identity = \"${APPLE_SIGNING_IDENTITY}\"" >> Packager.toml
+            cat >> Packager.toml << MACOS_SIGN_EOF
+          [macos]
+          signing-identity = "${APPLE_SIGNING_IDENTITY}"
+          MACOS_SIGN_EOF
             echo "  ● DMG will be signed as ${APPLE_SIGNING_IDENTITY}"
           else
             echo "  ○ no APPLE_SIGNING_IDENTITY; the DMG stays unsigned"
           fi
           if [ -n "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]; then
             cat >> Packager.toml << WINDOWS_SIGN_EOF
-          windows.certificate-thumbprint = "${WINDOWS_CERTIFICATE_THUMBPRINT}"
-          windows.digest-algorithm = "sha256"
+          [windows]
+          certificate-thumbprint = "${WINDOWS_CERTIFICATE_THUMBPRINT}"
+          digest-algorithm = "sha256"
           WINDOWS_SIGN_EOF
             echo "  ● NSIS installer will be signed"
           else
@@ -238,6 +269,26 @@ jobs:
           cargo packager --release \
             --target ${{ matrix.target }} \
             -c Packager.toml
+
+      - name: Smoke-test the Windows installer
+        if: matrix.formats == 'nsis'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not produced' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'clipfarm-smoke'
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $cli = Join-Path $installDir 'clipfarm.exe'
+          if (-not (Test-Path $cli)) { throw 'Installed CLI is missing' }
+          $reportText = & $cli doctor --json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI doctor failed' }
+          $report = $reportText | ConvertFrom-Json
+          if (-not $report.ready) { throw 'Installed CLI did not resolve its bundled runtime tools' }
+          $uninstaller = Get-ChildItem $installDir -Filter '*uninstall*.exe' | Select-Object -First 1
+          if (-not $uninstaller) { throw 'Installed uninstaller is missing' }
+          $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $installDir)) { throw 'Silent uninstall failed' }
 
       # A signed DMG that is not notarized is still quarantined by Gatekeeper,
       # so this staples it when the Apple ID secrets exist.
@@ -346,15 +397,14 @@ jobs:
             exit 1
           fi
 
-      - name: Guard for non-tag runs
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - name: Guard for development builds
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.release_version != '') }}
         run: |
-          echo 'NOTE: This workflow_dispatch run did not use a tag (refs/tags/v*).'
-          echo 'Installers were built but will not be attached to a GitHub release.'
-          echo 'To publish a release, push a tag matching v* instead.'
+          echo 'NOTE: No release tag or release_version was supplied.'
+          echo 'Development installers are available as workflow artifacts only.'
 
       - name: Upload installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: clipfarm-${{ matrix.formats }}-${{ matrix.target }}
           path: |
@@ -365,11 +415,13 @@ jobs:
 
   attach:
     name: attach to release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
     needs: installers
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v6
         with:
           path: artifacts
 
@@ -379,7 +431,32 @@ jobs:
           find artifacts -type f -exec cp {} release-assets/ \;
           ls -1 release-assets
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*
-          generate_release_notes: true
+      - name: Generate package-manager manifests
+        env:
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${RELEASE_VERSION_INPUT#v}"
+          fi
+          node scripts/write-release-manifests.mjs release-assets "$version"
+
+      - name: Publish installers and manifests to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            release_tag="$GITHUB_REF_NAME"
+          else
+            release_tag="v${RELEASE_VERSION_INPUT#v}"
+          fi
+          mapfile -d '' assets < <(find release-assets -type f -print0)
+          if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$release_tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$release_tag" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" --generate-notes --target "$GITHUB_SHA"
+          fi

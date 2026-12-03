@@ -22,7 +22,7 @@ long VOD ──► speech/VAD ──► clip planning ──► review ──┬
 
 | Platform | Link |
 | --- | --- |
-| **macOS** (Apple silicon & Intel, `.dmg`) | built by CI when a macOS runner is available (unsigned until signing secrets are set); FFmpeg, ffprobe and yt-dlp are bundled |
+| **macOS** (Apple silicon & Intel, `.dmg`) | no DMG is attached to the current v0.2.1 release; CI builds them when macOS runners are available; FFmpeg, ffprobe and yt-dlp are bundled |
 | **Windows** (NSIS installer, `.exe`) | [clipfarm-app_0.2.1_x64-setup.exe](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-app_0.2.1_x64-setup.exe) |
 | **Linux** (Debian/Ubuntu, `.deb`) | [clipfarm-x86_64-unknown-linux-gnu.deb](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-x86_64-unknown-linux-gnu.deb) |
 
@@ -42,6 +42,7 @@ clip needs, so nobody installs FFmpeg, edits `PATH` or hits "FFmpeg not detected
 
 The bundled binaries are pinned, SHA-256-verified against the upstream release
 checksums where the project publishes them, and the app resolves them before `PATH`.
+A verified yt-dlp update in `<data>/bin` takes precedence over the bundled copy.
 `clipfarm doctor` prints the path and origin of every tool; see
 [docs/BINARIES.md](docs/BINARIES.md) for the staging, packaging and resolution contract.
 
@@ -140,6 +141,9 @@ cargo run --release -p clipfarm-cli -- export-all <project-id> --sort hook --out
 cargo run --release -p clipfarm-cli -- export-all <project-id> --json
 cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
 
+# Measure ffprobe and frame-seek latency across a long recording
+cargo run --release -p clipfarm-cli -- profile-media ~/Videos/interview.mp4 --samples 8
+
 # Whisper weights on demand, and a portable copy of the tools you already have
 cargo run --release -p clipfarm-cli -- models --download
 cargo run --release -p clipfarm-cli -- repair
@@ -155,6 +159,9 @@ cargo run --release -p clipfarm-cli -- stats <project-id> --json
 cargo run --release -p clipfarm-cli -- stats <project-id> --trend
 cargo run --release -p clipfarm-cli -- tags <project-id>
 cargo run --release -p clipfarm-cli -- tags <project-id> --apply behindthescenes
+cargo run --release -p clipfarm-cli -- trends
+# Optional network request: refresh from your own HTTPS JSON profile feed
+cargo run --release -p clipfarm-cli -- trends --refresh https://example.com/trends.json
 cargo run --release -p clipfarm-cli -- support
 
 # Doctor can copy what it found; open can land straight in a room
@@ -237,8 +244,9 @@ Grab them from the **Download** section above (or [Releases](https://github.com/
 # From a git checkout, anywhere Rust is installed
 cargo install --git https://github.com/<your-account>/clipfarm clipfarm-cli
 
-# Homebrew / winget formulae are planned but not published; use the installer or
-# cargo install until they are.
+# WinGet manifests are generated with each release but still need submission to winget-pkgs.
+# A Homebrew Cask is generated only when both macOS DMGs exist and still needs a tap.
+# Use the installer or cargo install until those listings are published.
 ```
 
 ### Build from source
@@ -337,9 +345,10 @@ Environment variables win over `config.json`:
 | `OLLAMA_HOST` | Local assistant endpoint (loopback only) |
 | `CLIPFARM_LLM_MODEL` | Model name, default `llama3.2` |
 
-Without an override, every tool resolves as **bundled copy → `<data>/bin` → `PATH`**.
-`clipfarm doctor --json` shows each resolved path, its origin, and every candidate it
-checked.
+Without an override, most tools resolve as **bundled copy → `<data>/bin` → `PATH`**.
+A verified managed yt-dlp update uses **`<data>/bin` → bundled copy → `PATH`** so updates
+work without replacing installer files. `clipfarm doctor --json` shows each resolved path,
+its origin, and every candidate it checked.
 
 ## Tests
 
@@ -381,15 +390,16 @@ in [docs/PLATFORM.md](docs/PLATFORM.md#verification-status)).
   in-point. Use a rendered clip when frame accuracy matters.
 - **Captions need libass.** Without it, rendered clips still export and an `.srt`
   sidecar is written.
-- **Previewing a cut is a frame, not a player.** `clipfarm frame <project> <clip> --at 4.5`
-  extracts that exact frame from the source (`-ss` before `-i`, so it is frame-accurate)
-  and writes a PNG. A scrubbable in-app player is the next milestone.
+- **Preview is silent and frame-based, not continuous playback.** Scrubbing the clip timeline
+  refreshes an exact still in the inspector; `clipfarm frame <project> <clip> --at 4.5`
+  writes a frame-accurate PNG. Audio and continuous in-app playback remain out of scope.
 - **yt-dlp is updated with `clipfarm update-ytdlp`, not from a feed inside the app.**
   It asks GitHub for the newest release, downloads the standalone build for this
   platform, computes SHA-256 in-tree and refuses anything that does not match that
-  release's `SHA2-256SUMS` — a missing checksum is a refusal too. `clipfarm repair`
-  copies the tools you already have into `<data>/bin`, so a moved or upgraded app
-  keeps working.
+  release's `SHA2-256SUMS` — a missing checksum is a refusal too. The verified copy
+  takes precedence over installer-bundled yt-dlp without replacing the app. `clipfarm repair`
+  copies the tools you already have into `<data>/bin`, so a moved or upgraded app keeps
+  working.
 - **Mobile is not shipped.** The core is portable, but the desktop UI and binary
   dependencies are not. See [docs/PLATFORM.md](docs/PLATFORM.md#mobile-feasibility).
 

@@ -7,7 +7,8 @@ use crate::util::write_atomic;
 
 /// Persistent, user-editable configuration. Every path is optional: unset means
 /// "let the resolver look", which checks the copy bundled by the installer, then
-/// `<data>/bin`, then `PATH`. Nothing here ever needs a cloud account.
+/// `<data>/bin`, then `PATH`. Verified managed yt-dlp updates are the exception:
+/// they take precedence over the bundled copy. Nothing here needs a cloud account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -162,8 +163,9 @@ impl AppConfig {
         binaries::locate_with_extra("ffprobe", self.ffprobe.clone(), &extra)
     }
 
+    /// A verified managed update takes precedence over the installer-bundled copy.
     pub fn locate_ytdlp(&self) -> Lookup {
-        binaries::locate("yt-dlp", self.yt_dlp.clone())
+        binaries::locate_managed_first("yt-dlp", self.yt_dlp.clone())
     }
 
     /// whisper.cpp has shipped under several executable names; all of them count.

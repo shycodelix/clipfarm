@@ -11,6 +11,8 @@ use clipfarm_core::refine;
 use clipfarm_core::tools::{self, Tools};
 use clipfarm_core::util::{human_bytes, human_duration};
 use clipfarm_core::{AppConfig, Project, MAX_CLIP_SECONDS};
+use std::path::PathBuf;
+use std::time::Instant;
 
 #[derive(Parser)]
 #[command(
@@ -139,10 +141,20 @@ enum Command {
         #[arg(long)]
         out: Option<String>,
     },
-    /// Show the bundled trend profiles.
+    /// Show bundled trend profiles or refresh them from a user-selected HTTPS feed.
     Trends {
         #[arg(long)]
         niche: Option<String>,
+        /// Fetch a JSON profile array over HTTPS and save it as the local override.
+        #[arg(long, value_name = "HTTPS_URL")]
+        refresh: Option<String>,
+    },
+    /// Measure ffprobe and evenly spaced FFmpeg frame-seek latency for a media file.
+    ProfileMedia {
+        input: PathBuf,
+        /// Number of frame seeks to measure (1–20).
+        #[arg(long, default_value_t = 5)]
+        samples: usize,
     },
     /// Export every clip in a project, in order.
     ExportAll {
@@ -324,7 +336,11 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Projects { json } => list_projects(json),
-        Command::Trends { niche } => trends(niche),
+        Command::Trends { niche, refresh } => trends(niche, refresh),
+        Command::ProfileMedia { input, samples } => {
+            let tools = Tools::discover(&config)?;
+            profile_media(&tools, &input, samples)
+        },
         Command::Ingest {
             inputs,
             name,
@@ -1446,10 +1462,26 @@ fn print_clips(project: &Project) {
     );
 }
 
-fn trends(niche: Option<String>) -> Result<()> {
+fn trends(niche: Option<String>, refresh: Option<String>) -> Result<()> {
+    if let Some(url) = refresh {
+        let count = clipfarm_core::trends::refresh_from_url(&url)?;
+        println!(
+            "Saved {count} validated trend profiles to {}",
+            data_dir().join("trends.json").display()
+        );
+        return Ok(());
+    }
+
     let filter = niche.map(|value| Niche::parse(&value)).transpose()?;
-    println!("\n  Bundled trend profiles (offline, editable)\n");
-    for profile in clipfarm_core::trends::all() {
+    let overrides = match clipfarm_core::trends::load_override_result() {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            eprintln!("Warning: {error:#}; using bundled trend defaults.");
+            None
+        }
+    };
+    println!("\n  Trend profiles (offline defaults; local override first)\n");
+    for profile in clipfarm_core::trends::all_with_override(overrides.as_deref()) {
         if let Some(filter) = filter {
             if profile.niche != filter {
                 continue;
@@ -1471,9 +1503,65 @@ fn trends(niche: Option<String>) -> Result<()> {
         println!("    {}", profile.notes);
     }
     println!(
-        "\n  Override them by writing an array of profiles to {}\n",
+        "\n  Refresh from your own HTTPS JSON feed with `clipfarm trends --refresh <URL>`\n  Local override: {}\n",
         data_dir().join("trends.json").display()
     );
+    Ok(())
+}
+
+fn sample_times(duration: f64, samples: usize) -> Result<Vec<f64>> {
+    if !duration.is_finite() || duration <= 0.0 {
+        anyhow::bail!("Media duration must be positive and finite");
+    }
+    if !(1..=20).contains(&samples) {
+        anyhow::bail!("Choose between 1 and 20 profile samples");
+    }
+    let end = (duration - 0.25).max(duration * 0.5);
+    if samples == 1 {
+        return Ok(vec![end * 0.5]);
+    }
+    Ok((0..samples)
+        .map(|index| end * index as f64 / (samples - 1) as f64)
+        .collect())
+}
+
+fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize) -> Result<()> {
+    let probe_started = Instant::now();
+    let media = clipfarm_core::media::probe(tools, input)?;
+    let probe_seconds = probe_started.elapsed().as_secs_f64();
+    let positions = sample_times(media.duration, samples)?;
+    let scratch = std::env::temp_dir().join(format!(
+        "clipfarm-profile-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&scratch)?;
+
+    let result = (|| -> Result<Vec<f64>> {
+        let mut elapsed = Vec::with_capacity(positions.len());
+        for (index, at) in positions.iter().copied().enumerate() {
+            let output = scratch.join(format!("sample-{index}.jpg"));
+            let started = Instant::now();
+            clipfarm_core::media::thumbnail(tools, input, at, &output)?;
+            elapsed.push(started.elapsed().as_secs_f64());
+        }
+        Ok(elapsed)
+    })();
+    let cleanup = std::fs::remove_dir_all(&scratch);
+    let elapsed = result?;
+    cleanup?;
+
+    println!("\n  Media profile: {}", input.display());
+    println!(
+        "  {} · {}×{} · {:.3} fps · probe {:.2}s",
+        human_duration(media.duration),
+        media.width,
+        media.height,
+        media.fps,
+        probe_seconds
+    );
+    for (at, seconds) in positions.iter().zip(elapsed) {
+        println!("  seek {at:>9.2}s  {seconds:>7.2}s");
+    }
     Ok(())
 }
 
@@ -1523,7 +1611,7 @@ fn truncate(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_tag, aggregate_export_days, normalize_tag};
+    use super::{add_tag, aggregate_export_days, normalize_tag, sample_times};
 
     #[test]
     fn tag_application_is_idempotent_and_case_insensitive() {
@@ -1538,6 +1626,14 @@ mod tests {
         assert_eq!(normalize_tag("  ##clipfarm ").unwrap(), "clipfarm");
         assert!(normalize_tag("two words").is_err());
         assert!(normalize_tag("").is_err());
+    }
+
+    #[test]
+    fn media_profile_samples_cover_the_timeline_and_validate_limits() {
+        assert_eq!(sample_times(60.0, 3).unwrap(), [0.0, 29.875, 59.75]);
+        assert_eq!(sample_times(60.0, 1).unwrap(), [29.875]);
+        assert!(sample_times(0.0, 3).is_err());
+        assert!(sample_times(60.0, 21).is_err());
     }
 
     #[test]

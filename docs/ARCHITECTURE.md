@@ -28,7 +28,7 @@ progress through a callback.
 | --- | --- |
 | `model` | `Project`, `Clip`, `Word`, `Caption`, enums, the 60s constant and invariants |
 | `project` | data directory, atomic JSON save/load, listing, export folders |
-| `binaries` | the one resolver: override → bundled copy → `<data>/bin` → `PATH`, with the candidate list kept for diagnostics |
+| `binaries` | the one resolver: override → bundled copy → `<data>/bin` → `PATH`; verified yt-dlp updates take precedence over the bundle, with candidates kept for diagnostics |
 | `cancel` | the one stop flag: `request`/`reset`/`is_cancelled`/`check` and the `Cancelled` error a stopped job returns |
 | `config` | `config.json`, env overrides, loopback check for the LLM; delegates every tool path to `binaries` |
 | `tools` | discovery and health of FFmpeg/ffprobe/yt-dlp/whisper/Ollama, encoder and libass probing, the `check_runtime_dependencies` preflight report |
@@ -41,7 +41,7 @@ progress through a callback.
 | `filter` | the clips view: search, unexported / captions-off switches, plan / hook / length order |
 | `view` | the saved clips view per harvest: schema version, tolerant load, path in `<data>/views/` |
 | `metadata` | offline titles/captions/hashtags + optional local-LLM polish |
-| `trends` | bundled niche/platform profiles, override feed, save |
+| `trends` | bundled niche/platform profiles, bounded validated HTTPS refresh, local override and fallback diagnostics |
 | `refine` | natural-language instruction → explicit `RefineOp`s |
 | `undo` | the labelled undo/redo stack: cap, redo branch, no-op discard |
 | `export` | raw stream copy, 9:16 render, encoder selection, ceiling fallback |
@@ -53,9 +53,9 @@ progress through a callback.
 A thin `clap` front end: `doctor [--json] [--fix]`, `ingest` (one or more inputs,
 `--json`), `analyze`, `projects [--json]`, `clips [--search] [--unexported]
 [--sort plan|hook|length] [--json]`, `stats [--trend] [--json]`, `tags [--apply TAG] [--json]`, `refine`,
-`export`, `export-all [--search] [--unexported]`, `frame [--search]`, `models
+`export`, `export-all [--search] [--unexported]`, `frame [--search]`, `profile-media [--samples 1..20]`, `models
 [--download]`, `repair`, `update-ytdlp`, `prune [--dry-run]`, `view-reset`,
-`support`, `trends`, `paths`, `open [--screen farm|clips|trends|tuning]` (which launches
+`support`, `trends [--refresh HTTPS_URL]`, `paths`, `open [--screen farm|clips|trends|tuning]` (which launches
 the app binary the resolver finds) and `commands [--json]` (the command list generated
 from the parser itself). It is the reference consumer of the engine and is used in
 CI/integration tests.
@@ -67,18 +67,20 @@ The Rust desktop UI. It owns no media logic: it calls `pipeline::create_project`
 thread and consumes `JobEvent`s on the UI thread. Startup preflight and manual
 rechecks use their own worker channel, so dependency discovery never blocks a frame.
 The farm drains a reorderable harvest queue sequentially. Thumbnail textures are
-bounded to a 128-clip window around the selection; frame previews are discarded when
-the selection changes. Export quality and theme preference live in `config.json`.
+bounded to a 128-clip window around the selection; frame previews are debounced while
+scrubbing and discarded when the selection changes. Export quality and theme preference
+live in `config.json`.
 Every action is also a row in the `⌘/Ctrl+K` palette (`palette::matches` filters it),
 so the UI has one entry point instead of a growing set of shortcuts.
 
 ## Bundled binaries
 
-Every tool path comes from `binaries::locate`, and nothing else in the engine builds
-one: explicit override (`CLIPFARM_FFMPEG` and friends, or a Tuning field), then the
-copy the installer bundled next to the app, then `<data>/bin`, then `PATH`. The
-bundled directory is scanned for `ffmpeg` and `ffmpeg-<target-triple>` rather than
-guessing a triple, and every candidate is recorded so a miss is explainable.
+Every tool path comes from `binaries`, and nothing else in the engine builds one:
+explicit override (`CLIPFARM_FFMPEG` and friends, or a Tuning field), then the copy the
+installer bundled next to the app, then `<data>/bin`, then `PATH`. Verified yt-dlp updates
+are the exception: its managed copy is checked before the bundled copy. The bundled
+directory is scanned for `ffmpeg` and `ffmpeg-<target-triple>` rather than guessing a
+triple, and every candidate is recorded so a miss is explainable.
 
 `tools::check_runtime_dependencies(&config)` turns that into a report (ready?, per-tool
 path/version/origin, libass and hardware-encoder capabilities, problems, searched
@@ -89,7 +91,7 @@ sources, SHA-256 verification, `cargo-packager` `binaries`/`resources` — is in
 
 ## Project JSON
 
-Stored at `<data>/projects/<uuid>.json`. Schema version 1:
+Stored at `<data>/projects/<uuid>.json`. Schema version 1. Projects without a version field are treated as v0 and migrated in memory by adding the v1 marker; a newer unsupported schema is rejected rather than silently downgraded. Saving persists the current schema version.
 
 ```jsonc
 {

@@ -1,0 +1,17 @@
+PackageIdentifier: shycodelix.clipfarm
+PackageVersion: 0.2.1
+PackageLocale: en-US
+Publisher: shycodelix
+PackageName: clipfarm
+ShortDescription: Local-first desktop studio for turning long videos into short clips.
+Description: clipfarm finds review-ready moments in local video or a VOD, then helps trim, caption, reframe, and export short-form clips. Processing runs locally.
+License: MIT
+PackageUrl: https://github.com/shycodelix/clipfarm
+PublisherUrl: https://github.com/shycodelix
+Tags:
+  - video
+  - editing
+  - clips
+  - creator
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

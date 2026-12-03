@@ -1,20 +1,23 @@
 //! Deterministic lookup for the external tools clipfarm orchestrates.
 //!
 //! Every job spawns `ffmpeg`, `ffprobe`, `yt-dlp`, whisper.cpp or Ollama, so a
-//! miss has to be explainable rather than fatal half-way through a clip. The
-//! resolver tries the same four places, in this order, for every tool:
+//! miss has to be explainable rather than fatal half-way through a clip. Most
+//! tools resolve in this order:
 //!
 //! 1. an explicit override — `CLIPFARM_FFMPEG` (or `…_PATH`) and friends, or the
 //!    matching field from `config.json`;
-//! 2. a copy bundled inside the installed app, which the installer stages as
-//!    `<name>-<target-triple>[.exe]` next to the app binary (macOS:
-//!    `clipfarm.app/Contents/MacOS/`; Windows: the install root; Linux:
-//!    `/usr/bin`);
+//! 2. a copy bundled inside the installed app;
 //! 3. the app's managed sidecar directory, `<data>/bin`;
 //! 4. the system `PATH`.
 //!
-//! The bundled directory is scanned instead of guessed: any file called
-//! `ffmpeg` or starting with `ffmpeg-` counts, so a new target triple or a
+//! `yt-dlp` is the deliberate exception: after an explicit override, its verified
+//! managed update is checked before the bundled copy, so `update-ytdlp` works in
+//! an installed app without modifying installer-owned files.
+//!
+//! Bundled files are staged as `<name>-<target-triple>[.exe]` next to the app
+//! binary (macOS: `clipfarm.app/Contents/MacOS/`; Windows: the install root;
+//! Linux: `/usr/bin`). The bundled directory is scanned instead of guessed: any
+//! file called `ffmpeg` or starting with `ffmpeg-` counts, so a new target triple or a
 //! portable drop-in needs no code change. Every candidate that was tried is
 //! recorded, which is what `clipfarm doctor` and the Tuning screen print when a
 //! tool is missing.
@@ -151,6 +154,40 @@ pub fn bundled_dirs() -> Vec<PathBuf> {
 /// Resolve a tool with the default search path for this process.
 pub fn locate(program: &str, override_path: Option<PathBuf>) -> Lookup {
     locate_with_extra(program, override_path, &[])
+}
+
+/// Resolve a tool with its managed copy ahead of the bundled copy. Used for
+/// verified updates that must take effect without replacing installer files.
+pub fn locate_managed_first(program: &str, override_path: Option<PathBuf>) -> Lookup {
+    locate_managed_first_in(
+        program,
+        override_path,
+        &bundled_dirs(),
+        &[managed_bin_dir()],
+        std::env::var_os("PATH"),
+    )
+}
+
+/// Injectable form of `locate_managed_first` for resolver tests.
+pub fn locate_managed_first_in(
+    program: &str,
+    override_path: Option<PathBuf>,
+    bundled: &[PathBuf],
+    managed: &[PathBuf],
+    path_var: Option<OsString>,
+) -> Lookup {
+    let preferred = locate_in(program, override_path, &[], &[], managed, None);
+    if preferred.found.is_some() {
+        return preferred;
+    }
+
+    let fallback = locate_in(program, None, bundled, &[], &[], path_var);
+    let mut tried = preferred.tried;
+    tried.extend(fallback.tried);
+    Lookup {
+        found: fallback.found,
+        tried,
+    }
 }
 
 /// Resolve a tool, checking `extra` directories between the bundled copies and

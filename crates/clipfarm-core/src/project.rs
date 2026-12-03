@@ -10,6 +10,8 @@ use crate::model::{
 };
 use crate::util::{ensure_dir, write_atomic};
 
+pub const PROJECT_SCHEMA_VERSION: u32 = 1;
+
 /// Where clipfarm keeps projects and generated media.
 pub fn data_dir() -> PathBuf {
     if let Some(value) = std::env::var_os("CLIPFARM_HOME") {
@@ -38,7 +40,7 @@ pub fn new_project(
 ) -> Project {
     let now = Utc::now();
     Project {
-        schema_version: 1,
+        schema_version: PROJECT_SCHEMA_VERSION,
         id: Uuid::new_v4(),
         name: name.into(),
         created_at: now,
@@ -93,6 +95,34 @@ pub fn save_project(project: &mut Project) -> Result<()> {
     write_atomic(&path, &json)
 }
 
+fn parse_project_json(text: &str) -> Result<Project> {
+    let mut value: serde_json::Value = serde_json::from_str(text).context("Invalid project JSON")?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("Project JSON must be an object"))?;
+    let version = match object.get("schema_version") {
+        None => 0,
+        Some(version) => {
+            let version = version
+                .as_u64()
+                .ok_or_else(|| anyhow!("Project schema_version must be a non-negative integer"))?;
+            u32::try_from(version).map_err(|_| anyhow!("Project schema_version is too large"))?
+        }
+    };
+
+    if version > PROJECT_SCHEMA_VERSION {
+        return Err(anyhow!(
+            "Project schema v{version} is newer than this clipfarm build (v{PROJECT_SCHEMA_VERSION}); update clipfarm before opening it."
+        ));
+    }
+
+    // Schema v0 predates the explicit version field; its data shape is otherwise v1.
+    if version == 0 {
+        object.insert("schema_version".into(), PROJECT_SCHEMA_VERSION.into());
+    }
+    serde_json::from_value(value).context("Project data does not match its schema")
+}
+
 pub fn load_project(selector: &str) -> Result<Project> {
     let selector = selector.trim();
     if selector.is_empty() {
@@ -102,7 +132,7 @@ pub fn load_project(selector: &str) -> Result<Project> {
     if direct.is_file() {
         let text = std::fs::read_to_string(direct)
             .with_context(|| format!("Could not read {}", direct.display()))?;
-        return serde_json::from_str(&text)
+        return parse_project_json(&text)
             .with_context(|| format!("{} is not a clipfarm project", direct.display()));
     }
     let projects = list_projects()?;
@@ -123,7 +153,7 @@ pub fn load_project(selector: &str) -> Result<Project> {
         let path = project_path(summary.id);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("Could not read {}", path.display()))?;
-        return serde_json::from_str(&text)
+        return parse_project_json(&text)
             .with_context(|| format!("{} is not a clipfarm project", path.display()));
     }
     Err(anyhow!(
@@ -156,7 +186,7 @@ pub fn list_projects() -> Result<Vec<ProjectSummary>> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(project) = serde_json::from_str::<Project>(&text) else {
+        let Ok(project) = parse_project_json(&text) else {
             continue;
         };
         summaries.push(ProjectSummary {
@@ -192,7 +222,7 @@ pub fn unreadable_projects() -> Vec<(PathBuf, String)> {
             continue;
         }
         let reason = match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<Project>(&text) {
+            Ok(text) => match parse_project_json(&text) {
                 Ok(_) => continue,
                 Err(error) => error.to_string(),
             },
@@ -315,6 +345,60 @@ mod tests {
         assert!(!reported[0].1.is_empty());
         std::env::remove_var("CLIPFARM_HOME");
         std::fs::remove_dir_all(unique).ok();
+    }
+
+    #[test]
+    fn legacy_project_without_schema_version_is_migrated_in_memory() {
+        let project = new_project("Legacy", Niche::Podcast, Platform::TikTok, None, None);
+        let id = project.id;
+        let mut value = serde_json::to_value(project).expect("serialize project");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("schema_version");
+
+        let migrated = parse_project_json(&value.to_string()).expect("migrate legacy project");
+        assert_eq!(migrated.schema_version, PROJECT_SCHEMA_VERSION);
+        assert_eq!(migrated.id, id);
+        assert_eq!(migrated.name, "Legacy");
+    }
+
+    #[test]
+    fn versionless_project_is_listed_and_not_reported_as_broken() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let unique = format!("/tmp/clipfarm-test-{}", Uuid::new_v4());
+        std::env::set_var("CLIPFARM_HOME", &unique);
+        let project = new_project("Legacy shelf", Niche::Podcast, Platform::TikTok, None, None);
+        let id = project.id;
+        let mut value = serde_json::to_value(project).expect("serialize project");
+        value
+            .as_object_mut()
+            .expect("project object")
+            .remove("schema_version");
+        std::fs::create_dir_all(projects_dir()).expect("projects dir");
+        std::fs::write(project_path(id), value.to_string()).expect("write legacy project");
+
+        let summaries = list_projects().expect("list projects");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].name, "Legacy shelf");
+        assert!(unreadable_projects().is_empty());
+
+        std::env::remove_var("CLIPFARM_HOME");
+        std::fs::remove_dir_all(unique).ok();
+    }
+
+    #[test]
+    fn newer_project_schema_is_rejected_without_downgrading() {
+        let error = parse_project_json(r#"{"schema_version":999}"#)
+            .expect_err("future schema must not be opened as current");
+        assert!(error.to_string().contains("newer than this clipfarm build"));
+    }
+
+    #[test]
+    fn non_object_project_json_returns_an_error_without_panicking() {
+        for text in ["null", "[]", "1", "\"legacy\""] {
+            assert!(parse_project_json(text).is_err(), "accepted {text}");
+        }
     }
 
     #[test]

@@ -79,7 +79,14 @@ pub fn update_yt_dlp(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
         "yt-dlp"
     };
     let destination = directory.join(name);
-    let partial = directory.join(format!("{name}.part"));
+    // Windows requires the temporary executable to retain its `.exe` suffix
+    // when it is launched for the pre-install health check.
+    let partial_name = if cfg!(windows) {
+        format!("{name}.part.exe")
+    } else {
+        format!("{name}.part")
+    };
+    let partial = directory.join(partial_name);
     std::fs::write(&partial, &bytes)
         .with_context(|| format!("Could not write {}", partial.display()))?;
     if !cfg!(windows) {
@@ -105,9 +112,51 @@ pub fn update_yt_dlp(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
             String::from_utf8_lossy(&version.stderr).trim()
         ));
     }
-    std::fs::rename(&partial, &destination)?;
+    if let Err(error) = install_verified_binary(&partial, &destination) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
     progress(1.0, &format!("yt-dlp {tag} is in {}", directory.display()));
     Ok(destination)
+}
+
+/// Install the verified update without losing the previous working binary if
+/// Windows refuses the replacement. POSIX rename replaces the destination atomically.
+fn install_verified_binary(partial: &std::path::Path, destination: &std::path::Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if !destination.exists() {
+            return std::fs::rename(partial, destination)
+                .context("Could not install the verified yt-dlp update");
+        }
+
+        let name = destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("yt-dlp");
+        let backup =
+            destination.with_file_name(format!("{name}.backup-{}", uuid::Uuid::new_v4()));
+        std::fs::rename(destination, &backup)
+            .context("Could not preserve the current yt-dlp before updating it")?;
+        if let Err(error) = std::fs::rename(partial, destination) {
+            return match std::fs::rename(&backup, destination) {
+                Ok(()) => Err(anyhow!(
+                    "Could not install the verified yt-dlp update; restored the previous copy: {error}"
+                )),
+                Err(restore_error) => Err(anyhow!(
+                    "Could not install the update ({error}); the previous copy remains at {} because restoring it failed ({restore_error})",
+                    backup.display()
+                )),
+            };
+        }
+        let _ = std::fs::remove_file(backup);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(partial, destination)
+            .context("Could not install the verified yt-dlp update")
+    }
 }
 
 /// The standalone asset for this platform, as yt-dlp names it.
@@ -333,5 +382,49 @@ mod tests {
             asset,
             "yt-dlp_linux" | "yt-dlp_linux_aarch64" | "yt-dlp_macos" | "yt-dlp.exe"
         ));
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::install_verified_binary;
+
+    #[test]
+    fn replacing_managed_yt_dlp_keeps_the_verified_new_binary() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let current = directory.path().join("yt-dlp");
+        let update = directory.path().join("yt-dlp.part");
+        std::fs::write(&current, b"old working version").expect("write current binary");
+        std::fs::write(&update, b"verified new version").expect("write update");
+
+        install_verified_binary(&update, &current).expect("install update");
+
+        assert_eq!(
+            std::fs::read(&current).expect("read installed version"),
+            b"verified new version"
+        );
+        assert!(!update.exists());
+    }
+
+    #[test]
+    fn failed_replacement_preserves_the_current_binary() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let current = directory.path().join("yt-dlp");
+        let missing_update = directory.path().join("missing.part");
+        std::fs::write(&current, b"old working version").expect("write current binary");
+
+        assert!(install_verified_binary(&missing_update, &current).is_err());
+
+        assert_eq!(
+            std::fs::read(&current).expect("read current binary"),
+            b"old working version"
+        );
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .expect("read directory")
+                .count(),
+            1,
+            "failed replacement must not strand a backup"
+        );
     }
 }
