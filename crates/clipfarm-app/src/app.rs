@@ -2646,6 +2646,19 @@ impl ClipfarmApp {
                 None => format!("Source: {}", current.source),
             };
             ui.label(RichText::new(provenance).size(11.0).color(p.faint));
+            // A failed refresh keeps the saved profiles, so say when the feed went
+            // stale instead of letting the desk look freshly fetched.
+            if let Some(failure) = trends::last_failure() {
+                ui.label(
+                    RichText::new(format!(
+                        "! last refresh failed {} UTC: {}",
+                        failure.at.format("%Y-%m-%d %H:%M"),
+                        compact(&failure.message, 140)
+                    ))
+                    .size(11.0)
+                    .color(p.amber),
+                );
+            }
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
@@ -2727,6 +2740,22 @@ impl ClipfarmApp {
                 .color(p.muted),
         );
         ui.add_space(14.0);
+
+        // Measured, not guessed: the last frame's time is what decides whether the
+        // clip inspector needs a copy cache.
+        let frame_ms = ui.ctx().input(|input| input.unstable_dt) * 1000.0;
+        theme::flat_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(880.0));
+            ui.horizontal(|ui| {
+                theme::kicker(ui, p, "Frame");
+                ui.label(
+                    RichText::new(format!("{frame_ms:.1} ms last frame"))
+                        .size(11.0)
+                        .color(if frame_ms > 16.7 { p.amber } else { p.muted }),
+                );
+            });
+        });
+        ui.add_space(10.0);
 
         let mut recheck = false;
         let mut download_model = false;
