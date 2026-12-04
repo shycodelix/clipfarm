@@ -37,7 +37,7 @@ try {
   // Different media is refused, because the numbers would measure nothing.
   const mismatch = run([baseline, other]);
   assert.equal(mismatch.status, 2);
-  assert.match(mismatch.stderr, /different media \(duration\)/);
+  assert.match(mismatch.stderr, /different media \(duration/);
 
   const allowed = run([baseline, other, "--allow-different-media", "--json"]);
   assert.equal(allowed.status, 0, `${allowed.stdout}\n${allowed.stderr}`);
