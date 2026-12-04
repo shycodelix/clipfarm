@@ -3765,8 +3765,7 @@ impl ClipfarmApp {
                         if field.changed() {
                             self.palette_selected = 0;
                         }
-                        if !self.palette_query.is_empty()
-                            && theme::quiet(ui, p, "Clear").clicked()
+                        if !self.palette_query.is_empty() && theme::quiet(ui, p, "Clear").clicked()
                         {
                             self.palette_query.clear();
                             self.palette_selected = 0;
