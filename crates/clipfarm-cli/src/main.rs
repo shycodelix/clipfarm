@@ -1719,6 +1719,15 @@ fn trends(niche: Option<String>, refresh: Option<String>) -> Result<()> {
             println!("    Source: {}", profile.source);
         }
     }
+    // A failed refresh keeps the previous profiles, so say when the feed last
+    // failed instead of letting the list look freshly fetched.
+    if let Some(failure) = clipfarm_core::trends::last_failure() {
+        println!(
+            "\n  Last refresh failed {} UTC: {}",
+            failure.at.format("%Y-%m-%d %H:%M"),
+            failure.message
+        );
+    }
     println!(
         "\n  Refresh from your own HTTPS JSON feed with `clipfarm trends --refresh <URL>`\n  Feed contract: docs/trends-v1.schema.json\n  Local override: {}\n",
         data_dir().join("trends.json").display()

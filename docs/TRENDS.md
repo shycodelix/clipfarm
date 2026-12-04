@@ -31,3 +31,12 @@ niche/platform pair it omits continues to use the bundled profile.
 The local override is `<data>/trends.json`. To see its source and last refresh, open Trend
 Desk or run `clipfarm trends`. To use the bundled profiles again, remove that file after
 reviewing its contents.
+
+
+## When a refresh fails
+
+A failed refresh never throws away the profiles that already work: `trends.json`
+stays as it was, and the failure is written beside it in
+`<data>/trends.last-error.json` (`at`, `message`). `clipfarm trends` prints that
+timestamp, so "the feed is stale since 12:04" is answerable instead of only "the
+profiles are old". A successful refresh deletes the failure record.

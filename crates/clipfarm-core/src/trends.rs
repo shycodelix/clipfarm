@@ -322,12 +322,57 @@ fn feed_identity(url: &str) -> Result<String> {
     Ok(identity)
 }
 
+/// The last failed feed refresh. A failed refresh leaves the previous override in
+/// place, so this records when and why the feed went stale instead of the desk
+/// only ever showing the last success.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedFailure {
+    pub at: DateTime<Utc>,
+    pub message: String,
+}
+
+fn failure_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("trends.last-error.json")
+}
+
+fn read_failure(dir: &std::path::Path) -> Option<FeedFailure> {
+    let text = std::fs::read_to_string(failure_path(dir)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_failure(dir: &std::path::Path, failure: &FeedFailure) -> Result<()> {
+    let json = serde_json::to_string_pretty(failure)?;
+    crate::util::write_atomic(&failure_path(dir), &json)
+}
+
+/// The last failed refresh from this machine, if one happened.
+pub fn last_failure() -> Option<FeedFailure> {
+    read_failure(&data_dir())
+}
+
 /// Fetch a user-selected HTTPS feed and atomically replace the local override.
 pub fn refresh_from_url(url: &str) -> Result<usize> {
     let url = url.trim();
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err(anyhow!("Trend feeds must use HTTPS"));
     }
+    let result = fetch_and_store(url);
+    match &result {
+        Ok(_) => {
+            let _ = std::fs::remove_file(failure_path(&data_dir()));
+        }
+        Err(error) => {
+            let failure = FeedFailure {
+                at: Utc::now(),
+                message: format!("{error:#}"),
+            };
+            let _ = write_failure(&data_dir(), &failure);
+        }
+    }
+    result
+}
+
+fn fetch_and_store(url: &str) -> Result<usize> {
     let identity = feed_identity(url)?;
 
     let response = ureq::AgentBuilder::new()
@@ -468,6 +513,19 @@ mod tests {
             feed_identity("HTTPS://example.com/trends.json").unwrap(),
             "example.com"
         );
+    }
+
+    #[test]
+    fn a_failed_refresh_is_recorded_beside_the_profile_file() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        assert!(read_failure(temp.path()).is_none());
+
+        let failure = FeedFailure {
+            at: Utc::now(),
+            message: "Trend feed exceeds the 2 MiB size limit".into(),
+        };
+        write_failure(temp.path(), &failure).expect("write failure");
+        assert_eq!(read_failure(temp.path()), Some(failure));
     }
 
     #[test]
