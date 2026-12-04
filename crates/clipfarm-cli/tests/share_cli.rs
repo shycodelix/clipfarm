@@ -4,7 +4,9 @@
 //! directory, which is the closest this repo gets to an end-to-end CLI test
 //! without FFmpeg.
 
-use clipfarm_core::model::{Clip, ClipSettings, ClipStatus, ExportKind, ExportRecord, Niche, Platform};
+use clipfarm_core::model::{
+    Clip, ClipSettings, ClipStatus, ExportKind, ExportRecord, Niche, Platform,
+};
 use clipfarm_core::project::{new_project, save_project};
 use std::process::Command;
 use std::sync::Mutex;
@@ -136,7 +138,10 @@ fn share_write_sidecars_are_conflict_safe() {
     let value: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("share --json prints JSON");
     assert_eq!(value[0]["sidecars"][0]["status"], "written");
-    assert_eq!(value[0]["sidecars"][0]["path"], sidecar.display().to_string());
+    assert_eq!(
+        value[0]["sidecars"][0]["path"],
+        sidecar.display().to_string()
+    );
     assert!(
         std::fs::read_to_string(&sidecar)
             .expect("sidecar exists")

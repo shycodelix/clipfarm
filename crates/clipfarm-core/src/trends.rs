@@ -306,8 +306,8 @@ pub fn load_override() -> Option<Vec<TrendProfile>> {
 /// saved: this is the same validation and the same 2 MiB cap the saved override
 /// has, without touching `<data>/trends.json`.
 pub fn preview_file(path: &std::path::Path) -> Result<Vec<TrendProfile>> {
-    let metadata = std::fs::metadata(path)
-        .with_context(|| format!("Could not read {}", path.display()))?;
+    let metadata =
+        std::fs::metadata(path).with_context(|| format!("Could not read {}", path.display()))?;
     if metadata.len() > MAX_PROFILE_BYTES as u64 {
         return Err(anyhow!("Trend profile file exceeds the 2 MiB size limit"));
     }
