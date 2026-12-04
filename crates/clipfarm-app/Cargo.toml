@@ -69,6 +69,11 @@ depends = [
   "libxrandr2",
 ]
 
+# The DMG declares the floor eframe/glow actually supports; without it a bundle
+# can install on a system too old for its Metal/GL path.
+[package.metadata.packager.macos]
+minimum-system-version = "12.0"
+
 # Windows installs per-user by default. The tag-derived version is supplied by
 # the release workflow's generated Packager.toml.
 [package.metadata.packager.nsis]

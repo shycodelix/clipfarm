@@ -293,6 +293,19 @@ jobs:
             --target ${{ matrix.target }} \
             -c Packager.toml
 
+      # A .deb installs on a clean Debian image only when its depends are the
+      # real runtime prerequisites; this is the check that proves the list, and
+      # that the bundled tools still resolve inside the installed package.
+      - name: Smoke-test the .deb on clean Debian
+        if: matrix.formats == 'deb'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deb=$(ls dist/*.deb | head -n 1)
+          name=$(basename "$deb")
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:stable-slim bash -c \
+            "apt-get update -qq && apt-get install -y -qq /dist/$name && clipfarm doctor --json"
+
       - name: Smoke-test the Windows installer
         if: matrix.formats == 'nsis'
         shell: pwsh

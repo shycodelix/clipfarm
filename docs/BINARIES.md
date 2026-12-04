@@ -140,6 +140,15 @@ After packaging, the workflow runs the freshly built CLI **next to the staged
 files** and requires the resolver to report them as `bundled`, with `libass`
 present. A release cannot be published with a broken bundle.
 
+The `.deb` also declares the runtime libraries `eframe` needs and a clean Debian
+image does not have — `libgl1`, `libwayland-client0`, `libx11-6`, `libxcursor1`,
+`libxi6`, `libxkbcommon0`, `libxrandr2` — in `[package.metadata.packager.deb]
+depends`, and in the workflow's generated `[deb]` block. The worst packaging
+failure is the quiet one: without those, `apt install` succeeds, `clipfarm-app`
+exits on a missing `libGL.so.1`, and the user reports the app as broken. So the
+workflow installs the finished `.deb` on a clean `debian:stable-slim` image and
+runs `clipfarm doctor --json` there before publishing.
+
 ## 4. Resolution at runtime
 
 `crates/clipfarm-core/src/binaries.rs` is the only place a tool path is decided.

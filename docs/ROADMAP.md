@@ -55,6 +55,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
 - Keyboard focus renders a visible 2px accent ring, and `preview_file` is proven to reject non-UTF-8 feed bytes.
+- The DMG declares `minimum-system-version = 12.0`, and the release workflow installs the finished `.deb` on a clean `debian:stable-slim` image and runs `clipfarm doctor --json` there, so a missing runtime dependency fails the release instead of the user.
 - The native installers carry real metadata: the `Video` category, a long description, the MIT licence file, and a `.deb` that depends on the X11/Wayland/GL libraries it needs.
 - The `⌘K` query field announces how many commands match and which one Enter would run ("4 match(es) · Render every clip"), and the release checklist's step 8 lists every announcement that landed.
 - The In/Out and frame sliders announce their bounds and current value ("In point · 0.0–58.0s, now 12.0s"), and the clips search field announces what it narrows ("search: mara").
