@@ -2807,13 +2807,20 @@ impl ClipfarmApp {
                                     for quality in
                                         [Quality::High, Quality::Balanced, Quality::Small]
                                     {
-                                        if ui
-                                            .selectable_label(
-                                                self.quality == quality,
-                                                RichText::new(quality.label()).size(10.5),
+                                        let response = ui.selectable_label(
+                                            self.quality == quality,
+                                            RichText::new(quality.label()).size(10.5),
+                                        );
+                                        // Say what the choice changes: the
+                                        // export preset, not just a word.
+                                        response.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::WidgetType::SelectableLabel,
+                                                true,
+                                                format!("{} export preset", quality.label()),
                                             )
-                                            .clicked()
-                                        {
+                                        });
+                                        if response.clicked() {
                                             self.quality = quality;
                                             self.config.export_preset = quality.label().to_string();
                                             if let Err(error) = self.config.save() {
