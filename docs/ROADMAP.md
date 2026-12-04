@@ -55,6 +55,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
 - Keyboard focus renders a visible 2px accent ring, and `preview_file` is proven to reject non-UTF-8 feed bytes.
+- The quality selectors and the export buttons announce what they change — "high export preset", "stream copy", "render 9:16 at balanced quality" — not only their labels.
 - Strip-frame buttons announce their clip's title as well as the index and offset; `Store::path()` is pinned by a test, so the CLI and the app name the same file.
 - The sidebar's room buttons carry their `⌘1`–`⌘4` number in the label, not only in the screen-reader announcement; `observe --clear` is pinned in both its JSON and plain-table paths.
 - The palette offers "Clear the recent commands", which forgets the five recents in `config.json` and does not add itself to them.
