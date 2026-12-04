@@ -178,7 +178,10 @@ pub struct ClipfarmApp {
     /// re-compose every frame.
     copy_cache: HashMap<
         (Uuid, &'static str),
-        ((String, String, Vec<String>), clipfarm_core::share::PostCopy),
+        (
+            (String, String, Vec<String>),
+            clipfarm_core::share::PostCopy,
+        ),
     >,
     refine_log: Vec<String>,
     quality: Quality,

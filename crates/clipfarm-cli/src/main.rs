@@ -865,9 +865,7 @@ fn temp_work_dirs_before(cutoff: Option<SystemTime>) -> Vec<std::path::PathBuf> 
             };
             if is_temp_work_dir_name(name) && metadata.is_dir() {
                 let old_enough = match cutoff {
-                    Some(cutoff) => {
-                        metadata.modified().is_ok_and(|modified| modified <= cutoff)
-                    }
+                    Some(cutoff) => metadata.modified().is_ok_and(|modified| modified <= cutoff),
                     None => true,
                 };
                 if old_enough {
