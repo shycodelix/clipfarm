@@ -190,6 +190,9 @@ pub struct ClipfarmApp {
     /// Where keyboard focus was before the palette opened, so closing it puts
     /// the caret back where it was.
     palette_return_focus: Option<egui::Id>,
+    /// The palette field takes focus once per opening, even when a previous
+    /// query is still filled.
+    palette_focus_requested: bool,
     refine_log: Vec<String>,
     quality: Quality,
     screenshot_path: Option<PathBuf>,
@@ -295,6 +298,7 @@ impl ClipfarmApp {
             copy_cache: HashMap::new(),
             thumb_rx: Vec::new(),
             palette_return_focus: None,
+            palette_focus_requested: false,
         };
         app.refresh_projects();
         let broken = project::unreadable_projects();
@@ -964,18 +968,28 @@ impl ClipfarmApp {
                 }
                 JobEvent::Strip(payload) => {
                     let (clip_id, paths) = *payload;
-                    let mut textures = Vec::with_capacity(paths.len());
-                    for path in &paths {
+                    // Reuse the previous strip's textures when the counts match,
+                    // so repeated grabs churn no GPU handles.
+                    let previous = self.frame_strips.get(&clip_id).cloned();
+                    let mut textures: Vec<TextureHandle> = Vec::with_capacity(paths.len());
+                    for (index, path) in paths.iter().enumerate() {
                         if let Ok(dynamic) = image::open(path) {
                             let rgba = dynamic.to_rgba8();
                             let size = [rgba.width() as usize, rgba.height() as usize];
                             let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-                            let texture = ctx.load_texture(
-                                format!("strip-{clip_id}-{}", textures.len()),
-                                image,
-                                egui::TextureOptions::LINEAR,
-                            );
-                            textures.push(texture);
+                            if let Some(existing) =
+                                previous.as_ref().and_then(|strip| strip.get(index))
+                            {
+                                existing.set(image);
+                                textures.push(existing.clone());
+                            } else {
+                                let texture = ctx.load_texture(
+                                    format!("strip-{clip_id}-{index}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                textures.push(texture);
+                            }
                         }
                     }
                     if textures.is_empty() {
@@ -1686,6 +1700,8 @@ impl ClipfarmApp {
                             .size(11.0)
                             .color(p.muted),
                     );
+                    theme::chip(ui, p.card_alt, p.muted, request.niche.label());
+                    theme::chip(ui, p.card_alt, p.muted, request.platform.label());
                     if ui
                         .add_enabled(index > 0, egui::Button::new("Move up"))
                         .clicked()
@@ -3742,10 +3758,17 @@ impl ClipfarmApp {
                                 .hint_text("Type a command or a harvest…")
                                 .desired_width(f32::INFINITY),
                         );
-                        if self.palette_query.is_empty() {
+                        if self.palette_focus_requested || self.palette_query.is_empty() {
                             field.request_focus();
+                            self.palette_focus_requested = false;
                         }
                         if field.changed() {
+                            self.palette_selected = 0;
+                        }
+                        if !self.palette_query.is_empty()
+                            && theme::quiet(ui, p, "Clear").clicked()
+                        {
+                            self.palette_query.clear();
                             self.palette_selected = 0;
                         }
                         ui.add_space(6.0);
@@ -4507,6 +4530,23 @@ impl ClipfarmApp {
             });
     }
 
+    /// One dismissal order, in one place: help overlay → the running job →
+    /// toasts. The palette handles its own Esc before this runs, so the palette
+    /// never loses its stop shortcut.
+    fn handle_escape(&mut self) {
+        if self.help_open {
+            self.help_open = false;
+            return;
+        }
+        if self.job.is_some() {
+            // A job in progress is the loudest thing on screen, so Esc stops it
+            // before it bothers with a toast.
+            cancel::request();
+            return;
+        }
+        self.toasts.clear();
+    }
+
     /// Give the keyboard focus back to whatever had it before the palette
     /// opened, so typing in a title survives a palette round-trip.
     fn restore_palette_focus(&mut self, ctx: &Context) {
@@ -4574,6 +4614,17 @@ impl ClipfarmApp {
                         .monospace()
                         .color(p.faint),
                 );
+                // A measured estimate from the fraction so far, not a promise:
+                // it appears once the job has made enough progress to have one.
+                if job.fraction > 0.02 && job.fraction < 1.0 {
+                    let elapsed = job.started.elapsed().as_secs_f32();
+                    let seconds_left = elapsed / job.fraction * (1.0 - job.fraction);
+                    ui.label(
+                        RichText::new(format!("~{}s left", seconds_left as u64))
+                            .size(10.0)
+                            .color(p.faint),
+                    );
+                }
                 ui.add_space(8.0);
                 if cancel::is_cancelled() {
                     ui.label(RichText::new("stopping…").size(10.5).color(p.amber));
@@ -4608,7 +4659,11 @@ impl eframe::App for ClipfarmApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_jobs(ctx);
         self.start_due_frame_preview(ctx);
-        self.ensure_thumbnails(ctx);
+        // Only the clips room shows thumbnails, so nothing else pays for the
+        // window bookkeeping.
+        if self.screen == Screen::Clips {
+            self.ensure_thumbnails(ctx);
+        }
 
         // Headless verification mode: let the layout settle, ask the backend for
         // a framebuffer capture, write it, then exit. Used by CI and by anyone
@@ -4675,9 +4730,11 @@ impl eframe::App for ClipfarmApp {
         if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
             if !self.palette_open {
                 self.palette_return_focus = ctx.memory(|memory| memory.focused());
+                // Reopening keeps what was typed last time; the Clear button in
+                // the palette empties it on purpose.
+                self.palette_focus_requested = true;
             }
             self.palette_open = !self.palette_open;
-            self.palette_query.clear();
             self.palette_selected = 0;
         }
         if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::R)) {
@@ -4795,15 +4852,7 @@ impl eframe::App for ClipfarmApp {
                 self.start_export(ExportKind::Rendered);
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !self.palette_open {
-                if self.help_open {
-                    self.help_open = false;
-                } else if self.job.is_some() {
-                    // A job in progress is the loudest thing on screen, so Esc
-                    // stops it before it bothers with a toast.
-                    cancel::request();
-                } else {
-                    self.toasts.clear();
-                }
+                self.handle_escape();
             }
         }
 

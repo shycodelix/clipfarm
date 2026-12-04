@@ -81,6 +81,30 @@ fn share_json_prints_the_trimmed_copy() {
         .expect("text field")
         .contains("#podcast"));
 
+    // An overridden platform changes the budgets; --write with no exports is an
+    // empty, well-formed sidecar list rather than an error.
+    let output = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
+        .args([
+            "share",
+            &project.id.to_string(),
+            "--platform",
+            "youtubeshorts",
+            "--write",
+            "--json",
+        ])
+        .env("CLIPFARM_HOME", &home)
+        .output()
+        .expect("run clipfarm share --platform");
+    assert!(
+        output.status.success(),
+        "share --platform failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("overridden share prints JSON");
+    assert_eq!(value[0]["platform"], "youtubeshorts");
+    assert_eq!(value[0]["sidecars"].as_array().map(Vec::len), Some(0));
+
     std::env::remove_var("CLIPFARM_HOME");
     std::fs::remove_dir_all(home).ok();
 }

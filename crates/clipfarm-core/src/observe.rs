@@ -386,7 +386,8 @@ impl Store {
             .append(true)
             .open(&self.path)?;
         writeln!(file, "{line}")?;
-        self.appends_since_cull.set(self.appends_since_cull.get() + 1);
+        self.appends_since_cull
+            .set(self.appends_since_cull.get() + 1);
         // Rewriting the whole file for one line is the expensive path; cull
         // every few appends instead of every one.
         if self.appends_since_cull.get() >= 8 {

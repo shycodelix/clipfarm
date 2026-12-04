@@ -239,10 +239,12 @@ is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`
 `Esc` to stop the running job or dismiss an overlay), and the light/dark room switch
 or system-following preference is remembered in `config.json`. The selected export
 quality is saved there too, as is **Reduce motion** (Tuning), which turns off egui's
-animated transitions and programmatic scroll glides. A job also stops from the **Stop**
-button in the bottom bar: the engine kills its FFmpeg/yt-dlp child at the next
-checkpoint, a batch stops between clips rather than mid-file, and exports already
-written stay on disk.
+animated transitions, programmatic scroll glides and the animated spinner. Status
+messages appear as pinned cards top-right as well as in the bottom bar, and closing
+the ⌘K palette puts keyboard focus back where it was. A job also stops from the
+**Stop** button in the bottom bar: the engine kills its FFmpeg/yt-dlp child at the
+next checkpoint, a batch stops between clips rather than mid-file, and exports
+already written stay on disk.
 
 ### Post copy and sidecars
 

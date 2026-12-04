@@ -1,10 +1,12 @@
 //! Compare two `clipfarm profile-media --json` runs.
 //!
 //! A hosted runner measures noise, so this only reports the delta between a
-//! baseline and a candidate. `--enforce` is the one way it can fail a build, and
-//! it is meant for a maintainer's own machine, not for CI: without it a slow run
-//! is information, not a red check. The two profiles must describe the same
-//! media, because comparing a 360p sample with a 720p one measures nothing.
+//! baseline and a candidate. `--enforce` (or the PROFILE_ENFORCE_TOLERANCE
+//! environment variable, which sets the tolerance and turns on enforcing) is
+//! the one way it can fail a build: opt in only once baselines are stable, and
+//! never on a runner you have not baselined. The two profiles must describe the
+//! same media, because comparing a 360p sample with a 720p one measures
+//! nothing.
 
 import { appendFileSync, readFileSync } from "node:fs";
 
@@ -21,6 +23,7 @@ const usage =
 
 const argv = process.argv.slice(2);
 const files = [];
+let toleranceSetByFlag = false;
 const options = {
   tolerance: 25,
   enforce: false,
@@ -39,6 +42,7 @@ for (let index = 0; index < argv.length; index += 1) {
   } else if (arg === "--tolerance" || arg.startsWith("--tolerance=")) {
     const value = arg.includes("=") ? arg.slice("--tolerance=".length) : argv[(index += 1)];
     options.tolerance = Number(value);
+    toleranceSetByFlag = true;
     if (!Number.isFinite(options.tolerance) || options.tolerance < 0) {
       fail(`--tolerance needs a percentage, e.g. 25\n${usage}`);
     }
@@ -47,6 +51,17 @@ for (let index = 0; index < argv.length; index += 1) {
   } else {
     files.push(arg);
   }
+}
+
+// CI can turn the report into a gate without editing the workflow: set
+// PROFILE_ENFORCE_TOLERANCE to a percentage. An explicit --tolerance wins.
+if (process.env.PROFILE_ENFORCE_TOLERANCE && !options.enforce && !toleranceSetByFlag) {
+  const fromEnv = Number(process.env.PROFILE_ENFORCE_TOLERANCE);
+  if (!Number.isFinite(fromEnv) || fromEnv < 0) {
+    fail("PROFILE_ENFORCE_TOLERANCE needs a percentage, e.g. 40");
+  }
+  options.tolerance = fromEnv;
+  options.enforce = true;
 }
 
 if (files.length !== 2) {

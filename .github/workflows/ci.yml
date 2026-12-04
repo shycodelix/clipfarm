@@ -25,6 +25,32 @@ jobs:
       - name: Profile comparison tooling
         run: node scripts/test-compare-profile.mjs
 
+  # Warnings are denied, in their own job: a warning that lands silently in the
+  # test matrix is a warning nobody ever removes.
+  lint:
+    name: Clippy (deny warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 \
+            | tee "$RUNNER_TEMP/clippy.txt"
+      - name: Report Clippy diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "error(\[|:)" -A3 "$RUNNER_TEMP/clippy.txt" | head -n 60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          tail -n 20 "$RUNNER_TEMP/clippy.txt"
+
   test:
     name: test (${{ matrix.os }})
     strategy:
@@ -37,8 +63,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
@@ -53,25 +77,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      # Short diagnostics keep the job log readable, and the annotations step below
-      # turns a failure into a file-and-line summary on the checks page.
-      - name: Clippy
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo clippy --workspace --all-targets --message-format=short 2>&1 \
-            | tee "$RUNNER_TEMP/clippy.txt"
-
-      - name: Report Clippy diagnostics
-        if: failure()
-        shell: bash
-        run: |
-          grep -E "error(\[|:)" -A3 "$RUNNER_TEMP/clippy.txt" | head -n 60 | while IFS= read -r line; do
-            echo "::error::$line"
-          done
-          tail -n 20 "$RUNNER_TEMP/clippy.txt"
-
-      # The FFmpeg pipeline runs in its own Linux job below, alongside this matrix.
+      # Clippy runs as its own required job above; the pipeline runs in its own
+      # Linux/Windows job below.
       - name: Unit tests
         shell: bash
         run: |
@@ -104,22 +111,35 @@ jobs:
           cargo run -p clipfarm-cli -- prune --dry-run
           cargo run -p clipfarm-cli -- prune --older-than-days 30 --dry-run
           cargo run -p clipfarm-cli -- commands --json
+          cargo run -p clipfarm-cli -- observe --json
 
+  # The real-FFmpeg pipeline on both required platforms: the fixture generates
+  # itself, and the test falls back to PATH when CLIPFARM_TEST_FFMPEG is unset,
+  # which is how the Windows runner finds the choco-installed pair.
   ffmpeg-integration:
-    name: FFmpeg pipeline (Linux)
-    runs-on: ubuntu-latest
+    name: FFmpeg pipeline (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install FFmpeg
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y
       - uses: Swatinem/rust-cache@v2
       - name: Run the end-to-end pipeline test
-        env:
-          CLIPFARM_TEST_FFMPEG: /usr/bin/ffmpeg
-        run: cargo test -p clipfarm-core --test ffmpeg_pipeline -- --nocapture
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p clipfarm-core --test ffmpeg_pipeline -- --nocapture
 
   performance-baseline:
     name: Synthetic media profile (Linux)

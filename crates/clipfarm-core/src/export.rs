@@ -669,6 +669,10 @@ pub fn export_batch_in(
             }
         }
         if let Err(error) = crate::project::save_project(project) {
+            // A landed export with a lost bookkeeping entry is a failure the
+            // summary owns, not a line that scrolls away.
+            let reason = format!("exported, but could not save the project: {error}");
+            report.failures.push((*index, reason));
             progress(
                 overall(1.0),
                 &format!("exported, but could not save: {error}"),

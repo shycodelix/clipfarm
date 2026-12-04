@@ -38,6 +38,11 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Reduced motion also replaces the animated spinner with a quiet "working…" label, and the command palette returns keyboard focus where it was on close.
 - `observe.jsonl` culls on a cadence rather than rewriting the file after every append, and the scheduled binaries verification publishes a SHA-256 report artifact.
 - `share`'s command entry and flags are pinned by a CLI contract test.
+- Clippy is its own required CI job with warnings denied, and the FFmpeg pipeline runs on Windows as well as Linux.
+- Thumbnails are written at 480px (the largest surface is 330px) and strip grabs reuse the previous strip's GPU textures when the frame count matches.
+- The bottom bar estimates "~Ns left" once a job has enough progress to have an estimate; Esc dismissal is one documented order (help → job → toasts); the palette keeps its last query with an explicit Clear.
+- `clipfarm observe --json` summarizes the opt-in local event store by kind; a batch export whose project save fails is a reported failure, not a lost line.
+- `PROFILE_ENFORCE_TOLERANCE` lets CI turn the two-run profile comparison into a gate without editing the workflow; Dependabot groups cargo minor/patch updates.
 - The Trend Desk shows relative freshness ("refreshed 5m ago", "last refresh failed 32m ago") beside the absolute timestamp.
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.

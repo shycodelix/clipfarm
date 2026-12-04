@@ -141,6 +141,12 @@ enum Command {
     },
     /// Print a paste-ready report for a bug report.
     Support,
+    /// Summarize the opt-in, local-only usage events; nothing leaves the machine.
+    Observe {
+        /// Print counts as JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Adjust a clip with a plain-English instruction.
     Refine {
         project: String,
@@ -505,15 +511,18 @@ fn run() -> Result<()> {
             force,
         } => share(
             &project,
-            platform,
-            clip,
-            json,
-            write,
-            only_exported,
-            dry_run,
-            force,
+            ShareOptions {
+                platform,
+                clip,
+                json,
+                write,
+                only_exported,
+                dry_run,
+                force,
+            },
         ),
         Command::Support => support(&config),
+        Command::Observe { json } => observe(json),
         Command::Refine {
             project,
             clip,
@@ -1379,19 +1388,30 @@ fn sidecar_path(export: &std::path::Path) -> std::path::PathBuf {
     export.with_extension("txt")
 }
 
-/// The copy to paste with a clip: title, caption and hashtags, trimmed to one
-/// platform's limits. Nothing is uploaded; this is a sheet to review and copy.
-#[allow(clippy::too_many_arguments)]
-fn share(
-    selector: &str,
+/// Everything `share` needs beyond the project selector, as one struct so the
+/// function keeps a normal signature.
+struct ShareOptions {
     platform: Option<String>,
-    only: Option<String>,
+    clip: Option<String>,
     json: bool,
     write: bool,
     only_exported: bool,
     dry_run: bool,
     force: bool,
-) -> Result<()> {
+}
+
+/// The copy to paste with a clip: title, caption and hashtags, trimmed to one
+/// platform's limits. Nothing is uploaded; this is a sheet to review and copy.
+fn share(selector: &str, options: ShareOptions) -> Result<()> {
+    let ShareOptions {
+        platform,
+        clip: only,
+        json,
+        write,
+        only_exported,
+        dry_run,
+        force,
+    } = options;
     let project = project::load_project(selector)?;
     let platform = match platform {
         Some(value) => Platform::parse(&value)?,
@@ -1561,6 +1581,51 @@ fn share(
         println!();
     }
     println!("  Review, then paste. Nothing was uploaded.\n");
+    Ok(())
+}
+
+/// The opt-in usage events this machine recorded, summarized by kind. Reading
+/// them is local: nothing is uploaded, and the file only exists when the Tuning
+/// switch was on.
+fn observe(json: bool) -> Result<()> {
+    let store = clipfarm_core::observe::Store::new(true).ok();
+    let mut events = Vec::new();
+    if let Some(store) = store.as_ref() {
+        events = store.recent_events()?;
+    }
+    if events.is_empty() {
+        if json {
+            println!("{{\"events\": []}}");
+        } else {
+            println!(
+                "\n  No local usage data has been recorded. It only exists while\n  the Tuning switch is on, and it never leaves this machine.\n"
+            );
+        }
+        return Ok(());
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for event in &events {
+        *counts.entry(event.kind.label()).or_default() += 1;
+    }
+    if json {
+        let rows: Vec<serde_json::Value> = counts
+            .iter()
+            .map(|(kind, count)| serde_json::json!({ "kind": kind, "events": count }))
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::Value::Array(rows))?
+        );
+        return Ok(());
+    }
+    println!(
+        "\n  Local usage events · {} recorded · opt-in, never uploaded\n",
+        events.len()
+    );
+    for (kind, count) in &counts {
+        println!("  {:<26} {}", kind, count);
+    }
+    println!();
     Ok(())
 }
 

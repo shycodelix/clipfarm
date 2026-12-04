@@ -187,6 +187,18 @@ Three caches keep the clips room cheap to draw:
 The clip grid borrows `project.clips` instead of cloning it each frame; card clicks
 and drop-zone landings are recorded during the pass and applied after it.
 
+## Local usage events
+
+`observe.rs` is the privacy boundary: opt-in, off by default, no network. Events are
+coarse and allowlisted — `app_started`, `harvest_started`, `harvest_completed`,
+`harvest_failed`, `clip_refined`, `clip_exported`, `share_copied`,
+`share_sidecar_written`, `trend_refreshed`, `trend_refresh_failed` — and everything
+they carry is a bounded enum (screen, source kind, clip-count bucket, failure
+category, refine shape, export kind, encoder bucket). No clip text, path, URL or
+error text is ever stored. The file is `<data>/observe.jsonl`, capped at 256 events
+and culled on a cadence rather than after every append; `clipfarm observe --json`
+summarizes it locally, and nothing reads it anywhere else.
+
 ## Concurrency
 
 The UI runs one media job at a time and sends `JobEvent::{Progress, Harvest,

@@ -130,7 +130,9 @@ pub fn thumbnail(tools: &Tools, input: &Path, at: f64, out: &Path) -> Result<Pat
         .arg(format!("{:.3}", at.max(0.0)))
         .arg("-i")
         .arg(input)
-        .args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4"])
+        // The largest display surface is the 330px inspector, so 480 keeps
+        // HiDPI headroom while halving the pixels the UI thread decodes.
+        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4"])
         .arg(out)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
