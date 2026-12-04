@@ -401,7 +401,7 @@ cargo build -p clipfarm-app
 npm run release:manifests:test
 
 # Profile comparison: two profile-media runs, reported, only fails with --enforce
-npm run profile:compare:test
+npm run verify:node
 
 # Binary resolution: override → bundled → <data>/bin → PATH, no FFmpeg needed
 cargo test -p clipfarm-core --test binary_resolution

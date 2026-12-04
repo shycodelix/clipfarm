@@ -135,7 +135,10 @@ struct Toast {
 /// composed from, so an edit rebuilds it and nothing stale survives.
 type PostCopyCache = HashMap<
     (Uuid, &'static str),
-    ((String, String, Vec<String>), clipfarm_core::share::PostCopy),
+    (
+        (String, String, Vec<String>),
+        clipfarm_core::share::PostCopy,
+    ),
 >;
 
 pub struct ClipfarmApp {
@@ -252,6 +255,7 @@ impl ClipfarmApp {
             config.dark.unwrap_or(true)
         };
         let quality = quality_from_preset(&config.export_preset);
+        let palette_recent = config.palette_recent.clone();
         let mut app = Self {
             dark,
             screen: Screen::Farm,
@@ -286,7 +290,7 @@ impl ClipfarmApp {
             palette_query: String::new(),
             palette_selected: 0,
             focus_search: false,
-            palette_recent: Vec::new(),
+            palette_recent,
             help_open: false,
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
@@ -3926,6 +3930,10 @@ impl ClipfarmApp {
             if self.palette_recent.len() > 5 {
                 self.palette_recent.remove(0);
             }
+            // One small config write per palette command keeps the list across
+            // restarts; it is not on the frame path.
+            self.config.palette_recent = self.palette_recent.clone();
+            let _ = self.config.save();
         }
     }
 

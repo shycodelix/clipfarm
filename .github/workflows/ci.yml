@@ -20,10 +20,8 @@ jobs:
           sudo apt-get install -y ruby
       - name: Format
         run: cargo fmt --check
-      - name: Release manifest generator
-        run: node scripts/test-write-release-manifests.mjs
-      - name: Profile comparison tooling
-        run: node scripts/test-compare-profile.mjs
+      - name: Node-side gates (release manifests, profile comparison)
+        run: npm run verify:node
 
   # Warnings are denied, in their own job: a warning that lands silently in the
   # test matrix is a warning nobody ever removes.

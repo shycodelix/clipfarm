@@ -177,6 +177,17 @@ fn commands_and_flags_stay_advertised() {
         !share["about"].as_str().unwrap_or_default().is_empty(),
         "share keeps an about line"
     );
+    // Every command is documented, because `commands --json` is the source a
+    // script reads instead of parsing `--help` text.
+    let rows = value.as_array().expect("commands --json is a list");
+    assert!(!rows.is_empty(), "commands --json lists the commands");
+    for row in rows {
+        assert!(
+            !row["about"].as_str().unwrap_or_default().is_empty(),
+            "{} keeps an about line",
+            row["command"]
+        );
+    }
 
     let help = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
         .args(["share", "--help"])

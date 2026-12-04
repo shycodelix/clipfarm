@@ -51,6 +51,11 @@ pub struct AppConfig {
     /// Disable egui's animated transitions and programmatic scroll animation.
     #[serde(default)]
     pub reduced_motion: bool,
+    /// The palette commands run most recently, newest last, so the one someone
+    /// repeats is a keystroke away after a restart too. Unknown labels are
+    /// ignored by the palette, so a stale entry cannot break it.
+    #[serde(default)]
+    pub palette_recent: Vec<String>,
 }
 
 fn default_llm_endpoint() -> String {
@@ -91,6 +96,7 @@ impl Default for AppConfig {
             llm_enabled: false,
             observe_enabled: false,
             reduced_motion: false,
+            palette_recent: Vec::new(),
         }
     }
 }
