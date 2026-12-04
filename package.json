@@ -12,6 +12,10 @@
     "binaries:fetch:all": "node scripts/fetch-binaries.mjs --profile full --write-lock",
     "binaries:verify": "node scripts/fetch-binaries.mjs --verify-only",
     "release:manifests:test": "node scripts/test-write-release-manifests.mjs",
-    "verify": "cargo fmt --check && cargo clippy --workspace --all-targets && cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports && cargo build -p clipfarm-app && npm run release:manifests:test"
+    "verify:fmt": "cargo fmt --check",
+    "verify:lint": "cargo clippy --workspace --all-targets",
+    "verify:test": "cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports",
+    "verify:build": "cargo build -p clipfarm-app && npm run release:manifests:test",
+    "verify": "npm run verify:fmt && npm run verify:lint && npm run verify:test && npm run verify:build"
   }
 }

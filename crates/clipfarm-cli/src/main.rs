@@ -129,6 +129,12 @@ enum Command {
         /// Also write a `.txt` beside each export, so the copy travels with it.
         #[arg(long)]
         write: bool,
+        /// Only clips that already have an export.
+        #[arg(long)]
+        only_exported: bool,
+        /// Report what `--write` would do without writing anything.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Print a paste-ready report for a bug report.
     Support,
@@ -171,6 +177,9 @@ enum Command {
         /// Number of frame seeks to measure (1–20).
         #[arg(long, default_value_t = 5)]
         samples: usize,
+        /// Print machine-readable measurements instead of the table.
+        #[arg(long)]
+        json: bool,
     },
     /// Export every clip in a project, in order.
     ExportAll {
@@ -356,9 +365,13 @@ fn run() -> Result<()> {
         }
         Command::Projects { json } => list_projects(json),
         Command::Trends { niche, refresh } => trends(niche, refresh),
-        Command::ProfileMedia { input, samples } => {
+        Command::ProfileMedia {
+            input,
+            samples,
+            json,
+        } => {
             let tools = Tools::discover(&config)?;
-            profile_media(&tools, &input, samples)
+            profile_media(&tools, &input, samples, json)
         }
         Command::Ingest {
             inputs,
@@ -484,7 +497,9 @@ fn run() -> Result<()> {
             clip,
             json,
             write,
-        } => share(&project, platform, clip, json, write),
+            only_exported,
+            dry_run,
+        } => share(&project, platform, clip, json, write, only_exported, dry_run),
         Command::Support => support(&config),
         Command::Refine {
             project,
@@ -1348,6 +1363,8 @@ fn share(
     only: Option<String>,
     json: bool,
     write: bool,
+    only_exported: bool,
+    dry_run: bool,
 ) -> Result<()> {
     let project = project::load_project(selector)?;
     let platform = match platform {
@@ -1357,6 +1374,14 @@ fn share(
     let indices: Vec<usize> = match only {
         Some(value) => vec![pipeline::find_clip_index(&project, &value)?],
         None => (0..project.clips.len()).collect(),
+    };
+    let indices: Vec<usize> = if only_exported {
+        indices
+            .into_iter()
+            .filter(|index| !project.clips[*index].exports.is_empty())
+            .collect()
+    } else {
+        indices
     };
     if indices.is_empty() {
         println!("\n  This harvest has no clips yet. Run `clipfarm analyze` first.\n");
@@ -1374,15 +1399,24 @@ fn share(
 
     if write {
         let mut written = 0;
+        let mut planned = 0;
         for (index, copy) in &copies {
             for export in &project.clips[*index].exports {
-                if std::fs::write(sidecar_path(&export.path), copy.text()).is_ok() {
+                let sidecar = sidecar_path(&export.path);
+                if dry_run {
+                    planned += 1;
+                    if !json {
+                        println!("  · would write {}", sidecar.display());
+                    }
+                } else if std::fs::write(&sidecar, copy.text()).is_ok() {
                     written += 1;
                 }
             }
         }
         if !json {
-            if written > 0 {
+            if dry_run {
+                println!("  {planned} sidecar .txt file(s) would be written. Nothing was written.\n");
+            } else if written > 0 {
                 println!("  Wrote {written} sidecar .txt file(s) beside the exports.\n");
             } else {
                 println!("  No export to write beside yet — render or copy one first.\n");
@@ -1688,7 +1722,22 @@ fn sample_times(duration: f64, samples: usize) -> Result<Vec<f64>> {
         .collect())
 }
 
-fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize) -> Result<()> {
+/// The value at `fraction` of a sorted sample, nearest-rank: one sample reports
+/// itself rather than an interpolation of one point.
+fn percentile(sorted: &[f64], fraction: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = (fraction.clamp(0.0, 1.0) * sorted.len() as f64).ceil() as usize;
+    sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
+}
+
+fn profile_media(
+    tools: &Tools,
+    input: &std::path::Path,
+    samples: usize,
+    json: bool,
+) -> Result<()> {
     let probe_started = Instant::now();
     let media = clipfarm_core::media::probe(tools, input)?;
     let probe_seconds = probe_started.elapsed().as_secs_f64();
@@ -1709,6 +1758,28 @@ fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize) -> Resu
     let cleanup = std::fs::remove_dir_all(&scratch);
     let elapsed = result?;
     cleanup?;
+
+    if json {
+        let mut sorted = elapsed.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let payload = serde_json::json!({
+            "input": input.display().to_string(),
+            "duration": media.duration,
+            "width": media.width,
+            "height": media.height,
+            "fps": media.fps,
+            "probe_seconds": probe_seconds,
+            "seek_p50_seconds": percentile(&sorted, 0.5),
+            "seek_p95_seconds": percentile(&sorted, 0.95),
+            "samples": positions
+                .iter()
+                .zip(elapsed.iter())
+                .map(|(at, seconds)| serde_json::json!({ "at": at, "seconds": seconds }))
+                .collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
 
     println!("\n  Media profile: {}", input.display());
     println!(
@@ -1772,9 +1843,18 @@ fn truncate(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        add_tag, aggregate_export_days, is_temp_work_dir_name, normalize_tag, sample_times,
-        sidecar_path,
+        add_tag, aggregate_export_days, is_temp_work_dir_name, normalize_tag, percentile,
+        sample_times, sidecar_path,
     };
+
+    #[test]
+    fn percentiles_use_nearest_rank() {
+        assert_eq!(percentile(&[], 0.5), 0.0);
+        assert_eq!(percentile(&[5.0], 0.95), 5.0);
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.5), 2.0);
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.95), 4.0);
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.0), 1.0);
+    }
 
     #[test]
     fn sidecars_sit_beside_their_export() {

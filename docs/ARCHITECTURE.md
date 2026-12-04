@@ -41,19 +41,25 @@ progress through a callback.
 | `filter` | the clips view: search, unexported / captions-off switches, plan / hook / length order |
 | `view` | the saved clips view per harvest: schema version, tolerant load, path in `<data>/views/` |
 | `metadata` | offline titles/captions/hashtags + optional local-LLM polish |
+| `share` | the post copy: per-platform title/caption/hashtag budgets, tag cleanup, the paste-ready sheet |
 | `trends` | bundled niche/platform profiles, bounded validated HTTPS refresh, local override and fallback diagnostics |
 | `refine` | natural-language instruction → explicit `RefineOp`s |
 | `undo` | the labelled undo/redo stack: cap, redo branch, no-op discard |
 | `export` | raw stream copy, 9:16 render, encoder selection, ceiling fallback |
 | `pipeline` | ingest → analyze orchestration, thumbnails, clip lookup, default paths |
+| `observe` | opt-in local usage log: bounded events, buckets and ids, never clip text |
+| `models` | whisper model discovery and a size-checked download into `<data>/models` |
+| `updates` | managed yt-dlp update: SHA-256 verification and rollback on a bad download |
+| `util` | human bytes/durations, atomic writes, progress parsing, slugify |
 | `llm` | minimal Ollama JSON client with a loopback guard |
 
 ### `clipfarm-cli`
 
 A thin `clap` front end: `doctor [--json] [--fix]`, `ingest` (one or more inputs,
 `--json`), `analyze`, `projects [--json]`, `clips [--search] [--unexported]
-[--sort plan|hook|length] [--json]`, `stats [--trend] [--json]`, `tags [--apply TAG] [--json]`, `refine`,
-`export`, `export-all [--search] [--unexported]`, `frame [--search]`, `profile-media [--samples 1..20]`, `models
+[--sort plan|hook|length] [--json]`, `stats [--trend] [--json]`, `tags [--apply TAG] [--json]`,
+`share [--platform] [--clip] [--json] [--write] [--only-exported] [--dry-run]`, `refine`,
+`export`, `export-all [--search] [--unexported]`, `frame [--search]`, `profile-media [--samples 1..20] [--json]`, `models
 [--download]`, `repair`, `update-ytdlp`, `prune [--dry-run]`, `view-reset`,
 `support`, `trends [--refresh HTTPS_URL]`, `paths`, `open [--screen farm|clips|trends|tuning]` (which launches
 the app binary the resolver finds) and `commands [--json]` (the command list generated
@@ -71,7 +77,9 @@ bounded to a 128-clip window around the selection; frame previews are debounced 
 scrubbing and discarded when the selection changes. Export quality and theme preference
 live in `config.json`.
 Every action is also a row in the `⌘/Ctrl+K` palette (`palette::matches` filters it),
-so the UI has one entry point instead of a growing set of shortcuts.
+so the UI has one entry point instead of a growing set of shortcuts. The clip
+inspector prints the post copy through `core::share`, so what `C` puts on the
+clipboard is exactly what `clipfarm share` prints and `--write` saves.
 
 ## Bundled binaries
 

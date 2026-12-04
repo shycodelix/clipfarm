@@ -143,6 +143,7 @@ cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
 
 # Measure ffprobe and frame-seek latency across a long recording
 cargo run --release -p clipfarm-cli -- profile-media ~/Videos/interview.mp4 --samples 8
+cargo run --release -p clipfarm-cli -- profile-media ~/Videos/interview.mp4 --json
 
 # Whisper weights on demand, and a portable copy of the tools you already have
 cargo run --release -p clipfarm-cli -- models --download
@@ -164,7 +165,8 @@ cargo run --release -p clipfarm-cli -- tags <project-id> --apply behindthescenes
 cargo run --release -p clipfarm-cli -- share <project-id>
 cargo run --release -p clipfarm-cli -- share <project-id> --platform youtube_shorts --json
 # Write the copy beside each export as <clip>.txt
-cargo run --release -p clipfarm-cli -- share <project-id> --write
+cargo run --release -p clipfarm-cli -- share <project-id> --write --dry-run
+cargo run --release -p clipfarm-cli -- share <project-id> --write --only-exported
 cargo run --release -p clipfarm-cli -- trends
 # Optional network request: refresh from your own HTTPS JSON profile feed
 cargo run --release -p clipfarm-cli -- trends --refresh https://example.com/trends.json
