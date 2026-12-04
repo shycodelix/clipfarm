@@ -378,6 +378,9 @@ cargo build -p clipfarm-app
 # Release manifest generation and syntax checks
 npm run release:manifests:test
 
+# Profile comparison: two profile-media runs, reported, only fails with --enforce
+npm run profile:compare:test
+
 # Binary resolution: override → bundled → <data>/bin → PATH, no FFmpeg needed
 cargo test -p clipfarm-core --test binary_resolution
 
@@ -390,6 +393,11 @@ proves the search order, so "FFmpeg not detected" regressions fail in CI. The pi
 test generates a 36-second 720p fixture with alternating speech and silence, proves every
 planned clip is ≤60s, checks thumbnails, exports a raw trim and a 1080×1920 render, and
 asserts a 61-second clip is rejected.
+
+`npm run profile:compare baseline.json candidate.json` diffs two `profile-media --json`
+runs: it refuses two different media, reports each metric's change, and only fails a build
+with `--enforce`. CI profiles one sample twice and reports the drift in its job summary, so
+hosted-runner noise stays information instead of a red check.
 
 CI also stages the real bundled binaries for `x86_64-unknown-linux-gnu` and runs the
 resolver next to them, which is the same check the release workflow does before
