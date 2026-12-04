@@ -146,6 +146,9 @@ enum Command {
         /// Print counts as JSON instead of a table.
         #[arg(long)]
         json: bool,
+        /// Delete the local usage file, the same "clear" Tuning offers.
+        #[arg(long)]
+        clear: bool,
     },
     /// Adjust a clip with a plain-English instruction.
     Refine {
@@ -529,7 +532,7 @@ fn run() -> Result<()> {
             },
         ),
         Command::Support => support(&config),
-        Command::Observe { json } => observe(json),
+        Command::Observe { json, clear } => observe(json, clear),
         Command::Refine {
             project,
             clip,
@@ -1594,13 +1597,25 @@ fn share(selector: &str, options: ShareOptions) -> Result<()> {
 /// The opt-in usage events this machine recorded, summarized by kind. Reading
 /// them is local: nothing is uploaded, and the file only exists when the Tuning
 /// switch was on.
-fn observe(json: bool) -> Result<()> {
-    let store = clipfarm_core::observe::Store::new(true).ok();
-    let (events, dropped) = match store.as_ref().map(|store| store.summarize()) {
-        Some(Ok(result)) => result,
-        Some(Err(error)) => return Err(error),
-        None => (Vec::new(), 0),
-    };
+fn observe(json: bool, clear: bool) -> Result<()> {
+    let store = clipfarm_core::observe::Store::new(true)?;
+    if clear {
+        store.clear()?;
+        if json {
+            let payload = serde_json::json!({
+                "cleared": true,
+                "path": store.path().display().to_string(),
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+            return Ok(());
+        }
+        println!(
+            "\n  Local usage data deleted from {}.\n  Observation stays opt-in and off by default.\n",
+            store.path().display()
+        );
+        return Ok(());
+    }
+    let (events, dropped) = store.summarize()?;
     let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for event in &events {
         *counts.entry(event.kind.label()).or_default() += 1;

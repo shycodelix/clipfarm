@@ -55,6 +55,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
 - Keyboard focus renders a visible 2px accent ring, and `preview_file` is proven to reject non-UTF-8 feed bytes.
+- The Trend Desk reads its saved override once instead of on every frame (and reloads it when a refresh finishes); the palette keeps five recent commands instead of three; `observe --clear` deletes the local usage log, and the cull cadence is a named constant.
 - `npm run profile:compare` diffs two `profile-media --json` runs: it refuses different media unless `--allow-different-media`, reports each metric's change against `--tolerance` (25% by default), and only fails a build with `--enforce`. CI profiles the long sample twice and reports that drift in the job summary, so a noisy hosted runner never turns into a red check; `npm run verify` runs the comparison's tests.
 
 Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile, the profile comparison tool and the release-manifest generator. Re-check with `npm run verify` (or the CI run on the latest commit) before trusting this list.

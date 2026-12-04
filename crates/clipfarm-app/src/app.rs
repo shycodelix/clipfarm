@@ -170,6 +170,9 @@ pub struct ClipfarmApp {
     /// A local feed file previewed on the desk; nothing from it is saved.
     trend_preview_path: String,
     trend_preview: Option<Result<Vec<trends::TrendProfile>, String>>,
+    /// The saved trend override, read from disk once instead of on every frame;
+    /// cleared when a refresh finishes so the desk reloads what it wrote.
+    trend_override: Option<Result<Option<Vec<trends::TrendProfile>>, String>>,
     /// When the post copy last landed on the clipboard, so the button can say so
     /// instead of only the toast.
     copied_at: Option<Instant>,
@@ -297,6 +300,7 @@ impl ClipfarmApp {
             trend_url: String::new(),
             trend_preview_path: String::new(),
             trend_preview: None,
+            trend_override: None,
             copied_at: None,
             copy_cache: HashMap::new(),
             thumb_rx: Vec::new(),
@@ -1025,6 +1029,8 @@ impl ClipfarmApp {
                         .map(|job| job.label == "Refreshing trends")
                         .unwrap_or(false);
                     if was_trends {
+                        // The feed on disk just changed; read it on the next draw.
+                        self.trend_override = None;
                         let _ = self.record_event(observe::Event {
                             kind: observe::EventKind::TrendRefreshed,
                             screen: Some(observe::Screen::Trends),
@@ -1078,6 +1084,8 @@ impl ClipfarmApp {
                         .map(|job| job.label == "Refreshing trends")
                         .unwrap_or(false);
                     if was_trends {
+                        // The feed on disk just changed; read it on the next draw.
+                        self.trend_override = None;
                         let _ = self.record_event(observe::Event {
                             kind: observe::EventKind::TrendRefreshFailed,
                             screen: Some(observe::Screen::Trends),
@@ -2952,9 +2960,17 @@ impl ClipfarmApp {
             .color(p.muted),
         );
         ui.add_space(16.0);
-        let (override_profiles, override_error) = match trends::load_override_result() {
-            Ok(profiles) => (profiles, None),
-            Err(error) => (None, Some(format!("{error:#}"))),
+        // Read the override once, not once per frame: this screen redraws on
+        // every scroll and keystroke, and the file only changes when a refresh
+        // finishes or the desk is reopened.
+        if self.trend_override.is_none() {
+            let loaded = trends::load_override_result().map_err(|error| format!("{error:#}"));
+            self.trend_override = Some(loaded);
+        }
+        let (override_profiles, override_error) = match self.trend_override.as_ref() {
+            Some(Ok(profiles)) => (profiles.clone(), None),
+            Some(Err(error)) => (None, Some(error.clone())),
+            None => (None, None),
         };
         if let Some(error) = &override_error {
             ui.colored_label(
@@ -3906,7 +3922,7 @@ impl ClipfarmApp {
             self.run_palette(ctx, command);
             self.palette_recent.retain(|recent| *recent != label);
             self.palette_recent.push(label);
-            if self.palette_recent.len() > 3 {
+            if self.palette_recent.len() > 5 {
                 self.palette_recent.remove(0);
             }
         }

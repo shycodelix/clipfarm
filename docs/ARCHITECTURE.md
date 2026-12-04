@@ -200,8 +200,9 @@ coarse and allowlisted — `app_started`, `harvest_started`, `harvest_completed`
 they carry is a bounded enum (screen, source kind, clip-count bucket, failure
 category, refine shape, export kind, encoder bucket). No clip text, path, URL or
 error text is ever stored. The file is `<data>/observe.jsonl`, capped at 256 events
-and culled on a cadence rather than after every append; `clipfarm observe --json`
-summarizes it locally, and nothing reads it anywhere else.
+and culled once every eight appends rather than after every one; `clipfarm observe
+--json` summarizes it locally, `clipfarm observe --clear` deletes it, and nothing
+reads it anywhere else.
 
 ## Concurrency
 

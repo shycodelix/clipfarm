@@ -11,7 +11,7 @@
 use serde::Deserialize;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::project::data_dir;
 
@@ -21,6 +21,10 @@ use crate::project::data_dir;
 
 /// Name of the local observation file kept in the data directory.
 const OBSERVE_FILE: &str = "observe.jsonl";
+
+/// Rewriting the whole file to trim it costs more than the trim saves, so it is
+/// only rewritten once every this many appends rather than on every line.
+const CULL_EVERY_APPENDS: usize = 8;
 
 /// The app setting that controls whether observation is enabled.
 ///
@@ -390,7 +394,7 @@ impl Store {
             .set(self.appends_since_cull.get() + 1);
         // Rewriting the whole file for one line is the expensive path; cull
         // every few appends instead of every one.
-        if self.appends_since_cull.get() >= 8 {
+        if self.appends_since_cull.get() >= CULL_EVERY_APPENDS {
             self.appends_since_cull.set(0);
             self.cull()?;
         }
@@ -408,6 +412,12 @@ impl Store {
     /// Returns `true` if the local observation file exists.
     pub fn has_data(&self) -> bool {
         self.path.exists()
+    }
+
+    /// Where the local observation file lives, so `clipfarm observe` can name it
+    /// without a second copy of the path rule.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Read recent events for the local usage summary, if observation is enabled.
@@ -641,7 +651,7 @@ mod tests {
         path
     }
 
-    fn enabled_store(temp: &PathBuf) -> Store {
+    fn enabled_store(temp: &Path) -> Store {
         Store {
             path: temp.join(OBSERVE_FILE),
             enabled: true,
@@ -650,7 +660,7 @@ mod tests {
         }
     }
 
-    fn disabled_store(temp: &PathBuf) -> Store {
+    fn disabled_store(temp: &Path) -> Store {
         Store {
             path: temp.join(OBSERVE_FILE),
             enabled: false,
@@ -715,14 +725,17 @@ mod tests {
         let store = enabled_store(&temp);
         store.clear().unwrap();
 
-        for _ in 0..6 {
+        // Below the cadence the file only grows; a cull is not a per-line cost.
+        for _ in 0..(CULL_EVERY_APPENDS - 1) {
             store.append(make_event(EventKind::ClipExported)).unwrap();
         }
+        assert_eq!(store.recent_events().unwrap().len(), CULL_EVERY_APPENDS - 1);
 
+        // The append that reaches the cadence culls the file back to the bound.
+        store.append(make_event(EventKind::ClipExported)).unwrap();
         let events = store.recent_events().unwrap();
         assert_eq!(events.len(), 4);
-        assert_eq!(events[0].kind, EventKind::ClipExported);
-        assert_eq!(events[3].kind, EventKind::ClipExported);
+        assert!(events.iter().all(|event| event.kind == EventKind::ClipExported));
     }
 
     #[test]
