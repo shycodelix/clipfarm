@@ -307,7 +307,7 @@ fn feed_identity(url: &str) -> Result<String> {
         .split_once("://")
         .map(|(_, remainder)| remainder)
         .unwrap_or_default()
-        .split(|character| matches!(character, '/' | '?' | '#'))
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();

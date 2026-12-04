@@ -123,7 +123,7 @@ pub struct ToolStatus {
 
 /// What the bundled FFmpeg was probed for. Surfaced before a render starts so a
 /// caption-less or software-only build is visible, not a mid-export surprise.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Capabilities {
     /// First line of `ffmpeg -version`, when FFmpeg was found.
     pub ffmpeg_version: Option<String>,
@@ -131,16 +131,6 @@ pub struct Capabilities {
     pub libass: bool,
     /// Best hardware H.264 encoder this machine can actually open.
     pub hardware_encoder: Option<String>,
-}
-
-impl Default for Capabilities {
-    fn default() -> Self {
-        Self {
-            ffmpeg_version: None,
-            libass: false,
-            hardware_encoder: None,
-        }
-    }
 }
 
 /// The machine the report came from, so a bug report or a CI log says where a

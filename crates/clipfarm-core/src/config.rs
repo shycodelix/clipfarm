@@ -86,7 +86,8 @@ impl Default for AppConfig {
 fn env_path(names: &[&str]) -> Option<PathBuf> {
     names
         .iter()
-        .find_map(|name| std::env::var_os(name))
+        .copied()
+        .find_map(std::env::var_os)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
