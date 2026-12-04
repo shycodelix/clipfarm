@@ -212,7 +212,7 @@ jobs:
       # The archive cache is keyed on the manifest: a bump re-downloads, and an
       # unchanged pin stops paying for the ~150 MB on every run.
       - name: Cache the downloaded binaries
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: .cache/binaries
           key: clipfarm-binaries-${{ hashFiles('scripts/binaries.manifest.json') }}
