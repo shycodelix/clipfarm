@@ -49,8 +49,23 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      # Short diagnostics keep the job log readable, and the annotations step below
+      # turns a failure into a file-and-line summary on the checks page.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --message-format=short 2>&1 \
+            | tee "$RUNNER_TEMP/clippy.txt"
+
+      - name: Report Clippy diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "error(\[|:)" -A3 "$RUNNER_TEMP/clippy.txt" | head -n 60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          tail -n 20 "$RUNNER_TEMP/clippy.txt"
 
       # The FFmpeg pipeline runs in its own Linux job below, alongside this matrix.
       - name: Unit tests
