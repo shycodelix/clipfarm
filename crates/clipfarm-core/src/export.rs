@@ -610,6 +610,15 @@ pub fn export_batch_in(
     if let Some(dir) = dir {
         std::fs::create_dir_all(dir)?;
     }
+    // Probe once for the whole batch: without cached media info, every clip in
+    // the batch pays for its own ffprobe.
+    if project.media.is_none() {
+        if let Some(source) = project.source.as_ref() {
+            if let Ok(media) = media::probe(tools, &source.path) {
+                project.media = Some(media);
+            }
+        }
+    }
     let mut report = BatchReport::default();
     for (position, index) in indices.iter().enumerate() {
         if crate::cancel::is_cancelled() {

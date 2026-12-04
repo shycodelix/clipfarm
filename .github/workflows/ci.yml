@@ -172,8 +172,16 @@ jobs:
             target/profile-media/long-720p-mpeg4.mp4 --samples 5 \
             | tee target/profile-media/long-720p-mpeg4.txt
 
+          # The same long sample as machine-readable numbers, for the smoke check.
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-h264.mp4 --samples 5 --json \
+            | tee target/profile-media/long-720p-h264.json
+
           # A smoke check, not a budget: the long sample must have produced numbers.
           test -s target/profile-media/long-720p-h264.txt
+      - name: Check the profile smoke ceiling
+        shell: bash
+        run: node scripts/check-profile.mjs target/profile-media/long-720p-h264.json 5
       - name: Summarize the profile
         if: always()
         shell: bash
@@ -196,7 +204,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: synthetic-media-profile-${{ github.sha }}
-          path: target/profile-media/*.txt
+          path: |
+            target/profile-media/*.txt
+            target/profile-media/*.json
           if-no-files-found: warn
 
   # The zero-missing-FFmpeg contract, end to end: stage the real binaries the

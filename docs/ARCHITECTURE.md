@@ -147,6 +147,9 @@ source time; SRT generation subtracts `clip.start`.
    generated assets live under the data directory.
 5. **Refine cannot invent timeline state.** A fixed `RefineOp` enum is applied in order,
    clamped to source duration, and described back to the user.
+6. **Share budgets are data.** `share::limits` is the only place that decides how much
+   title, caption and tags a platform keeps; the app, the CLI sheet and the sidecar
+   writer all read it instead of hard-coding a character count.
 
 ## Concurrency
 

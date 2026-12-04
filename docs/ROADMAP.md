@@ -19,6 +19,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Release checksum generation and GitHub build-provenance attestation are wired into tagged/versioned releases; no release was dispatched.
 - `clipfarm share` prints per-platform post copy (title, caption, hashtags) trimmed to conservative budgets; `--write` drops a sidecar `.txt` beside each export, and the app copies the same text from the inspector or with `C`.
 - `npm run verify` runs CI's gates in CI's order, and CI annotates Clippy and test failures with a file and line instead of leaving them in the middle of a long log.
+- Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile (now with a json smoke check) and the release-manifest generator all pass together as of the commit that added the CLI contract test. Re-check with `npm run verify` before trusting this list.
 
 ## Release gates and distribution
 

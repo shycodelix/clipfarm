@@ -15,6 +15,7 @@
     "verify:fmt": "cargo fmt --check",
     "verify:lint": "cargo clippy --workspace --all-targets",
     "verify:test": "cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports",
+    "verify:cli": "cargo test -p clipfarm-cli",
     "verify:build": "cargo build -p clipfarm-app && npm run release:manifests:test",
     "verify": "npm run verify:fmt && npm run verify:lint && npm run verify:test && npm run verify:build"
   }

@@ -1677,7 +1677,27 @@ impl ClipfarmApp {
                 }
             })
             .response;
-        response.interact(Sense::click()).clicked()
+        // One control for a screen reader: the card announces its position, the
+        // selection state and the title instead of three loose labels.
+        let clicked = response.interact(Sense::click());
+        let total = self
+            .project
+            .as_ref()
+            .map(|project| project.clips.len())
+            .unwrap_or(0);
+        let state = if selected { "selected" } else { "not selected" };
+        clicked.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!(
+                    "clip {} of {total}, {state}: {}",
+                    index + 1,
+                    compact(&clip.title, 48)
+                ),
+            )
+        });
+        clicked.clicked()
     }
 
     fn screen_clips(&mut self, ui: &mut Ui, p: &Palette) {
