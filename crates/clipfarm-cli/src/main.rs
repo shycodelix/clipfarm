@@ -499,7 +499,15 @@ fn run() -> Result<()> {
             write,
             only_exported,
             dry_run,
-        } => share(&project, platform, clip, json, write, only_exported, dry_run),
+        } => share(
+            &project,
+            platform,
+            clip,
+            json,
+            write,
+            only_exported,
+            dry_run,
+        ),
         Command::Support => support(&config),
         Command::Refine {
             project,
