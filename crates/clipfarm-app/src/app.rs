@@ -163,6 +163,11 @@ pub struct ClipfarmApp {
     toasts: Vec<Toast>,
     warnings: Vec<String>,
     refine_text: String,
+    /// The trend feed URL typed on the desk, kept while moving between screens.
+    trend_url: String,
+    /// When the post copy last landed on the clipboard, so the button can say so
+    /// instead of only the toast.
+    copied_at: Option<Instant>,
     refine_log: Vec<String>,
     quality: Quality,
     screenshot_path: Option<PathBuf>,
@@ -261,6 +266,8 @@ impl ClipfarmApp {
             trim_drag_undo: false,
             undo: undo::Stack::new(20),
             typing_undo: false,
+            trend_url: String::new(),
+            copied_at: None,
         };
         app.refresh_projects();
         let broken = project::unreadable_projects();
@@ -384,6 +391,37 @@ impl ClipfarmApp {
         self.name.clear();
         self.toast(format!("Queued {}.", compact(&input, 72)), true);
         true
+    }
+
+    /// Fetch a user's HTTPS trend feed without freezing the window: the job bar
+    /// and Stop already exist, so the refresh reuses them.
+    fn start_trend_refresh(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let url = self.trend_url.trim().to_string();
+        if !url.to_ascii_lowercase().starts_with("https://") {
+            self.toast("Trend feeds must use HTTPS.", false);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "Refreshing trends".into(),
+            stage: "trends".into(),
+            message: "fetching your feed".into(),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+        });
+        std::thread::spawn(move || {
+            let event = match clipfarm_core::trends::refresh_from_url(&url) {
+                Ok(count) => JobEvent::Done(format!("Refreshed {count} trend profile(s).")),
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
     }
 
     fn start_harvest(&mut self) {
@@ -2135,8 +2173,13 @@ impl ClipfarmApp {
                                             < clip.caption.trim().chars().count();
                                         let trimmed = title_cut || caption_cut;
                                         ui.add_space(6.0);
+                                        let copied = self
+                                            .copied_at
+                                            .map(|at| at.elapsed().as_millis() < 1_200)
+                                            .unwrap_or(false);
                                         ui.horizontal_wrapped(|ui| {
-                                            if theme::quiet(ui, p, "Copy post").clicked() {
+                                            let button = if copied { "Copied ✓" } else { "Copy post" };
+                                            if theme::quiet(ui, p, button).clicked() {
                                                 copy_post = Some(copy.text());
                                             }
                                             if trimmed {
@@ -2528,6 +2571,7 @@ impl ClipfarmApp {
         }
         if let Some(text) = copy_post {
             ui.ctx().copy_text(text);
+            self.copied_at = Some(Instant::now());
             self.toast("Copied the post copy.", true);
         }
         if do_refine {
@@ -2717,6 +2761,26 @@ impl ClipfarmApp {
             });
         }
         ui.add_space(10.0);
+        theme::kicker(ui, p, "Refresh from your own feed");
+        let running = self.job.is_some();
+        ui.horizontal(|ui| {
+            ui.add_enabled(
+                !running,
+                egui::TextEdit::singleline(&mut self.trend_url)
+                    .hint_text("https://example.com/trends.json")
+                    .desired_width(380.0),
+            );
+            if ui
+                .add_enabled(!running, egui::Button::new("Refresh"))
+                .on_hover_text("Fetch an HTTPS JSON feed and replace the saved profiles")
+                .clicked()
+            {
+                self.start_trend_refresh();
+            }
+            if running {
+                ui.spinner();
+            }
+        });
         ui.label(
             RichText::new(format!(
                 "Saved trend profiles: {}",
@@ -3908,6 +3972,7 @@ impl ClipfarmApp {
             &clip.hashtags,
         );
         ctx.copy_text(copy.text());
+        self.copied_at = Some(Instant::now());
         self.toast("Copied the post copy.", true);
     }
 
