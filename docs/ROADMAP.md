@@ -32,6 +32,12 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - The scheduled binaries workflow verifies all five release targets, and the CI profile summary prints its header before data rows.
 - `npm run profile:compare baseline candidate` diffs two `profile-media` runs (refuses different media, only fails with `--enforce`), and CI profiles one sample twice and reports the drift in its job summary.
 - Thumbnail decoding is budgeted per frame — eight PNGs, nearest the selection first — with a follow-up repaint so a large barn never stalls the UI thread.
+- Thumbnail pixels now decode on worker threads — two in flight, eight images per batch, nearest the selection first — and the clip grid borrows the clips instead of cloning them every frame.
+- Toasts render as pinned top-right cards with a colored edge, not one bottom-bar line.
+- Batch exports report per-clip progress ("clip 4/9 · …") and keep the selection on the same clip after the project is reloaded.
+- Reduced motion also replaces the animated spinner with a quiet "working…" label, and the command palette returns keyboard focus where it was on close.
+- `observe.jsonl` culls on a cadence rather than rewriting the file after every append, and the scheduled binaries verification publishes a SHA-256 report artifact.
+- `share`'s command entry and flags are pinned by a CLI contract test.
 - The Trend Desk shows relative freshness ("refreshed 5m ago", "last refresh failed 32m ago") beside the absolute timestamp.
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.

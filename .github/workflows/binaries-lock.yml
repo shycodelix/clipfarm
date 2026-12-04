@@ -107,3 +107,18 @@ jobs:
               --strict
             echo "::endgroup::"
           done
+
+      # A small report, not the 150 MB tree: the SHA-256 of every verified file,
+      # so a maintainer can diff one scheduled run against the next.
+      - name: Record the verified hashes
+        if: always()
+        run: |
+          find verify-stage -type f 2>/dev/null | sort | xargs sha256sum \
+            > verified-hashes.txt || true
+      - name: Upload the verification report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: verified-binary-hashes-${{ github.run_id }}
+          path: verified-hashes.txt
+          if-no-files-found: warn

@@ -86,6 +86,46 @@ fn share_json_prints_the_trimmed_copy() {
 }
 
 #[test]
+fn commands_and_flags_stay_advertised() {
+    let output = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
+        .args(["commands", "--json"])
+        .output()
+        .expect("run clipfarm commands");
+    assert!(
+        output.status.success(),
+        "clipfarm commands failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("commands --json prints JSON");
+    let share = value
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["command"] == "share"))
+        .expect("share is listed");
+    assert!(
+        !share["about"].as_str().unwrap_or_default().is_empty(),
+        "share keeps an about line"
+    );
+
+    let help = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
+        .args(["share", "--help"])
+        .output()
+        .expect("run clipfarm share --help");
+    let text = String::from_utf8_lossy(&help.stdout);
+    for flag in [
+        "--platform",
+        "--clip",
+        "--json",
+        "--write",
+        "--only-exported",
+        "--dry-run",
+        "--force",
+    ] {
+        assert!(text.contains(flag), "share --help must list {flag}");
+    }
+}
+
+#[test]
 fn share_write_sidecars_are_conflict_safe() {
     let _guard = ENV_LOCK.lock().expect("env lock");
     let home = std::env::temp_dir().join(format!("clipfarm-share-{}", uuid::Uuid::new_v4()));

@@ -162,11 +162,30 @@ and the copy cache for other clips.
 Every clip card is a single accessible control: it carries a stable per-clip widget id
 (`("clip-order", clip.id)` for drag handles, a `push_id(clip.id)` scope otherwise) and
 announces "clip N of total, selected/not selected: title" instead of three loose
-labels. Keyboard-only paths are documented in Tuning's shortcut table (`?`): `C` copies
+labels. Frame-strip thumbnails announce "strip frame N at X.Xs from the in-point";
+the `?` overlay lists the palette-only actions beside the shortcuts. Keyboard-only
+paths are documented in Tuning's shortcut table (`?`): `C` copies
 the post copy, `K`/`R` mark kept/rejected, `Alt+↑/↓` reorder, and every one of those
 actions is also a command-palette row. Reduced motion (`reduced_motion` in config) sets
-egui's animation time to zero and programmatic scrolling to instant, so nothing
-animates for users who turn it off.
+egui's animation time to zero and programmatic scrolling to instant, swaps the animated
+spinner for a quiet label, so nothing
+animates for users who turn it off. Closing the command palette returns keyboard focus
+to whatever had it before it opened.
+
+## Per-frame work and caching
+
+Three caches keep the clips room cheap to draw:
+
+- **Post copy** (`copy_cache`): one composition per clip and platform, keyed by the
+  clip's own text, so a title edit rebuilds it next frame and nothing stale survives.
+- **Thumbnails** (`thumb_rx`): PNG pixels are decoded on worker threads — two in
+  flight, eight images per batch, nearest the selection first — and the UI thread only
+  uploads textures. Results for clips that left the window are dropped.
+- **Frame previews and strips** (`prune_preview_caches`): retained only for the
+  selected clip.
+
+The clip grid borrows `project.clips` instead of cloning it each frame; card clicks
+and drop-zone landings are recorded during the pass and applied after it.
 
 ## Concurrency
 

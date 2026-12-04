@@ -1381,6 +1381,7 @@ fn sidecar_path(export: &std::path::Path) -> std::path::PathBuf {
 
 /// The copy to paste with a clip: title, caption and hashtags, trimmed to one
 /// platform's limits. Nothing is uploaded; this is a sheet to review and copy.
+#[allow(clippy::too_many_arguments)]
 fn share(
     selector: &str,
     platform: Option<String>,

@@ -223,17 +223,17 @@ GitHub Release. Development-only dispatches publish workflow artifacts without c
 
 ### Verification status
 
-This rewrite was developed and verified on a headless Linux sandbox:
-
-- `cargo check --workspace` and `cargo test --workspace` pass.
-- The CLI was driven end-to-end against a real FFmpeg build: doctor, ingest, plan,
-  refine, raw export, 1080×1920 render.
-- The integration test fixtures and assertions are in
-  `crates/clipfarm-core/tests/ffmpeg_pipeline.rs`.
-- The UI was rendered headlessly (Xvfb + Mesa software GL, 1440×900) and captured in
-  `docs/screenshots/`. That pass caught and fixed a real layout leak: the clips
-  inspector inherited a horizontal layout and ran off-screen. It also exposed
-  invisible slider rails and a duplicated clip-card line.
+GitHub Actions on `main` is the standing verification path
+([.github/workflows/ci.yml](../.github/workflows/ci.yml)): formatting and manifest
+checks, Clippy plus the workspace tests on Linux and Windows, the real-FFmpeg pipeline
+test, the synthetic media profile with a two-run comparison, and the bundled-binary
+resolver against the staged binaries the installers ship. Earlier development passes
+also drove the CLI end-to-end against a real FFmpeg build (doctor, ingest, plan,
+refine, raw export, 1080×1920 render) and rendered the UI headlessly (Xvfb + Mesa
+software GL, 1440×900) into `docs/screenshots/`; that pass caught and fixed a real
+layout leak — the clips inspector inherited a horizontal layout and ran off-screen —
+and invisible slider rails. The integration fixtures live in
+`crates/clipfarm-core/tests/ffmpeg_pipeline.rs`.
 - A real window manager, HiDPI scaling, keyboard focus, file pickers and GPU drivers
   still need a manual pass on macOS, Windows and a desktop Linux session.
 - Screenshot mode is a verification aid, not a shipping feature:

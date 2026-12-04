@@ -65,7 +65,14 @@ fn a_bundled_copy_is_found_without_guessing_the_triple() {
     let bundled = root.path().join("Contents/MacOS");
     stage(&bundled.join("ffprobe-aarch64-apple-darwin"));
 
-    let lookup = locate_in("ffprobe", None, &[bundled.clone()], &[], &[], None);
+    let lookup = locate_in(
+        "ffprobe",
+        None,
+        std::slice::from_ref(&bundled),
+        &[],
+        &[],
+        None,
+    );
     let hit = lookup.found.expect("the sidecar should be found");
     assert_eq!(hit.source, BinarySource::Bundled);
     assert!(hit.path.starts_with(&bundled));
@@ -82,7 +89,7 @@ fn the_managed_bin_folder_is_the_third_choice() {
         None,
         &[root.path().join("app")],
         &[],
-        &[managed.clone()],
+        std::slice::from_ref(&managed),
         None,
     );
     let hit = lookup.found.expect("the managed copy should be found");
@@ -100,7 +107,7 @@ fn path_is_only_the_last_resort() {
     let from_path = locate_in(
         "ffmpeg",
         None,
-        &[bundled.clone()],
+        std::slice::from_ref(&bundled),
         &[],
         &[],
         Some(path_var(&bin)),
@@ -138,7 +145,14 @@ fn a_miss_names_the_directories_and_the_fix() {
     let root = TempDir::new().expect("tempdir");
     let bundled = root.path().join("app");
 
-    let lookup = locate_in("ffmpeg", None, &[bundled.clone()], &[], &[], None);
+    let lookup = locate_in(
+        "ffmpeg",
+        None,
+        std::slice::from_ref(&bundled),
+        &[],
+        &[],
+        None,
+    );
     assert!(lookup.found.is_none());
     assert!(!lookup.tried.is_empty());
 

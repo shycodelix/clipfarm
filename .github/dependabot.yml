@@ -16,3 +16,10 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+
+  # The scripts/ toolchain (profile comparison, release manifests).
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5

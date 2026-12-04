@@ -175,9 +175,9 @@ pub fn apply(ctx: &Context, p: &Palette, reduced_motion: bool) {
     };
     visuals.hyperlink_color = p.accent;
     visuals.window_stroke = egui::Stroke::new(1.0_f32, p.line);
-    // Keyboard focus must be visible: a 2px accent ring on the focused widget.
-    visuals.widgets.focused.bg_stroke = egui::Stroke::new(1.0_f32, p.accent);
-    visuals.widgets.focused.fg_stroke = egui::Stroke::new(2.0_f32, p.accent);
+    // egui paints keyboard focus with the hovered visuals, so an accent stroke
+    // makes the focus ring visible on both surfaces.
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, p.accent);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
@@ -409,4 +409,13 @@ pub fn progress_bar(ui: &mut Ui, p: &Palette, fraction: f32, width: f32) {
         egui::vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),
     );
     ui.painter().rect_filled(filled, 4.0, p.accent);
+}
+
+/// egui's spinner is an animation; a reduced-motion room gets a quiet word.
+pub fn spinner(ui: &mut Ui, p: &Palette, reduced_motion: bool) {
+    if reduced_motion {
+        ui.label(RichText::new("working…").size(11.0).color(p.muted));
+    } else {
+        ui.spinner();
+    }
 }

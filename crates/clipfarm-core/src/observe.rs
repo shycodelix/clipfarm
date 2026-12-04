@@ -353,6 +353,9 @@ pub struct Store {
     path: PathBuf,
     enabled: bool,
     max_events: usize,
+    /// Appends since the last cull; the file is rewritten on a cadence, not for
+    /// every line.
+    appends_since_cull: std::cell::Cell<usize>,
 }
 
 impl Store {
@@ -366,6 +369,7 @@ impl Store {
             path,
             enabled,
             max_events: 256,
+            appends_since_cull: std::cell::Cell::new(0),
         })
     }
 }
@@ -382,7 +386,13 @@ impl Store {
             .append(true)
             .open(&self.path)?;
         writeln!(file, "{line}")?;
-        self.cull()?;
+        self.appends_since_cull.set(self.appends_since_cull.get() + 1);
+        // Rewriting the whole file for one line is the expensive path; cull
+        // every few appends instead of every one.
+        if self.appends_since_cull.get() >= 8 {
+            self.appends_since_cull.set(0);
+            self.cull()?;
+        }
         Ok(())
     }
 
