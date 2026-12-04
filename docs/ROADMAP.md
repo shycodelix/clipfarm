@@ -15,7 +15,8 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 - Versioned trend-feed schema/example; successful refresh provenance and timestamp are stored and shown, while failed feeds preserve the last valid file.
 - Preview retention by age and UUID-only temporary-work cleanup; dry-run estimates remain available before deletion.
 - Release checksum generation and GitHub build-provenance attestation are wired into tagged/versioned releases; no release was dispatched.
-- `clipfarm share` prints the post copy for a clip (title, caption, hashtags) trimmed to per-platform budgets, as a sheet or JSON, and uploads nothing.
+- `clipfarm share` prints per-platform post copy (title, caption, hashtags) trimmed to conservative budgets; `--write` drops a sidecar `.txt` beside each export, and the app copies the same text from the inspector or with `C`.
+- `npm run verify` runs CI's gates in CI's order, and CI annotates Clippy and test failures with a file and line instead of leaving them in the middle of a long log.
 
 ## Release gates and distribution
 
@@ -27,7 +28,7 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 
 ## Performance and media
 
-1. **Establish benchmark baselines.** CI now captures `profile-media` output and runner CPU context for repeatable synthetic 2-second/360p edge, 12-second/360p H.264, and 90-second/720p H.264 + MPEG-4 samples. These are initial references, not representative real-media performance or stable budgets; compare repeated runs and maintainer-provided media before setting thresholds.
+1. **Establish benchmark baselines.** CI now captures `profile-media` output and runner CPU context for repeatable synthetic 2-second/360p edge, 12-second/360p H.264, and 90-second/720p H.264 + MPEG-4 samples, publishes them in the job summary and as an artifact, and fails if the long sample produced no numbers. These are initial references, not representative real-media performance or stable budgets; compare repeated runs and maintainer-provided media before setting thresholds.
 2. **Reduce preview process overhead.** If measurements show scrubbing is slow, evaluate a persistent FFmpeg decoder or bounded asynchronous preview queue. Preserve cancellation, prevent stale frames, cap memory, and keep export work responsive.
 3. **Continuous in-app playback.** Add silent or audio playback only after choosing a supported decoder/audio backend and validating licensing, packaging and platform behavior. The current preview is an exact still, not a player; the rendered preview opens in the system player.
 4. **Model-based subject tracking.** Select a redistributable face/person model, document its license and download/upgrade path, then compare its crops against the current motion/edge heuristic. Keep a no-model fallback and allow users to disable analysis.

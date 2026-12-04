@@ -34,6 +34,11 @@ try {
     "utf8",
   );
   assert.match(localeManifest, /PackageLocale: en-US/);
+  assert.match(localeManifest, /Moniker: clipfarm/);
+  assert.match(
+    localeManifest,
+    /ReleaseNotesUrl: https:\/\/github\.com\/shycodelix\/clipfarm\/releases\/tag\/v1\.2\.3/,
+  );
   assert.match(localeManifest, /ManifestType: defaultLocale/);
 
   const installerManifestPath = path.join(
@@ -46,6 +51,7 @@ try {
   assert.match(installerManifest, new RegExp(`InstallerSha256: ${expectedHash}`));
   assert.match(installerManifest, /InstallerType: nullsoft/);
   assert.match(installerManifest, /Scope: user/);
+  assert.match(installerManifest, /Upgrade: \/S/);
   assert.match(installerManifest, /InstallerUrl: https:\/\/github\.com\//);
 
   const caskPath = path.join(releaseDir, "clipfarm.rb");

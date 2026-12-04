@@ -173,4 +173,29 @@ mod tests {
         let copy = compose(Platform::TikTok, "hook", "", &[]);
         assert_eq!(copy.text(), "hook");
     }
+
+    #[test]
+    fn budgets_are_fixed_per_platform() {
+        let cases = [
+            (Platform::YoutubeShorts, 100usize, 200usize, 3usize),
+            (Platform::TikTok, 100, 150, 5),
+            (Platform::InstagramReels, 125, 300, 6),
+        ];
+        for (platform, title, caption, tags) in cases {
+            let limits = limits(platform);
+            assert_eq!(limits.title_chars, title, "{platform:?} title budget");
+            assert_eq!(limits.caption_chars, caption, "{platform:?} caption budget");
+            assert_eq!(limits.hashtags, tags, "{platform:?} tag budget");
+        }
+    }
+
+    #[test]
+    fn the_sheet_keeps_its_shape() {
+        let tags = vec!["podcast".to_string(), "interview".to_string()];
+        let copy = compose(Platform::TikTok, "the money part", "One line.", &tags);
+        assert_eq!(
+            copy.text(),
+            "the money part\nOne line.\n#podcast #interview"
+        );
+    }
 }

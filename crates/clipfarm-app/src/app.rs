@@ -3830,6 +3830,25 @@ impl ClipfarmApp {
         }
     }
 
+    /// Copy the selected clip's post copy — title, caption and hashtags trimmed to
+    /// the harvest's platform — without leaving the keyboard or the room.
+    fn copy_selected_post(&mut self, ctx: &egui::Context) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let Some(clip) = project.clips.get(self.selected) else {
+            return;
+        };
+        let copy = clipfarm_core::share::compose(
+            project.platform,
+            &clip.title,
+            &clip.caption,
+            &clip.hashtags,
+        );
+        ctx.copy_text(copy.text());
+        self.toast("Copied the post copy.", true);
+    }
+
     /// Mark the selected clip kept or rejected from the keyboard.
     fn mark_selected(&mut self, status: ClipStatus) {
         let Some(project) = self.project.as_ref() else {
@@ -4134,13 +4153,14 @@ impl eframe::App for ClipfarmApp {
                     self.move_selected(1);
                 }
             }
-            // Plain K and R mark the selected clip kept or rejected; the command
-            // variants stay reserved for the palette and re-check.
+            // Plain K and R mark the selected clip kept or rejected, and C copies
+            // its post copy; the command variants stay reserved for the palette.
             if self.screen == Screen::Clips && self.project.is_some() {
-                let (kept, rejected) = ctx.input(|input| {
+                let (kept, rejected, copy_post) = ctx.input(|input| {
                     (
                         input.key_pressed(egui::Key::K) && !input.modifiers.command,
                         input.key_pressed(egui::Key::R) && !input.modifiers.command,
+                        input.key_pressed(egui::Key::C) && !input.modifiers.command,
                     )
                 });
                 if kept {
@@ -4148,6 +4168,9 @@ impl eframe::App for ClipfarmApp {
                 }
                 if rejected {
                     self.mark_selected(ClipStatus::Rejected);
+                }
+                if copy_post {
+                    self.copy_selected_post(ctx);
                 }
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Slash) && !input.modifiers.shift) {

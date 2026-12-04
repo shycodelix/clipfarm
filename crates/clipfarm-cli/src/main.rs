@@ -126,6 +126,9 @@ enum Command {
         /// Print one JSON object per clip instead of the sheet.
         #[arg(long)]
         json: bool,
+        /// Also write a `.txt` beside each export, so the copy travels with it.
+        #[arg(long)]
+        write: bool,
     },
     /// Print a paste-ready report for a bug report.
     Support,
@@ -480,7 +483,8 @@ fn run() -> Result<()> {
             platform,
             clip,
             json,
-        } => share(&project, platform, clip, json),
+            write,
+        } => share(&project, platform, clip, json, write),
         Command::Support => support(&config),
         Command::Refine {
             project,
@@ -1331,9 +1335,20 @@ fn tags(selector: &str, json: bool, apply: Option<String>) -> Result<()> {
     Ok(())
 }
 
+/// The copy travels beside the export: `clip-01.mp4` gains `clip-01.txt`.
+fn sidecar_path(export: &std::path::Path) -> std::path::PathBuf {
+    export.with_extension("txt")
+}
+
 /// The copy to paste with a clip: title, caption and hashtags, trimmed to one
 /// platform's limits. Nothing is uploaded; this is a sheet to review and copy.
-fn share(selector: &str, platform: Option<String>, only: Option<String>, json: bool) -> Result<()> {
+fn share(
+    selector: &str,
+    platform: Option<String>,
+    only: Option<String>,
+    json: bool,
+    write: bool,
+) -> Result<()> {
     let project = project::load_project(selector)?;
     let platform = match platform {
         Some(value) => Platform::parse(&value)?,
@@ -1356,6 +1371,24 @@ fn share(selector: &str, platform: Option<String>, only: Option<String>, json: b
             (*index, copy)
         })
         .collect();
+
+    if write {
+        let mut written = 0;
+        for (index, copy) in &copies {
+            for export in &project.clips[*index].exports {
+                if std::fs::write(sidecar_path(&export.path), copy.text()).is_ok() {
+                    written += 1;
+                }
+            }
+        }
+        if !json {
+            if written > 0 {
+                println!("  Wrote {written} sidecar .txt file(s) beside the exports.\n");
+            } else {
+                println!("  No export to write beside yet — render or copy one first.\n");
+            }
+        }
+    }
 
     if json {
         let rows: Vec<serde_json::Value> = copies
@@ -1740,7 +1773,21 @@ fn truncate(text: &str, width: usize) -> String {
 mod tests {
     use super::{
         add_tag, aggregate_export_days, is_temp_work_dir_name, normalize_tag, sample_times,
+        sidecar_path,
     };
+
+    #[test]
+    fn sidecars_sit_beside_their_export() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            sidecar_path(Path::new("/out/clip-01.mp4")),
+            PathBuf::from("/out/clip-01.txt")
+        );
+        assert_eq!(
+            sidecar_path(Path::new("/out/raw/clip-07.mkv")),
+            PathBuf::from("/out/raw/clip-07.txt")
+        );
+    }
 
     #[test]
     fn tag_application_is_idempotent_and_case_insensitive() {

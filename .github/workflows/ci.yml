@@ -69,7 +69,20 @@ jobs:
 
       # The FFmpeg pipeline runs in its own Linux job below, alongside this matrix.
       - name: Unit tests
-        run: cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports 2>&1 \
+            | tee "$RUNNER_TEMP/tests.txt"
+
+      - name: Report test diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "^(error|failures:)" -A4 "$RUNNER_TEMP/tests.txt" | head -n 60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          tail -n 25 "$RUNNER_TEMP/tests.txt"
 
       # Binary resolution is pure path logic: it needs no FFmpeg, only temp dirs.
       - name: Resolver tests
@@ -156,6 +169,26 @@ jobs:
           cargo run -p clipfarm-cli -- profile-media \
             target/profile-media/long-720p-mpeg4.mp4 --samples 5 \
             | tee target/profile-media/long-720p-mpeg4.txt
+
+          # A smoke check, not a budget: the long sample must have produced numbers.
+          test -s target/profile-media/long-720p-h264.txt
+      - name: Summarize the profile
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Synthetic media profile"
+            echo ""
+            echo "Repeatable reference numbers from generated media, not a budget."
+            echo ""
+            echo '```'
+            for file in target/profile-media/*.txt; do
+              [ -e "$file" ] || continue
+              echo "--- $(basename "$file") ---"
+              cat "$file"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload profile results
         if: always()
         uses: actions/upload-artifact@v6

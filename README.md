@@ -163,6 +163,8 @@ cargo run --release -p clipfarm-cli -- tags <project-id> --apply behindthescenes
 # The copy to paste with each clip, trimmed to one platform's limits
 cargo run --release -p clipfarm-cli -- share <project-id>
 cargo run --release -p clipfarm-cli -- share <project-id> --platform youtube_shorts --json
+# Write the copy beside each export as <clip>.txt
+cargo run --release -p clipfarm-cli -- share <project-id> --write
 cargo run --release -p clipfarm-cli -- trends
 # Optional network request: refresh from your own HTTPS JSON profile feed
 cargo run --release -p clipfarm-cli -- trends --refresh https://example.com/trends.json
@@ -226,6 +228,7 @@ The app has four rooms:
 
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
 is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`R` and
+`C` to copy the selected clip's post copy and
 `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`,
 `⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Alt+↑/↓` to reorder the plan,
 `Esc` to stop the running job or dismiss an overlay), and the light/dark room switch
@@ -362,6 +365,9 @@ its origin, and every candidate it checked.
 ## Tests
 
 ```bash
+# Everything CI gates on, in CI's order
+npm run verify
+
 cargo fmt --check
 cargo clippy --workspace --all-targets
 cargo test --workspace            # unit tests + engine tests
