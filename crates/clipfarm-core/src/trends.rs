@@ -14,7 +14,7 @@ const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
 /// A trend profile is the editing brief clipfarm follows: how fast to cut, how
 /// long a clip should be, which hooks are native to the feed, and what hashtags
 /// travel with it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrendProfile {
     pub id: String,
     pub niche: Niche,
