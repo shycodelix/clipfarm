@@ -9,6 +9,10 @@ name: binaries lock
 # step starts protecting every future download.
 on:
   workflow_dispatch:
+  schedule:
+    # Weekly re-stage of the pinned assets: a release that was deleted upstream or
+    # a checksum that changed fails here, not in the middle of a release.
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: write
@@ -17,6 +21,7 @@ jobs:
   lock:
     name: record the verified hashes
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v5
 
@@ -64,3 +69,31 @@ jobs:
           git add scripts/binaries.lock.json
           git commit -m "Record the verified runtime binary hashes"
           git push
+
+  # Same download path the installers use, without writing a lock: the job fails
+  # with the resolver's own message when a pinned asset is gone or its checksum
+  # moved, and GitHub notifies the repository owner about the failed run.
+  verify-pins:
+    name: re-stage the pinned assets
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache the downloaded binaries
+        uses: actions/cache@v5
+        with:
+          path: .cache/binaries
+          key: clipfarm-verify-${{ hashFiles('scripts/binaries.manifest.json') }}
+          restore-keys: clipfarm-verify-
+
+      - name: Re-download and verify every pinned asset
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node scripts/fetch-binaries.mjs \
+            --target x86_64-unknown-linux-gnu \
+            --dest verify-stage \
+            --profile core \
+            --strict
