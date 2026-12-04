@@ -211,7 +211,9 @@ The app has four rooms:
   these alternatives stay available without drag. Bulk keep / reject / style / render
   applies to matches, alongside inline title/caption editing, filtered arrow-key
   navigation, refine chat, caption/vertical toggles, frame grabs, raw and rendered
-  exports, and undo/redo for explicit edits. The filter is remembered per harvest
+  exports, and undo/redo for explicit edits. "Copy post" puts the clip's title, caption
+  and hashtags on the clipboard already trimmed to the harvest's platform, with the
+  character counts shown beside it. The filter is remembered per harvest
   in `<data>/views/` and "Reset the clips view" clears it.
 - **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
   feeds. Apply a caption style to the whole harvest.

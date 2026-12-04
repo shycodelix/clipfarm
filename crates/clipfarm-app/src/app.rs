@@ -1729,6 +1729,7 @@ impl ClipfarmApp {
         let mut trim_update: Option<(f64, f64)> = None;
         let mut trim_drag_active = false;
         let mut dirty = false;
+        let mut copy_post: Option<String> = None;
 
         let (name, niche, platform, clip_count) = {
             let project = self.project.as_ref().unwrap();
@@ -2098,6 +2099,34 @@ impl ClipfarmApp {
                                             .size(11.0)
                                             .color(p.muted),
                                         );
+                                        // The copy that leaves with the export: trimmed to
+                                        // the platform's own budgets, so a paste needs no
+                                        // second edit on the phone.
+                                        let copy = clipfarm_core::share::compose(
+                                            platform,
+                                            &clip.title,
+                                            &clip.caption,
+                                            &clip.hashtags,
+                                        );
+                                        let limits = clipfarm_core::share::limits(platform);
+                                        ui.add_space(6.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            if theme::quiet(ui, p, "Copy post").clicked() {
+                                                copy_post = Some(copy.text());
+                                            }
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} · title {}/{} · caption {}/{}",
+                                                    platform.label(),
+                                                    copy.title.chars().count(),
+                                                    limits.title_chars,
+                                                    copy.caption.chars().count(),
+                                                    limits.caption_chars
+                                                ))
+                                                .size(10.5)
+                                                .color(p.faint),
+                                            );
+                                        });
                                     }
                                 }
                                 ui.collapsing("Compare hooks", |ui| {
@@ -2463,6 +2492,10 @@ impl ClipfarmApp {
 
         if dirty {
             self.save();
+        }
+        if let Some(text) = copy_post {
+            ui.ctx().copy_text(text);
+            self.toast("Copied the post copy.", true);
         }
         if do_refine {
             self.apply_refine();
