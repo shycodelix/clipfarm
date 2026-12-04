@@ -976,26 +976,34 @@ impl ClipfarmApp {
                     let (clip_id, paths) = *payload;
                     // Reuse the previous strip's textures when the counts match,
                     // so repeated grabs churn no GPU handles.
-                    let previous = self.frame_strips.get(&clip_id).cloned();
+                    let reusable = self
+                        .frame_strips
+                        .get(&clip_id)
+                        .map(|strip| strip.len() == paths.len())
+                        .unwrap_or(false);
                     let mut textures: Vec<TextureHandle> = Vec::with_capacity(paths.len());
                     for (index, path) in paths.iter().enumerate() {
                         if let Ok(dynamic) = image::open(path) {
                             let rgba = dynamic.to_rgba8();
                             let size = [rgba.width() as usize, rgba.height() as usize];
                             let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-                            if let Some(existing) =
-                                previous.as_ref().and_then(|strip| strip.get(index))
-                            {
-                                existing.set(image);
-                                textures.push(existing.clone());
-                            } else {
-                                let texture = ctx.load_texture(
-                                    format!("strip-{clip_id}-{index}"),
-                                    image,
-                                    egui::TextureOptions::LINEAR,
-                                );
-                                textures.push(texture);
+                            if reusable {
+                                if let Some(existing) = self
+                                    .frame_strips
+                                    .get_mut(&clip_id)
+                                    .and_then(|strip| strip.get_mut(index))
+                                {
+                                    existing.set(image, egui::TextureOptions::LINEAR);
+                                    textures.push(existing.clone());
+                                    continue;
+                                }
                             }
+                            let texture = ctx.load_texture(
+                                format!("strip-{clip_id}-{index}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            textures.push(texture);
                         }
                     }
                     if textures.is_empty() {
