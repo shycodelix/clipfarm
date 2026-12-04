@@ -196,9 +196,6 @@ mod tests {
     fn the_sheet_keeps_its_shape() {
         let tags = vec!["podcast".to_string(), "interview".to_string()];
         let copy = compose(Platform::TikTok, "the money part", "One line.", &tags);
-        assert_eq!(
-            copy.text(),
-            "the money part\nOne line.\n#podcast #interview"
-        );
+        assert_eq!(copy.text(), "the money part\nOne line.\n#podcast #interview");
     }
 }

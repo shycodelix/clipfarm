@@ -381,14 +381,15 @@ fn current_exe() -> Option<PathBuf> {
 /// For a macOS app bundle, return the `<name>.app` directory given the running
 /// executable path (which lives in `<name>.app/Contents/MacOS/`).
 pub fn app_bundle_dir(exec: &Path) -> Option<PathBuf> {
-    let mut dir = exec.parent()?.to_path_buf();
-    while let Some(parent) = dir.parent() {
-        if parent.file_name()?.to_str() == Some("MacOS") {
-            return Some(dir.parent()?.to_path_buf());
-        }
-        dir = parent.to_path_buf();
+    let macos = exec.parent()?;
+    if macos.file_name()?.to_str() != Some("MacOS") {
+        return None;
     }
-    None
+    let contents = macos.parent()?;
+    if contents.file_name()?.to_str() != Some("Contents") {
+        return None;
+    }
+    contents.parent().map(Path::to_path_buf)
 }
 
 /// Copy a located tool into `<data>/bin`, so it survives the app being moved,
