@@ -2713,10 +2713,26 @@ impl ClipfarmApp {
                                 {
                                     theme::chip(ui, p.card_alt, p.amber, "updating the frame…");
                                 }
-                                if theme::quiet(ui, p, "Grab this exact frame").clicked() {
+                                let grab_frame = theme::quiet(ui, p, "Grab this exact frame");
+                                grab_frame.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        "Grab this exact frame · one PNG still",
+                                    )
+                                });
+                                if grab_frame.clicked() {
                                     do_frame = true;
                                 }
-                                if theme::quiet(ui, p, "Grab a strip").clicked() {
+                                let grab_strip = theme::quiet(ui, p, "Grab a strip");
+                                grab_strip.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        "Grab a strip · four frames to pick a cut",
+                                    )
+                                });
+                                if grab_strip.clicked() {
                                     do_strip = true;
                                 }
                                 if let Some(strip) = self.frame_strips.get(&clip.id) {

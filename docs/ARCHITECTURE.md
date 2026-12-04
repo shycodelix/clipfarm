@@ -198,6 +198,12 @@ the composed post copy per clip and platform) is rebuilt when the clip's own tex
 changes, and `trend_override` reads `<data>/trends.json` once per session, dropping
 its copy when a refresh finishes so the desk shows what the refresh wrote.
 
+Every interactive control announces what it does, not only its label: the sidebar
+rooms say `⌘1`–`⌘4`, the export buttons say "stream copy" or the chosen quality,
+the quality selectors say "export preset", strip frames name their clip, the grab
+buttons say what they write, and harvest-queue rows say their position and source.
+A new control is not finished until it has the same announcement.
+
 ## Local usage events
 
 `observe.rs` is the privacy boundary: opt-in, off by default, no network. Events are
