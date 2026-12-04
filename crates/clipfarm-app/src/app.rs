@@ -2765,21 +2765,40 @@ impl ClipfarmApp {
                                     do_preview = true;
                                 }
                                 ui.horizontal(|ui| {
-                                    if theme::secondary(ui, p, "Raw (trim only)").clicked() {
+                                    // Say what each button writes, not only that
+                                    // it writes: a stream copy, or a render at
+                                    // the quality picked below.
+                                    let raw = theme::secondary(ui, p, "Raw (trim only)");
+                                    raw.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            "Raw (trim only) · stream copy",
+                                        )
+                                    });
+                                    if raw.clicked() {
                                         do_export = Some(ExportKind::Raw);
                                     }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Render 9:16")
-                                                    .strong()
-                                                    .color(p.accent_ink),
-                                            )
-                                            .fill(p.accent)
-                                            .min_size(egui::vec2(0.0, 32.0)),
+                                    let render = ui.add(
+                                        egui::Button::new(
+                                            RichText::new("Render 9:16")
+                                                .strong()
+                                                .color(p.accent_ink),
                                         )
-                                        .clicked()
-                                    {
+                                        .fill(p.accent)
+                                        .min_size(egui::vec2(0.0, 32.0)),
+                                    );
+                                    render.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            format!(
+                                                "Render 9:16 · {} quality",
+                                                self.quality.label()
+                                            ),
+                                        )
+                                    });
+                                    if render.clicked() {
                                         do_export = Some(ExportKind::Rendered);
                                     }
                                 });

@@ -193,6 +193,11 @@ and drop-zone landings are recorded during the pass and applied after it. The
 palette's five recent commands live in `config.json` and are written only when a
 command runs, never per frame.
 
+Two caches have a shorter life than the frame: `PostCopyCache` (the type alias for
+the composed post copy per clip and platform) is rebuilt when the clip's own text
+changes, and `trend_override` reads `<data>/trends.json` once per session, dropping
+its copy when a refresh finishes so the desk shows what the refresh wrote.
+
 ## Local usage events
 
 `observe.rs` is the privacy boundary: opt-in, off by default, no network. Events are
