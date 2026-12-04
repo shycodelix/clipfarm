@@ -197,24 +197,29 @@ jobs:
           done
       # Reported, never enforced: two runs of one sample on one runner, so a real
       # drift shows up in the job summary without a noisy runner failing a build.
+      # Every command is bounded, because a comparison is worth a minute of a
+      # runner's time, never its whole timeout.
       - name: Compare two runs of the long sample
         if: always()
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           if [ ! -e target/profile-media/long-720p-h264.json ]; then
             echo "No long-sample profile to compare; the capture step has already failed."
             exit 0
           fi
           cp target/profile-media/long-720p-h264.json \
-            target/profile-media/long-720p-h264-baseline.json
-          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-h264-baseline.json || exit 0
+          if ! timeout 240 cargo run -p clipfarm-cli -- profile-media \
             target/profile-media/long-720p-h264.mp4 --samples 5 --json \
-            > target/profile-media/long-720p-h264-repeat.json
-          node scripts/compare-profile.mjs \
+            > target/profile-media/long-720p-h264-repeat.json; then
+            echo "The second profile did not finish; skip the comparison."
+            exit 0
+          fi
+          timeout 60 node scripts/compare-profile.mjs \
             target/profile-media/long-720p-h264-baseline.json \
             target/profile-media/long-720p-h264-repeat.json \
-            --tolerance=50 --json
+            --tolerance=50 --json || echo "The comparison printed no result."
       - name: Upload profile results
         if: always()
         uses: actions/upload-artifact@v6
