@@ -51,6 +51,19 @@ pub const LIGHT: Palette = Palette {
     amber: Color32::from_rgb(138, 84, 11),
 };
 
+pub const MOTION_UI_SECONDS: f32 = 0.10;
+pub const MOTION_REDUCED_SECONDS: f32 = 0.0;
+
+/// How long egui's transitions last. Reduced motion means zero: no fades and no
+/// programmatic scroll glide, so the interface only ever snaps.
+pub fn animation_time(reduced_motion: bool) -> f32 {
+    if reduced_motion {
+        MOTION_REDUCED_SECONDS
+    } else {
+        MOTION_UI_SECONDS
+    }
+}
+
 #[cfg(test)]
 mod contrast_tests {
     use super::{Color32, DARK, LIGHT};
@@ -104,6 +117,23 @@ mod contrast_tests {
             assert!(ratio >= 4.5, "accent label contrast {ratio:.2}:1");
         }
     }
+
+    /// Amber is the warning color; a warning nobody can read is worse than none.
+    #[test]
+    fn amber_is_legible_on_every_surface_in_both_palettes() {
+        for palette in [DARK, LIGHT] {
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                let ratio = contrast(palette.amber, background);
+                assert!(ratio >= 4.5, "amber on {background:?} is {ratio:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_motion_removes_the_animation_time() {
+        assert_eq!(super::animation_time(false), super::MOTION_UI_SECONDS);
+        assert_eq!(super::animation_time(true), super::MOTION_REDUCED_SECONDS);
+    }
 }
 
 pub fn palette(dark: bool) -> Palette {
@@ -115,8 +145,9 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 /// Apply typography and widget styling. Called every frame; cheap and keeps
-/// both themes consistent even after egui style changes elsewhere.
-pub fn apply(ctx: &Context, p: &Palette) {
+/// both themes consistent even after egui style changes elsewhere. When
+/// `reduced_motion` is on, animated transitions and scroll glides are disabled.
+pub fn apply(ctx: &Context, p: &Palette, reduced_motion: bool) {
     let mut visuals = if p.dark {
         egui::Visuals::dark()
     } else {
@@ -171,6 +202,12 @@ pub fn apply(ctx: &Context, p: &Palette) {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.slider_width = 170.0;
+    style.animation_time = animation_time(reduced_motion);
+    style.scroll_animation = if reduced_motion {
+        egui::ScrollAnimation::none()
+    } else {
+        egui::ScrollAnimation::duration(MOTION_UI_SECONDS)
+    };
     ctx.set_style(style);
 }
 

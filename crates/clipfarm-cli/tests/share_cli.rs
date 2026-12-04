@@ -4,9 +4,13 @@
 //! directory, which is the closest this repo gets to an end-to-end CLI test
 //! without FFmpeg.
 
-use clipfarm_core::model::{Clip, ClipSettings, ClipStatus, Niche, Platform};
+use clipfarm_core::model::{Clip, ClipSettings, ClipStatus, ExportKind, ExportRecord, Niche, Platform};
 use clipfarm_core::project::{new_project, save_project};
 use std::process::Command;
+use std::sync::Mutex;
+
+/// Both tests below move CLIPFARM_HOME for the whole process, so they queue up.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn clip(title: &str, caption: &str, hashtags: &[&str]) -> Clip {
     Clip {
@@ -29,6 +33,7 @@ fn clip(title: &str, caption: &str, hashtags: &[&str]) -> Clip {
 
 #[test]
 fn share_json_prints_the_trimmed_copy() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
     let home = std::env::temp_dir().join(format!("clipfarm-share-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&home).expect("temp home");
 
@@ -73,6 +78,103 @@ fn share_json_prints_the_trimmed_copy() {
         .as_str()
         .expect("text field")
         .contains("#podcast"));
+
+    std::env::remove_var("CLIPFARM_HOME");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[test]
+fn share_write_sidecars_are_conflict_safe() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
+    let home = std::env::temp_dir().join(format!("clipfarm-share-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).expect("temp home");
+
+    let export_dir = home.join("exports");
+    std::fs::create_dir_all(&export_dir).expect("export dir");
+    let export_path = export_dir.join("clip-01.mp4");
+    std::fs::write(&export_path, b"stub export").expect("stub export");
+
+    let mut project = new_project(
+        "Share sidecar fixture",
+        Niche::Podcast,
+        Platform::TikTok,
+        None,
+        None,
+    );
+    let mut one = clip("the money part", "One line.", &["podcast"]);
+    one.exports.push(ExportRecord {
+        path: export_path.clone(),
+        kind: ExportKind::Rendered,
+        preset: "balanced".to_string(),
+        bytes: 1024,
+        created_at: chrono::Utc::now(),
+    });
+    project.clips.push(one);
+
+    std::env::set_var("CLIPFARM_HOME", &home);
+    save_project(&mut project).expect("save fixture");
+
+    let sidecar = export_path.with_extension("txt");
+    let run = |args: &[&str]| {
+        let mut all = vec!["share", &project.id.to_string(), "--json"];
+        all.extend_from_slice(args);
+        Command::new(env!("CARGO_BIN_EXE_clipfarm"))
+            .args(&all)
+            .env("CLIPFARM_HOME", &home)
+            .output()
+            .expect("run clipfarm share")
+    };
+
+    // The first write lands and the JSON names the sidecar and its status.
+    let output = run(&["--write"]);
+    assert!(
+        output.status.success(),
+        "share --write failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("share --json prints JSON");
+    assert_eq!(value[0]["sidecars"][0]["status"], "written");
+    assert_eq!(value[0]["sidecars"][0]["path"], sidecar.display().to_string());
+    assert!(
+        std::fs::read_to_string(&sidecar)
+            .expect("sidecar exists")
+            .contains("#podcast"),
+        "the sidecar carries the post copy"
+    );
+
+    // A second write with nothing changed touches nothing.
+    let output = run(&["--write"]);
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("second --write prints JSON");
+    assert_eq!(value[0]["sidecars"][0]["status"], "current");
+
+    // A hand-edited sidecar is a conflict: --write alone leaves it alone.
+    std::fs::write(&sidecar, "hand-edited").expect("edit sidecar");
+    let output = run(&["--write"]);
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("conflict run prints JSON");
+    assert_eq!(value[0]["sidecars"][0]["status"], "conflict");
+    assert_eq!(
+        std::fs::read_to_string(&sidecar).expect("sidecar untouched"),
+        "hand-edited"
+    );
+
+    // A dry run reports the conflict without writing; --force overwrites it.
+    let output = run(&["--write", "--dry-run"]);
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("dry run prints JSON");
+    assert_eq!(value[0]["sidecars"][0]["status"], "would-conflict");
+    let output = run(&["--write", "--force"]);
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("forced run prints JSON");
+    assert_eq!(value[0]["sidecars"][0]["status"], "written");
+    assert!(
+        std::fs::read_to_string(&sidecar)
+            .expect("sidecar rewritten")
+            .contains("#podcast"),
+        "--force overwrites the edited sidecar"
+    );
 
     std::env::remove_var("CLIPFARM_HOME");
     std::fs::remove_dir_all(home).ok();

@@ -151,6 +151,23 @@ source time; SRT generation subtracts `clip.start`.
    title, caption and tags a platform keeps; the app, the CLI sheet and the sidecar
    writer all read it instead of hard-coding a character count.
 
+## Selection semantics and accessibility
+
+One clip is selected at a time (`selected`, an index into the plan order). Clicking a
+card selects it; in the clips room the left/right arrow keys walk the *filtered* list
+rather than the plan order, so a search never strands the selection on an invisible
+clip. Selection changes clear the frame previews, the strip, the "Copied ✓" feedback
+and the copy cache for other clips.
+
+Every clip card is a single accessible control: it carries a stable per-clip widget id
+(`("clip-order", clip.id)` for drag handles, a `push_id(clip.id)` scope otherwise) and
+announces "clip N of total, selected/not selected: title" instead of three loose
+labels. Keyboard-only paths are documented in Tuning's shortcut table (`?`): `C` copies
+the post copy, `K`/`R` mark kept/rejected, `Alt+↑/↓` reorder, and every one of those
+actions is also a command-palette row. Reduced motion (`reduced_motion` in config) sets
+egui's animation time to zero and programmatic scrolling to instant, so nothing
+animates for users who turn it off.
+
 ## Concurrency
 
 The UI runs one media job at a time and sends `JobEvent::{Progress, Harvest,

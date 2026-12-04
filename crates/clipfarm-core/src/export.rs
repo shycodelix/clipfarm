@@ -505,6 +505,14 @@ pub fn export_indices_in(
     if let Some(dir) = dir {
         std::fs::create_dir_all(dir)?;
     }
+    // As in the resilient batch path, reuse one probe result for every clip.
+    if project.media.is_none() {
+        if let Some(source) = project.source.as_ref() {
+            if let Ok(media) = media::probe(tools, &source.path) {
+                project.media = Some(media);
+            }
+        }
+    }
     let mut outcomes = Vec::new();
     for (position, index) in indices.iter().enumerate() {
         crate::cancel::check()?;

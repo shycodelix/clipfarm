@@ -316,6 +316,14 @@ pub enum EventKind {
     HarvestFailed,
     ClipRefined,
     ClipExported,
+    /// Post copy (title, caption, hashtags) landed on the clipboard.
+    ShareCopied,
+    /// A post-copy `.txt` sidecar was written beside an export.
+    ShareSidecar,
+    /// A user-selected HTTPS trend feed was fetched and saved.
+    TrendRefreshed,
+    /// A trend-feed refresh failed; the saved feed is unchanged.
+    TrendRefreshFailed,
 }
 
 impl EventKind {
@@ -328,6 +336,10 @@ impl EventKind {
             EventKind::HarvestFailed => "harvest_failed",
             EventKind::ClipRefined => "clip_refined",
             EventKind::ClipExported => "clip_exported",
+            EventKind::ShareCopied => "share_copied",
+            EventKind::ShareSidecar => "share_sidecar_written",
+            EventKind::TrendRefreshed => "trend_refreshed",
+            EventKind::TrendRefreshFailed => "trend_refresh_failed",
         }
     }
 }
@@ -491,6 +503,10 @@ impl<'de> serde::Deserialize<'de> for Event {
             "harvest_failed" => EventKind::HarvestFailed,
             "clip_refined" => EventKind::ClipRefined,
             "clip_exported" => EventKind::ClipExported,
+            "share_copied" => EventKind::ShareCopied,
+            "share_sidecar_written" => EventKind::ShareSidecar,
+            "trend_refreshed" => EventKind::TrendRefreshed,
+            "trend_refresh_failed" => EventKind::TrendRefreshFailed,
             _ => {
                 return Err(serde::de::Error::unknown_variant(
                     &raw.kind,

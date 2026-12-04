@@ -302,6 +302,20 @@ pub fn load_override() -> Option<Vec<TrendProfile>> {
     load_override_result().ok().flatten()
 }
 
+/// Parse and validate a local feed file for previewing on the desk. Nothing is
+/// saved: this is the same validation and the same 2 MiB cap the saved override
+/// has, without touching `<data>/trends.json`.
+pub fn preview_file(path: &std::path::Path) -> Result<Vec<TrendProfile>> {
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("Could not read {}", path.display()))?;
+    if metadata.len() > MAX_PROFILE_BYTES as u64 {
+        return Err(anyhow!("Trend profile file exceeds the 2 MiB size limit"));
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("Could not read {}", path.display()))?;
+    parse_profiles(&text)
+}
+
 fn feed_identity(url: &str) -> Result<String> {
     let authority = url
         .split_once("://")
@@ -351,23 +365,32 @@ pub fn last_failure() -> Option<FeedFailure> {
 }
 
 /// Fetch a user-selected HTTPS feed and atomically replace the local override.
+///
+/// A stop the user asked for returns `cancel::Cancelled` before any request is
+/// made, is not recorded as a feed failure, and leaves the saved profiles — the
+/// last good feed — exactly as they were. A real failure also leaves the saved
+/// profiles untouched; it is recorded beside them so the desk can say the feed
+/// went stale instead of looking freshly fetched.
 pub fn refresh_from_url(url: &str) -> Result<usize> {
     let url = url.trim();
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err(anyhow!("Trend feeds must use HTTPS"));
     }
+    crate::cancel::check()?;
     let result = fetch_and_store(url);
+    let cancelled = matches!(&result, Err(error) if crate::cancel::is_cancel(error));
     match &result {
         Ok(_) => {
             let _ = std::fs::remove_file(failure_path(&data_dir()));
         }
-        Err(error) => {
+        Err(error) if !cancelled => {
             let failure = FeedFailure {
                 at: Utc::now(),
                 message: format!("{error:#}"),
             };
             let _ = write_failure(&data_dir(), &failure);
         }
+        _ => {}
     }
     result
 }
@@ -500,6 +523,30 @@ mod tests {
         let error = refresh_from_url("http://example.invalid/trends.json")
             .expect_err("plain HTTP must be rejected");
         assert!(error.to_string().contains("HTTPS"));
+    }
+
+    #[test]
+    fn a_cancelled_refresh_stops_before_the_network_and_is_not_a_failure() {
+        crate::cancel::reset();
+        crate::cancel::request();
+        let error = refresh_from_url("https://example.invalid/trends.json")
+            .expect_err("a cancelled refresh must stop");
+        assert!(crate::cancel::is_cancel(&error));
+        crate::cancel::reset();
+    }
+
+    #[test]
+    fn preview_file_validates_without_saving_anything() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("draft.json");
+
+        std::fs::write(&path, "[]").expect("empty feed");
+        assert!(preview_file(&path).is_err(), "an empty feed is invalid");
+
+        let good = serde_json::to_string(&[profile(Niche::Podcast, Platform::TikTok)])
+            .expect("serialize profile");
+        std::fs::write(&path, good).expect("valid feed");
+        assert_eq!(preview_file(&path).expect("valid").len(), 1);
     }
 
     #[test]

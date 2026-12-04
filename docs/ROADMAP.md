@@ -19,7 +19,19 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Release checksum generation and GitHub build-provenance attestation are wired into tagged/versioned releases; no release was dispatched.
 - `clipfarm share` prints per-platform post copy (title, caption, hashtags) trimmed to conservative budgets; `--write` drops a sidecar `.txt` beside each export, and the app copies the same text from the inspector or with `C`.
 - `npm run verify` runs CI's gates in CI's order, and CI annotates Clippy and test failures with a file and line instead of leaving them in the middle of a long log.
-- Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile (now with a json smoke check) and the release-manifest generator all pass together as of the commit that added the CLI contract test. Re-check with `npm run verify` before trusting this list.
+- Reduced motion is a setting: `reduced_motion` in config, a Tuning switch, and zero egui animation time plus instant programmatic scrolling when it is on.
+- The post copy is composed once per clip and platform and cached until its text changes; the "Copied ✓" feedback clears when the selection changes.
+- Frame and strip preview textures are pruned to the selected clip, so a long review session cannot grow GPU memory without bound.
+- A cancelled trend refresh stops before any network request, leaves the saved feed (the last good one) untouched, and is not recorded as a feed failure; a real failure still preserves the saved feed and records why.
+- The Trend Desk previews a local draft feed with the same validation a refresh applies, without saving it.
+- The clips room offers "Clear the filter" from the filtered-empty state, and the command palette can copy the selected clip's post copy or write its `.txt` sidecar beside the most recent export.
+- `clipfarm share --write` is conflict-safe: a sidecar whose text already matches is left as `current`, a differing one is a `conflict` that needs `--force`, and `--json` reports per-export `sidecars` with `written`/`current`/`conflict`/`failed` statuses.
+- Opt-in local-only events now cover share actions (copy, sidecar) and trend refreshes (success and failure) alongside the harvest and export events.
+- Clip cards carry stable per-clip widget ids, announce position, selection and title to screen readers, and selection semantics (click, arrow keys within the filtered list, `C`/`K`/`R`) are documented in `docs/ARCHITECTURE.md`.
+- A named test pins amber's WCAG AA contrast on every surface in both palettes, and batch exports probe source media once per batch instead of once per clip.
+- The scheduled binaries workflow verifies all five release targets, and the CI profile summary prints its header before data rows.
+
+Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile and the release-manifest generator. Re-check with `npm run verify` (or the CI run on the latest commit) before trusting this list.
 
 ## Release gates and distribution
 

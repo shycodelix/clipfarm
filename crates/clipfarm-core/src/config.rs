@@ -48,6 +48,9 @@ pub struct AppConfig {
     /// identity.
     #[serde(default)]
     pub observe_enabled: bool,
+    /// Disable egui's animated transitions and programmatic scroll animation.
+    #[serde(default)]
+    pub reduced_motion: bool,
 }
 
 fn default_llm_endpoint() -> String {
@@ -78,6 +81,7 @@ impl Default for AppConfig {
             llm_model: default_llm_model(),
             llm_enabled: false,
             observe_enabled: false,
+            reduced_motion: false,
         }
     }
 }

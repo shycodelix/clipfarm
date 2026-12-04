@@ -68,6 +68,8 @@ enum PaletteCommand {
     RenderAll,
     ExportSelected(ExportKind),
     FrameStrip,
+    CopyPost,
+    WriteSidecar,
     KeepFiltered,
     RejectFiltered,
     StyleFiltered,
@@ -165,9 +167,16 @@ pub struct ClipfarmApp {
     refine_text: String,
     /// The trend feed URL typed on the desk, kept while moving between screens.
     trend_url: String,
+    /// A local feed file previewed on the desk; nothing from it is saved.
+    trend_preview_path: String,
+    trend_preview: Option<Result<Vec<trends::TrendProfile>, String>>,
     /// When the post copy last landed on the clipboard, so the button can say so
     /// instead of only the toast.
     copied_at: Option<Instant>,
+    /// Composed post copy per (clip id, platform slug), rebuilt only when the
+    /// clip's title, caption or hashtags change, so the inspector does not
+    /// re-compose every frame.
+    copy_cache: HashMap<(Uuid, String), ((String, String, Vec<String>), clipfarm_core::share::PostCopy)>,
     refine_log: Vec<String>,
     quality: Quality,
     screenshot_path: Option<PathBuf>,
@@ -267,7 +276,10 @@ impl ClipfarmApp {
             undo: undo::Stack::new(20),
             typing_undo: false,
             trend_url: String::new(),
+            trend_preview_path: String::new(),
+            trend_preview: None,
             copied_at: None,
+            copy_cache: HashMap::new(),
         };
         app.refresh_projects();
         let broken = project::unreadable_projects();
@@ -904,6 +916,7 @@ impl ClipfarmApp {
                                     egui::TextureOptions::LINEAR,
                                 );
                                 self.frame_previews.insert(clip_id, texture);
+                                self.prune_preview_caches(clip_id);
                                 if notify {
                                     self.toast(
                                         "Frame grabbed. Check the cut, not the vibes.",
@@ -939,6 +952,7 @@ impl ClipfarmApp {
                         self.toast("Could not read the frame strip.", false);
                     } else {
                         self.frame_strips.insert(clip_id, textures);
+                        self.prune_preview_caches(clip_id);
                         self.toast(
                             format!("{} frames grabbed. Pick the better in-point.", paths.len()),
                             true,
@@ -947,6 +961,27 @@ impl ClipfarmApp {
                     finished = true;
                 }
                 JobEvent::Done(message) => {
+                    let was_trends = self
+                        .job
+                        .as_ref()
+                        .map(|job| job.label == "Refreshing trends")
+                        .unwrap_or(false);
+                    if was_trends {
+                        let _ = self.record_event(observe::Event {
+                            kind: observe::EventKind::TrendRefreshed,
+                            screen: Some(observe::Screen::Trends),
+                            source_kind: None,
+                            clip_count_bucket: None,
+                            whisper_used: None,
+                            llm_enabled: None,
+                            failure_category: None,
+                            refine_shape: None,
+                            export_kind: None,
+                            caption_on: None,
+                            vertical: None,
+                            encoder_bucket: None,
+                        });
+                    }
                     self.recheck();
                     self.toast(message, true);
                     finished = true;
@@ -956,7 +991,19 @@ impl ClipfarmApp {
                         // A stop the user asked for is not a failure to report,
                         // and it stops the rest of the queue with it.
                         self.harvest_queue.clear();
-                        self.toast("Stopped.", false);
+                        let was_trends = self
+                            .job
+                            .as_ref()
+                            .map(|job| job.label == "Refreshing trends")
+                            .unwrap_or(false);
+                        self.toast(
+                            if was_trends {
+                                "Trend refresh stopped; the saved feed is unchanged."
+                            } else {
+                                "Stopped."
+                            },
+                            false,
+                        );
                         finished = true;
                         continue;
                     }
@@ -967,6 +1014,27 @@ impl ClipfarmApp {
                         .unwrap_or(false);
                     let category = observe::FailureCategory::from_error_text(&error);
                     self.toast(error, false);
+                    let was_trends = self
+                        .job
+                        .as_ref()
+                        .map(|job| job.label == "Refreshing trends")
+                        .unwrap_or(false);
+                    if was_trends {
+                        let _ = self.record_event(observe::Event {
+                            kind: observe::EventKind::TrendRefreshFailed,
+                            screen: Some(observe::Screen::Trends),
+                            source_kind: None,
+                            clip_count_bucket: None,
+                            whisper_used: None,
+                            llm_enabled: None,
+                            failure_category: Some(category),
+                            refine_shape: None,
+                            export_kind: None,
+                            caption_on: None,
+                            vertical: None,
+                            encoder_bucket: None,
+                        });
+                    }
                     let _ = self.record_event(observe::Event {
                         kind: observe::EventKind::HarvestFailed,
                         screen: None,
@@ -1018,6 +1086,8 @@ impl ClipfarmApp {
                 self.load_filter(id);
                 self.undo.clear();
                 self.typing_undo = false;
+                self.copied_at = None;
+                self.copy_cache.clear();
                 self.screen = Screen::Clips;
             }
             Err(error) => self.toast(format!("{error:#}"), false),
@@ -1027,6 +1097,7 @@ impl ClipfarmApp {
     fn select_clip(&mut self, index: usize) {
         if self.selected != index {
             self.selected = index;
+            self.copied_at = None;
             self.frame_previews.clear();
             self.frame_strips.clear();
             self.frame_preview_due = None;
@@ -1040,6 +1111,13 @@ impl ClipfarmApp {
             {
                 self.compare_clip = None;
             }
+            // Keep the copy cache for the clip now shown; drop the rest.
+            let keep = self
+                .project
+                .as_ref()
+                .and_then(|project| project.clips.get(index))
+                .map(|clip| clip.id);
+            self.copy_cache.retain(|(id, _), _| Some(*id) == keep);
         }
     }
 
@@ -1770,6 +1848,7 @@ impl ClipfarmApp {
         let mut do_strip = false;
         let mut do_inpoint: Option<usize> = None;
         let mut filter_changed = false;
+        let mut do_clear_filter = false;
         let mut do_keep = false;
         let mut do_reject = false;
         let mut do_style = false;
@@ -1971,6 +2050,10 @@ impl ClipfarmApp {
                                 .size(12.0)
                                 .color(p.muted),
                             );
+                            ui.add_space(6.0);
+                            if theme::secondary(ui, p, "Clear the filter").clicked() {
+                                do_clear_filter = true;
+                            }
                         });
                     } else if self.clip_filter.active() {
                         ui.label(
@@ -2012,9 +2095,18 @@ impl ClipfarmApp {
                                         do_reorder = Some((*source, index));
                                     }
                                 }
-                            } else if self.clip_card(ui, p, clip, index, index == self.selected) {
-                                self.select_clip(index);
-                                self.refine_log.clear();
+                            } else {
+                                // A stable id per clip card, so egui's own widget
+                                // ids do not move when the plan order changes.
+                                let clicked = ui
+                                    .push_id(clip.id, |ui| {
+                                        self.clip_card(ui, p, clip, index, index == self.selected)
+                                    })
+                                    .inner;
+                                if clicked {
+                                    self.select_clip(index);
+                                    self.refine_log.clear();
+                                }
                             }
                         }
                     });
@@ -2039,6 +2131,9 @@ impl ClipfarmApp {
                         else {
                             return;
                         };
+                        // One composition per clip and platform, reused across
+                        // frames and shared by the copy button and the palette.
+                        let copy = self.cached_post_copy(&clip, platform);
                         if allow_reorder {
                             ui.horizontal(|ui| {
                                 if ui
@@ -2159,13 +2254,8 @@ impl ClipfarmApp {
                                         );
                                         // The copy that leaves with the export: trimmed to
                                         // the platform's own budgets, so a paste needs no
-                                        // second edit on the phone.
-                                        let copy = clipfarm_core::share::compose(
-                                            platform,
-                                            &clip.title,
-                                            &clip.caption,
-                                            &clip.hashtags,
-                                        );
+                                        // second edit on the phone. Composed once per clip
+                                        // above and cached.
                                         let limits = clipfarm_core::share::limits(platform);
                                         let title_cut = copy.title.chars().count()
                                             < clip.title.trim().chars().count();
@@ -2574,6 +2664,20 @@ impl ClipfarmApp {
             ui.ctx().copy_text(text);
             self.copied_at = Some(Instant::now());
             self.toast("Copied the post copy.", true);
+            let _ = self.record_event(observe::Event {
+                kind: observe::EventKind::ShareCopied,
+                screen: Some(observe::Screen::Clips),
+                source_kind: None,
+                clip_count_bucket: None,
+                whisper_used: None,
+                llm_enabled: None,
+                failure_category: None,
+                refine_shape: None,
+                export_kind: None,
+                caption_on: None,
+                vertical: None,
+                encoder_bucket: None,
+            });
         }
         if do_refine {
             self.apply_refine();
@@ -2594,6 +2698,10 @@ impl ClipfarmApp {
             self.start_export_all(ExportKind::Rendered);
         }
         if filter_changed {
+            self.save_filter();
+        }
+        if do_clear_filter {
+            self.clip_filter = ClipFilter::default();
             self.save_filter();
         }
         if do_keep {
@@ -2790,6 +2898,70 @@ impl ClipfarmApp {
             .size(10.5)
             .color(p.faint),
         );
+        ui.add_space(12.0);
+        // Preview a local draft feed with the same validation a refresh applies,
+        // without saving it. The desk is where a feed is argued with.
+        theme::kicker(ui, p, "Preview a local feed file (nothing is saved)");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.trend_preview_path)
+                    .hint_text("~/trends-draft.json")
+                    .desired_width(380.0),
+            );
+            if ui.button("Preview").clicked() {
+                let path = PathBuf::from(self.trend_preview_path.trim());
+                if self.trend_preview_path.trim().is_empty() {
+                    self.toast("Give a JSON file to preview.", false);
+                } else {
+                    self.trend_preview =
+                        Some(trends::preview_file(&path).map_err(|error| format!("{error:#}")));
+                }
+            }
+            if self.trend_preview.is_some() && theme::quiet(ui, p, "Clear preview").clicked() {
+                self.trend_preview = None;
+            }
+        });
+        if let Some(result) = &self.trend_preview {
+            match result {
+                Ok(profiles) => {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} valid profile(s). Saving would take a refresh from an HTTPS feed.",
+                            profiles.len()
+                        ))
+                        .size(11.0)
+                        .color(p.mint),
+                    );
+                    for profile in profiles {
+                        theme::flat_frame(p).show(ui, |ui| {
+                            ui.set_width(ui.available_width().min(880.0));
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&profile.id)
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.ink),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{:.0}–{:.0}s · cut every {:.1}s · {}",
+                                        profile.min_seconds,
+                                        profile.max_seconds,
+                                        profile.cut_every,
+                                        profile.caption_style.label()
+                                    ))
+                                    .size(10.5)
+                                    .color(p.muted),
+                                );
+                            });
+                        });
+                    }
+                }
+                Err(error) => ui.label(
+                    RichText::new(compact(error, 220)).size(11.0).color(p.amber),
+                ),
+            }
+        }
     }
 
     fn screen_tuning(&mut self, ui: &mut Ui, p: &Palette) {
@@ -2915,6 +3087,11 @@ impl ClipfarmApp {
             if theme_changed && !self.config.follow_system_theme {
                 self.config.dark = Some(self.dark);
             }
+            ui.checkbox(
+                &mut self.config.reduced_motion,
+                RichText::new("Reduce motion: no animated transitions or scroll glides")
+                    .size(12.0),
+            );
             theme::kicker(ui, p, "Binary paths (blank = look on PATH)");
             {
                 let bundled = self
@@ -3289,6 +3466,16 @@ impl ClipfarmApp {
                 command: PaletteCommand::ExportSelected(ExportKind::Rendered),
             });
             entries.push(PaletteEntry {
+                label: "Copy the selected clip's post copy".into(),
+                hint: "C · title, caption and hashtags".into(),
+                command: PaletteCommand::CopyPost,
+            });
+            entries.push(PaletteEntry {
+                label: "Write the post copy beside the last export".into(),
+                hint: "a .txt sidecar, like share --write".into(),
+                command: PaletteCommand::WriteSidecar,
+            });
+            entries.push(PaletteEntry {
                 label: "Grab a frame strip at the playhead".into(),
                 hint: "four frames, to pick an in-point".into(),
                 command: PaletteCommand::FrameStrip,
@@ -3369,7 +3556,7 @@ impl ClipfarmApp {
         ordered
     }
 
-    fn run_palette(&mut self, command: PaletteCommand) {
+    fn run_palette(&mut self, ctx: &egui::Context, command: PaletteCommand) {
         match command {
             PaletteCommand::Screen(screen) => self.screen = screen,
             PaletteCommand::NewHarvest => {
@@ -3385,6 +3572,8 @@ impl ClipfarmApp {
             PaletteCommand::RenderAll => self.start_export_all(ExportKind::Rendered),
             PaletteCommand::ExportSelected(kind) => self.start_export(kind),
             PaletteCommand::FrameStrip => self.start_frame_strip(),
+            PaletteCommand::CopyPost => self.copy_selected_post(ctx),
+            PaletteCommand::WriteSidecar => self.write_selected_sidecar(),
             PaletteCommand::KeepFiltered => self.apply_bulk(ClipStatus::Kept),
             PaletteCommand::RejectFiltered => self.apply_bulk(ClipStatus::Rejected),
             PaletteCommand::StyleFiltered => self.style_filtered(),
@@ -3506,7 +3695,7 @@ impl ClipfarmApp {
             let command = entries[index].command.clone();
             let label = entries[index].label.clone();
             self.palette_open = false;
-            self.run_palette(command);
+            self.run_palette(ctx, command);
             self.palette_recent.retain(|recent| *recent != label);
             self.palette_recent.push(label);
             if self.palette_recent.len() > 3 {
@@ -3963,18 +4152,106 @@ impl ClipfarmApp {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        let Some(clip) = project.clips.get(self.selected) else {
+        let Some(clip) = project.clips.get(self.selected).cloned() else {
             return;
         };
-        let copy = clipfarm_core::share::compose(
-            project.platform,
-            &clip.title,
-            &clip.caption,
-            &clip.hashtags,
-        );
+        let platform = project.platform;
+        let copy = self.cached_post_copy(&clip, platform);
         ctx.copy_text(copy.text());
         self.copied_at = Some(Instant::now());
         self.toast("Copied the post copy.", true);
+        let _ = self.record_event(observe::Event {
+            kind: observe::EventKind::ShareCopied,
+            screen: Some(observe::Screen::Clips),
+            source_kind: None,
+            clip_count_bucket: None,
+            whisper_used: None,
+            llm_enabled: None,
+            failure_category: None,
+            refine_shape: None,
+            export_kind: None,
+            caption_on: None,
+            vertical: None,
+            encoder_bucket: None,
+        });
+    }
+
+    /// The selected clip's post copy, kept per clip and platform so the
+    /// inspector stops re-composing it every frame. The cache is keyed by the
+    /// clip's own text, so an edit rebuilds it on the next frame and nothing
+    /// stale survives a title change.
+    fn cached_post_copy(
+        &mut self,
+        clip: &Clip,
+        platform: Platform,
+    ) -> clipfarm_core::share::PostCopy {
+        let key = (clip.id, platform.slug());
+        let inputs = (
+            clip.title.clone(),
+            clip.caption.clone(),
+            clip.hashtags.clone(),
+        );
+        if let Some((cached_inputs, copy)) = self.copy_cache.get(&key) {
+            if *cached_inputs == inputs {
+                return copy.clone();
+            }
+        }
+        let copy =
+            clipfarm_core::share::compose(platform, &clip.title, &clip.caption, &clip.hashtags);
+        self.copy_cache.insert(key, (inputs, copy.clone()));
+        copy
+    }
+
+    /// Write the selected clip's post copy as a `.txt` beside its most recent
+    /// export — the same file `clipfarm share --write` produces.
+    fn write_selected_sidecar(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let Some(clip) = project.clips.get(self.selected).cloned() else {
+            return;
+        };
+        let platform = project.platform;
+        let Some(export) = clip.exports.last().cloned() else {
+            self.toast(
+                "Render or export the clip first; there is no file to write beside.",
+                false,
+            );
+            return;
+        };
+        let copy = self.cached_post_copy(&clip, platform);
+        let sidecar = export.path.with_extension("txt");
+        match std::fs::write(&sidecar, copy.text()) {
+            Ok(()) => {
+                self.toast(
+                    format!("Post copy written beside {}.", sidecar.display()),
+                    true,
+                );
+                let _ = self.record_event(observe::Event {
+                    kind: observe::EventKind::ShareSidecar,
+                    screen: Some(observe::Screen::Clips),
+                    source_kind: None,
+                    clip_count_bucket: None,
+                    whisper_used: None,
+                    llm_enabled: None,
+                    failure_category: None,
+                    refine_shape: None,
+                    export_kind: None,
+                    caption_on: None,
+                    vertical: None,
+                    encoder_bucket: None,
+                });
+            }
+            Err(error) => self.toast(format!("Could not write the sidecar: {error}"), false),
+        }
+    }
+
+    /// Frame previews and strips are per-clip textures; keep only the selected
+    /// clip's so a long review session cannot grow the GPU textures without
+    /// bound.
+    fn prune_preview_caches(&mut self, keep: Uuid) {
+        self.frame_previews.retain(|id, _| *id == keep);
+        self.frame_strips.retain(|id, _| *id == keep);
     }
 
     /// Mark the selected clip kept or rejected from the keyboard.
@@ -4175,7 +4452,7 @@ impl eframe::App for ClipfarmApp {
             }
         }
         let p = theme::palette(self.dark);
-        theme::apply(ctx, &p);
+        theme::apply(ctx, &p, self.config.reduced_motion);
 
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input

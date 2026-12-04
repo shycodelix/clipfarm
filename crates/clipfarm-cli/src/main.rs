@@ -135,6 +135,9 @@ enum Command {
         /// Report what `--write` would do without writing anything.
         #[arg(long)]
         dry_run: bool,
+        /// Overwrite sidecars whose saved text differs from the current copy.
+        #[arg(long)]
+        force: bool,
     },
     /// Print a paste-ready report for a bug report.
     Support,
@@ -499,6 +502,7 @@ fn run() -> Result<()> {
             write,
             only_exported,
             dry_run,
+            force,
         } => share(
             &project,
             platform,
@@ -507,6 +511,7 @@ fn run() -> Result<()> {
             write,
             only_exported,
             dry_run,
+            force,
         ),
         Command::Support => support(&config),
         Command::Refine {
@@ -1383,6 +1388,7 @@ fn share(
     write: bool,
     only_exported: bool,
     dry_run: bool,
+    force: bool,
 ) -> Result<()> {
     let project = project::load_project(selector)?;
     let platform = match platform {
@@ -1415,31 +1421,88 @@ fn share(
         })
         .collect();
 
+    // Sidecar status per export, also printed as JSON when requested. A sidecar
+    // whose saved text already matches is left alone; one that differs is a
+    // conflict and needs --force, so a hand-edited sidecar cannot be clobbered
+    // by accident.
+    let mut statuses: Vec<(usize, String, &'static str)> = Vec::new();
     if write {
-        let mut written = 0;
-        let mut planned = 0;
         for (index, copy) in &copies {
+            let text = copy.text();
             for export in &project.clips[*index].exports {
                 let sidecar = sidecar_path(&export.path);
-                if dry_run {
-                    planned += 1;
-                    if !json {
-                        println!("  · would write {}", sidecar.display());
+                let existing = std::fs::read_to_string(&sidecar).ok();
+                let status = if dry_run {
+                    match existing {
+                        Some(saved) if saved == text => "would-skip",
+                        Some(_) if !force => "would-conflict",
+                        _ => "would-write",
                     }
-                } else if std::fs::write(&sidecar, copy.text()).is_ok() {
-                    written += 1;
-                }
+                } else {
+                    match existing {
+                        Some(saved) if saved == text => "current",
+                        Some(_) if !force => "conflict",
+                        _ => match std::fs::write(&sidecar, &text) {
+                            Ok(()) => "written",
+                            Err(_) => "failed",
+                        },
+                    }
+                };
+                statuses.push((*index, sidecar.display().to_string(), status));
             }
         }
-        if !json {
-            if dry_run {
-                println!(
-                    "  {planned} sidecar .txt file(s) would be written. Nothing was written.\n"
-                );
-            } else if written > 0 {
-                println!("  Wrote {written} sidecar .txt file(s) beside the exports.\n");
-            } else {
+    }
+
+    if write && !json {
+        if dry_run {
+            for (_, path, status) in &statuses {
+                println!("  · {status} {path}");
+            }
+            println!(
+                "  {} sidecar .txt file(s) checked. Nothing was written.\n",
+                statuses.len()
+            );
+        } else {
+            let written = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "written")
+                .count();
+            let current = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "current")
+                .count();
+            let conflicts = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "conflict")
+                .count();
+            let failed = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "failed")
+                .count();
+            if statuses.is_empty() {
                 println!("  No export to write beside yet — render or copy one first.\n");
+            } else if written > 0 {
+                println!("  Wrote {written} sidecar .txt file(s) beside the exports.");
+                if current > 0 || conflicts > 0 || failed > 0 {
+                    println!(
+                        "  {current} already current · {conflicts} conflict(s) left untouched (--force overwrites) · {failed} failed."
+                    );
+                }
+                println!();
+            } else if current > 0 {
+                println!(
+                    "  {current} sidecar(s) already match the current copy; nothing changed."
+                );
+                if conflicts > 0 || failed > 0 {
+                    println!(
+                        "  {conflicts} conflict(s) left untouched (--force overwrites) · {failed} failed."
+                    );
+                }
+                println!();
+            } else {
+                println!(
+                    "  No sidecar written: {conflicts} conflict(s) left untouched (--force overwrites) · {failed} failed.\n"
+                );
             }
         }
     }
@@ -1449,7 +1512,7 @@ fn share(
             .iter()
             .map(|(index, copy)| {
                 let clip = &project.clips[*index];
-                serde_json::json!({
+                let mut row = serde_json::json!({
                     "clip": index + 1,
                     "id": clip.id.to_string(),
                     "seconds": clip.duration(),
@@ -1458,7 +1521,18 @@ fn share(
                     "caption": copy.caption,
                     "hashtags": copy.hashtags,
                     "text": copy.text(),
-                })
+                });
+                if write {
+                    let sidecars: Vec<serde_json::Value> = statuses
+                        .iter()
+                        .filter(|(clip_index, _, _)| clip_index == index)
+                        .map(|(_, path, status)| {
+                            serde_json::json!({ "path": path, "status": status })
+                        })
+                        .collect();
+                    row["sidecars"] = serde_json::Value::Array(sidecars);
+                }
+                row
             })
             .collect();
         println!(

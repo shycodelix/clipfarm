@@ -92,8 +92,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          node scripts/fetch-binaries.mjs \
-            --target x86_64-unknown-linux-gnu \
-            --dest verify-stage \
-            --profile core \
-            --strict
+          for target in \
+            x86_64-unknown-linux-gnu \
+            aarch64-unknown-linux-gnu \
+            x86_64-pc-windows-msvc \
+            aarch64-apple-darwin \
+            x86_64-apple-darwin
+          do
+            echo "::group::$target"
+            node scripts/fetch-binaries.mjs \
+              --target "$target" \
+              --dest "verify-stage/$target" \
+              --profile core \
+              --strict
+            echo "::endgroup::"
+          done

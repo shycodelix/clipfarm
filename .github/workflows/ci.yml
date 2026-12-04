@@ -174,14 +174,7 @@ jobs:
 
           # A smoke check, not a budget: every sample must have produced numbers.
           test -s target/profile-media/long-720p-h264.json
-      - name: Check every profile smoke ceiling
-        shell: bash
-        run: |
-          for file in target/profile-media/*.json; do
-            [ -e "$file" ] || continue
-            node scripts/check-profile.mjs "$file" 5
-          done
-      - name: Summarize the profile
+      - name: Start the profile summary
         if: always()
         shell: bash
         run: |
@@ -193,6 +186,13 @@ jobs:
             echo '| sample | seeks | probe | seek p50 | seek p95 |'
             echo '| --- | --- | --- | --- | --- |'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check every profile smoke ceiling
+        shell: bash
+        run: |
+          for file in target/profile-media/*.json; do
+            [ -e "$file" ] || continue
+            node scripts/check-profile.mjs "$file" 5
+          done
       - name: Upload profile results
         if: always()
         uses: actions/upload-artifact@v6
