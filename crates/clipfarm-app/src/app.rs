@@ -43,6 +43,16 @@ impl Screen {
             Screen::Tuning => "Tuning",
         }
     }
+
+    /// The stable name saved in `config.json`, so the room survives a relaunch.
+    fn slug(self) -> &'static str {
+        match self {
+            Screen::Farm => "farm",
+            Screen::Clips => "clips",
+            Screen::Trends => "trends",
+            Screen::Tuning => "tuning",
+        }
+    }
 }
 
 /// One row in the command palette. The label is what you type against and read;
@@ -256,9 +266,15 @@ impl ClipfarmApp {
         };
         let quality = quality_from_preset(&config.export_preset);
         let palette_recent = config.palette_recent.clone();
+        let start_screen = match config.screen.as_deref() {
+            Some("clips") => Screen::Clips,
+            Some("trends") => Screen::Trends,
+            Some("tuning") => Screen::Tuning,
+            _ => Screen::Farm,
+        };
         let mut app = Self {
             dark,
-            screen: Screen::Farm,
+            screen: start_screen,
             last_screen: Screen::Farm,
             project: None,
             projects: Vec::new(),
@@ -5049,6 +5065,10 @@ impl eframe::App for ClipfarmApp {
                 self.save_filter();
             }
             self.last_screen = self.screen;
+            // Remember the room for the next launch; this is one small write per
+            // room change, never on the frame path.
+            self.config.screen = Some(self.screen.slug().to_string());
+            let _ = self.config.save();
         }
     }
 }

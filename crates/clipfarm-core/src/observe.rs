@@ -444,7 +444,8 @@ impl Store {
 
     /// The recent events plus how many lines could not be parsed. A dropped
     /// line is a corrupt or foreign write; it is counted, never guessed at, and
-    /// never crashes the summary.
+    /// never crashes the summary. Like `recent_events`, at most `max_events`
+    /// are returned: the newest ones, which are the ones a summary is about.
     pub fn summarize(&self) -> anyhow::Result<(Vec<Event>, usize)> {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
@@ -461,6 +462,9 @@ impl Store {
                 Ok(event) => events.push(event),
                 Err(_) => dropped += 1,
             }
+        }
+        if events.len() > self.max_events {
+            events.drain(..events.len() - self.max_events);
         }
         Ok((events, dropped))
     }

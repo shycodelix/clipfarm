@@ -21,6 +21,7 @@
     "verify:cli": "cargo test -p clipfarm-cli",
     "verify:contracts": "cargo test -p clipfarm-cli --test share_cli",
     "verify:build": "cargo build -p clipfarm-app",
-    "verify": "npm run verify:fmt && npm run verify:node && npm run verify:lint && npm run verify:test && npm run verify:build"
+    "verify:rs": "npm run verify:fmt && npm run verify:lint && npm run verify:test && npm run verify:build",
+    "verify": "npm run verify:node && npm run verify:rs"
   }
 }

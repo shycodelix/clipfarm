@@ -51,6 +51,10 @@ pub struct AppConfig {
     /// Disable egui's animated transitions and programmatic scroll animation.
     #[serde(default)]
     pub reduced_motion: bool,
+    /// The room opened last, so a relaunch lands where the work is. `--screen`
+    /// still wins for a scripted launch; an unknown value opens the farm.
+    #[serde(default)]
+    pub screen: Option<String>,
     /// The palette commands run most recently, newest last, so the one someone
     /// repeats is a keystroke away after a restart too. Unknown labels are
     /// ignored by the palette, so a stale entry cannot break it.
@@ -96,6 +100,7 @@ impl Default for AppConfig {
             llm_enabled: false,
             observe_enabled: false,
             reduced_motion: false,
+            screen: None,
             palette_recent: Vec::new(),
         }
     }
