@@ -735,7 +735,9 @@ mod tests {
         store.append(make_event(EventKind::ClipExported)).unwrap();
         let events = store.recent_events().unwrap();
         assert_eq!(events.len(), 4);
-        assert!(events.iter().all(|event| event.kind == EventKind::ClipExported));
+        assert!(events
+            .iter()
+            .all(|event| event.kind == EventKind::ClipExported));
     }
 
     #[test]
