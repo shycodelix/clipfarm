@@ -187,6 +187,9 @@ pub struct ClipfarmApp {
     /// [`THUMBNAILS_PER_FRAME`] images and hands the pixels back; the UI thread
     /// only uploads them into a texture.
     thumb_rx: Vec<Receiver<Vec<(Uuid, egui::ColorImage)>>>,
+    /// The clip cards the clips room actually drew last frame, so decode work
+    /// follows what is on screen, not a guess from the selection index.
+    rendered_thumbs: HashSet<Uuid>,
     /// Where keyboard focus was before the palette opened, so closing it puts
     /// the caret back where it was.
     palette_return_focus: Option<egui::Id>,
@@ -297,6 +300,7 @@ impl ClipfarmApp {
             copied_at: None,
             copy_cache: HashMap::new(),
             thumb_rx: Vec::new(),
+            rendered_thumbs: HashSet::new(),
             palette_return_focus: None,
             palette_focus_requested: false,
         };
@@ -503,6 +507,7 @@ impl ClipfarmApp {
         });
         self.warnings.clear();
         self.thumbnails.clear();
+        self.rendered_thumbs.clear();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<(Project, Vec<String>)> {
                 let tools = Tools::discover(&config)?;
@@ -787,6 +792,7 @@ impl ClipfarmApp {
                     self.screen = Screen::Clips;
                     self.warnings = warnings;
                     self.thumbnails.clear();
+                    self.rendered_thumbs.clear();
                     self.frame_previews.clear();
                     self.frame_strips.clear();
                     self.clip_filter = ClipFilter::default();
@@ -1121,6 +1127,7 @@ impl ClipfarmApp {
                 self.project = Some(project);
                 self.selected = 0;
                 self.thumbnails.clear();
+                self.rendered_thumbs.clear();
                 self.frame_previews.clear();
                 self.frame_strips.clear();
                 self.frame_preview_due = None;
@@ -1180,20 +1187,41 @@ impl ClipfarmApp {
         let end = start
             .saturating_add(THUMBNAIL_HALF_WINDOW * 2)
             .min(project.clips.len());
-        let keep: HashSet<Uuid> = project.clips[start..end]
+        // The keep set is the union of the selection window and whatever the
+        // grid drew last frame, so a filter change does not thrash textures.
+        let mut keep: HashSet<Uuid> = project.clips[start..end]
             .iter()
             .map(|clip| clip.id)
             .collect();
+        keep.extend(self.rendered_thumbs.iter().copied());
         self.thumbnails.retain(|id, _| keep.contains(id));
 
         // Full-size PNG decodes never run on the UI thread: a worker decodes a
-        // small batch and hands the pixels back, nearest the selection first.
-        let mut pending: Vec<(Uuid, PathBuf, usize)> = project.clips[start..end]
-            .iter()
-            .enumerate()
-            .filter(|(_, clip)| !self.thumbnails.contains_key(&clip.id))
-            .filter_map(|(offset, clip)| clip.thumbnail.clone().map(|path| (clip.id, path, offset)))
-            .collect();
+        // small batch and hands the pixels back. What is on screen asks first;
+        // with nothing rendered yet, the window around the selection does.
+        let mut pending: Vec<(Uuid, PathBuf, usize)> = if self.rendered_thumbs.is_empty() {
+            project.clips[start..end]
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| !self.thumbnails.contains_key(&clip.id))
+                .filter_map(|(offset, clip)| {
+                    clip.thumbnail.clone().map(|path| (clip.id, path, offset))
+                })
+                .collect()
+        } else {
+            project
+                .clips
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| {
+                    self.rendered_thumbs.contains(&clip.id)
+                        && !self.thumbnails.contains_key(&clip.id)
+                })
+                .filter_map(|(offset, clip)| {
+                    clip.thumbnail.clone().map(|path| (clip.id, path, offset))
+                })
+                .collect()
+        };
         pending.sort_by_key(|(_, _, offset)| thumbnail_priority(*offset, THUMBNAIL_HALF_WINDOW));
 
         self.collect_thumbnail_results(ctx, &keep);
@@ -1382,7 +1410,10 @@ impl ClipfarmApp {
         ui.add_space(22.0);
         theme::kicker(ui, p, "Workspace");
         ui.add_space(4.0);
-        for screen in [Screen::Farm, Screen::Clips, Screen::Trends, Screen::Tuning] {
+        for (number, screen) in [Screen::Farm, Screen::Clips, Screen::Trends, Screen::Tuning]
+            .into_iter()
+            .enumerate()
+        {
             let selected = self.screen == screen;
             let response = ui.add_sized(
                 [206.0, 34.0],
@@ -1394,6 +1425,15 @@ impl ClipfarmApp {
                 .fill(if selected { p.card_alt } else { p.panel })
                 .frame(false),
             );
+            // The label names the room and its keyboard number, so a screen
+            // reader and a new keyboard user learn the switch together.
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("{} · ⌘/Ctrl+{}", screen.label(), number + 1),
+                )
+            });
             if response.clicked() {
                 self.screen = screen;
             }
@@ -2174,6 +2214,7 @@ impl ClipfarmApp {
                     }
                     ui.horizontal_wrapped(|ui| {
                         let mut do_select: Option<usize> = None;
+                        let mut rendered: HashSet<Uuid> = HashSet::new();
                         for index in visible {
                             // The clips are borrowed, not cloned per frame: a
                             // card is a read, and every mutation is deferred.
@@ -2184,6 +2225,7 @@ impl ClipfarmApp {
                             else {
                                 continue;
                             };
+                            rendered.insert(clip.id);
                             if allow_reorder {
                                 let (zone, payload) =
                                     ui.dnd_drop_zone::<Uuid, _>(egui::Frame::default(), |ui| {
@@ -2223,6 +2265,7 @@ impl ClipfarmApp {
                                 }
                             }
                         }
+                        self.rendered_thumbs = rendered;
                         if let Some(index) = do_select {
                             self.select_clip(index);
                             self.refine_log.clear();
@@ -2279,7 +2322,7 @@ impl ClipfarmApp {
                             .inner_margin(Margin::same(16))
                             .show(ui, |ui| {
                                 ui.set_width(inspector_width - 32.0);
-                                let (preview_rect, _) = ui.allocate_exact_size(
+                                let (preview_rect, preview_hover) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), 110.0),
                                     Sense::hover(),
                                 );
@@ -2302,6 +2345,16 @@ impl ClipfarmApp {
                                         egui::FontId::proportional(11.0),
                                         p.faint,
                                     );
+                                    preview_hover.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            format!(
+                                                "the inspector still for clip {} has not been grabbed yet",
+                                                self.selected + 1
+                                            ),
+                                        )
+                                    });
                                 }
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {

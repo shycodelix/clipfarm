@@ -15,7 +15,7 @@
     "profile:compare": "node scripts/compare-profile.mjs",
     "profile:compare:test": "node scripts/test-compare-profile.mjs",
     "verify:fmt": "cargo fmt --check",
-    "verify:lint": "cargo clippy --workspace --all-targets",
+    "verify:lint": "cargo clippy --workspace --all-targets -- -D clippy::all",
     "verify:test": "cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports",
     "verify:cli": "cargo test -p clipfarm-cli",
     "verify:contracts": "cargo test -p clipfarm-cli --test share_cli",

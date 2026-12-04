@@ -110,6 +110,28 @@ fn share_json_prints_the_trimmed_copy() {
 }
 
 #[test]
+fn observe_json_reports_an_empty_store_cleanly() {
+    let home = std::env::temp_dir().join(format!("clipfarm-observe-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).expect("temp home");
+    let output = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
+        .args(["observe", "--json"])
+        .env("CLIPFARM_HOME", &home)
+        .output()
+        .expect("run clipfarm observe");
+    assert!(
+        output.status.success(),
+        "clipfarm observe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("observe --json prints JSON");
+    assert_eq!(value["total"], 0);
+    assert_eq!(value["dropped_lines"], 0);
+    assert_eq!(value["kinds"].as_array().map(Vec::len), Some(0));
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[test]
 fn commands_and_flags_stay_advertised() {
     let output = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
         .args(["commands", "--json"])

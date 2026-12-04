@@ -646,6 +646,7 @@ mod tests {
             path: temp.join(OBSERVE_FILE),
             enabled: true,
             max_events: 4,
+            appends_since_cull: std::cell::Cell::new(0),
         }
     }
 
@@ -654,6 +655,7 @@ mod tests {
             path: temp.join(OBSERVE_FILE),
             enabled: false,
             max_events: 4,
+            appends_since_cull: std::cell::Cell::new(0),
         }
     }
 
@@ -737,6 +739,27 @@ mod tests {
             FailureCategory::from_error_text("some weird thing happened"),
             FailureCategory::Unknown
         );
+    }
+
+    #[test]
+    fn summarize_counts_unreadable_lines_without_dropping_events() {
+        let temp = temp_dir();
+        let store = enabled_store(&temp);
+        store.clear().unwrap();
+        store.append(make_event(EventKind::AppStarted)).unwrap();
+
+        // A corrupt or foreign write is counted, never guessed at, and never
+        // takes the good lines with it.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap();
+        writeln!(file, "{{ not json").unwrap();
+
+        let (events, dropped) = store.summarize().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::AppStarted);
+        assert_eq!(dropped, 1);
     }
 
     #[test]

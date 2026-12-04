@@ -170,7 +170,11 @@ actions is also a command-palette row. Reduced motion (`reduced_motion` in confi
 egui's animation time to zero and programmatic scrolling to instant, swaps the animated
 spinner for a quiet label, so nothing
 animates for users who turn it off. Closing the command palette returns keyboard focus
-to whatever had it before it opened.
+to whatever had it before it opened, and the palette keeps its last query (an explicit
+Clear empties it). `Esc` dismisses in one documented order — help overlay, then the
+running job (a stop, not a failure), then toasts — in `ClipfarmApp::handle_escape`; the
+palette handles its own Esc above every room. Toast cards dismiss on a click and
+announce status/error to a screen reader.
 
 ## Per-frame work and caching
 

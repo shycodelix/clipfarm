@@ -65,6 +65,15 @@ fn default_export_preset() -> String {
     "balanced".to_string()
 }
 
+/// A hand-edited or older config may name a preset this build does not know;
+/// the quality selector falls back instead of exporting at a surprise setting.
+fn sanitize_export_preset(preset: String) -> String {
+    match preset.as_str() {
+        "high" | "balanced" | "small" => preset,
+        _ => default_export_preset(),
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -141,6 +150,7 @@ impl AppConfig {
         if let Ok(value) = std::env::var("CLIPFARM_LLM_MODEL") {
             config.llm_model = value;
         }
+        config.export_preset = sanitize_export_preset(config.export_preset);
         config
     }
 
@@ -303,6 +313,14 @@ mod tests {
         assert!(!config.llm_allowed());
         assert!(!config.follow_system_theme);
         assert_eq!(config.export_preset, "balanced");
+    }
+
+    #[test]
+    fn unknown_export_presets_fall_back_to_balanced() {
+        assert_eq!(sanitize_export_preset("high".into()), "high");
+        assert_eq!(sanitize_export_preset("small".into()), "small");
+        assert_eq!(sanitize_export_preset("ultra".into()), "balanced");
+        assert_eq!(sanitize_export_preset(String::new()), "balanced");
     }
 
     #[test]

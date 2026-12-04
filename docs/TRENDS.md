@@ -5,6 +5,8 @@ profiles work offline. To opt into a custom feed, run:
 
 ```bash
 clipfarm trends --refresh https://your-host.example/trends.json
+# A slow host can raise the response timeout; it is clamped to 5–120 seconds.
+clipfarm trends --refresh https://your-host.example/trends.json --timeout 90
 ```
 
 The feed is a JSON array described by the [v1 JSON Schema](trends-v1.schema.json); a
@@ -14,7 +16,8 @@ niche/platform pair it omits continues to use the bundled profile.
 ## Validation and safety
 
 - Refresh is an explicit user action and accepts HTTPS only. Connection attempts time out
-  after 8 seconds; the request has a 30-second total timeout and a 2 MiB response limit.
+  after a quarter of the response timeout (capped at 8 seconds); the default response
+  timeout is 30 seconds and `--timeout` clamps it to 5–120, with a 2 MiB response limit.
 - The response must be UTF-8 JSON containing at least one profile. Niche, platform, and
   caption style are enums; durations must be finite and within 2–60 seconds with the
   minimum below the maximum; cut intervals must be positive; hook patterns and hashtags

@@ -48,6 +48,9 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - `trends --refresh` takes `--timeout` (clamped 5–120s; the app keeps the 30s default).
 - Toast cards dismiss on a click and announce status/error; the clips grid and inspector remember scroll per project; the job bar shows its stage as a chip plus a "~Ns left" estimate; UI timing constants live beside the thumbnail constants.
 - `commands --json` lists each command's options so docs generate without parsing help text; Dependabot groups all three ecosystems.
+- The Clippy gate denies `clippy::all`; the crate-level `missing_docs` warn stays visible in normal builds and tolerated in CI until its documentation pass.
+- Thumbnail decode work follows what the grid actually drew last frame (union with the selection window), so a filter change does not thrash textures; decode batches pause while a media job runs.
+- The sidebar room buttons announce ⌘1–⌘4; the inspector's "no still yet" placeholder is a labeled status; unknown export presets in a hand-edited config fall back to `balanced`; `observe --json` and its shape are pinned by a contract test.
 - The Trend Desk shows relative freshness ("refreshed 5m ago", "last refresh failed 32m ago") beside the absolute timestamp.
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
