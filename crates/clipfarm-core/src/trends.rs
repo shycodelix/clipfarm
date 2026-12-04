@@ -550,6 +550,14 @@ mod tests {
     }
 
     #[test]
+    fn preview_file_rejects_binary_garbage() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("feed.json");
+        std::fs::write(&path, [0xFF, 0xFE, 0x00, 0x01]).expect("binary bytes");
+        assert!(preview_file(&path).is_err(), "non-UTF-8 feed is refused");
+    }
+
+    #[test]
     fn feed_identity_keeps_the_host_and_drops_credentials_and_path() {
         assert_eq!(
             feed_identity("https://creator:secret@example.com:8443/profiles?token=private")

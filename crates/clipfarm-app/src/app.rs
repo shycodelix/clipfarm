@@ -1138,19 +1138,28 @@ impl ClipfarmApp {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        let start = self.selected.saturating_sub(64);
-        let end = start.saturating_add(128).min(project.clips.len());
+        let start = self.selected.saturating_sub(THUMBNAIL_HALF_WINDOW);
+        let end = start
+            .saturating_add(THUMBNAIL_HALF_WINDOW * 2)
+            .min(project.clips.len());
         let keep: HashSet<Uuid> = project.clips[start..end]
             .iter()
             .map(|clip| clip.id)
             .collect();
         self.thumbnails.retain(|id, _| keep.contains(id));
-        let pending: Vec<(Uuid, PathBuf)> = project.clips[start..end]
+        let mut pending: Vec<(Uuid, PathBuf, usize)> = project.clips[start..end]
             .iter()
-            .filter(|clip| !self.thumbnails.contains_key(&clip.id))
-            .filter_map(|clip| clip.thumbnail.clone().map(|path| (clip.id, path)))
+            .enumerate()
+            .filter(|(_, clip)| !self.thumbnails.contains_key(&clip.id))
+            .filter_map(|(offset, clip)| clip.thumbnail.clone().map(|path| (clip.id, path, offset)))
             .collect();
-        for (id, path) in pending {
+        // Full-size PNG decodes are the heaviest thing the UI thread does, so
+        // they are budgeted per frame, nearest the selection first, and the rest
+        // follow on the next repaints instead of one janky pass.
+        pending.sort_by_key(|(_, _, offset)| thumbnail_priority(*offset, THUMBNAIL_HALF_WINDOW));
+        let more_pending = pending.len() > THUMBNAILS_PER_FRAME;
+        pending.truncate(THUMBNAILS_PER_FRAME);
+        for (id, path, _) in pending {
             let Ok(dynamic) = image::open(&path) else {
                 continue;
             };
@@ -1160,6 +1169,10 @@ impl ClipfarmApp {
             let texture =
                 ctx.load_texture(format!("thumb-{id}"), image, egui::TextureOptions::LINEAR);
             self.thumbnails.insert(id, texture);
+        }
+        if more_pending {
+            // Without input there is no repaint, so schedule the next batch.
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
 
@@ -2482,6 +2495,16 @@ impl ClipfarmApp {
                                         Instant::now() + Duration::from_millis(180),
                                     ));
                                 }
+                                // Say when the still is being fetched instead of
+                                // showing the old frame as if it were current.
+                                if self
+                                    .job
+                                    .as_ref()
+                                    .map(|job| job.label == "Scrub preview")
+                                    .unwrap_or(false)
+                                {
+                                    theme::chip(ui, p.card_alt, p.amber, "updating the frame…");
+                                }
                                 if theme::quiet(ui, p, "Grab this exact frame").clicked() {
                                     do_frame = true;
                                 }
@@ -2798,9 +2821,10 @@ impl ClipfarmApp {
             ui.label(RichText::new(&current.notes).size(12.5).color(p.muted));
             let provenance = match current.refreshed_at.as_ref() {
                 Some(refreshed_at) => format!(
-                    "Source: {} · refreshed {} UTC",
+                    "Source: {} · refreshed {} ({})",
                     current.source,
-                    refreshed_at.format("%Y-%m-%d %H:%M")
+                    ago_text(*refreshed_at),
+                    refreshed_at.format("%Y-%m-%d %H:%M UTC")
                 ),
                 None => format!("Source: {}", current.source),
             };
@@ -2810,8 +2834,8 @@ impl ClipfarmApp {
             if let Some(failure) = trends::last_failure() {
                 ui.label(
                     RichText::new(format!(
-                        "! last refresh failed {} UTC: {}",
-                        failure.at.format("%Y-%m-%d %H:%M"),
+                        "! last refresh failed {}: {}",
+                        ago_text(failure.at),
                         compact(&failure.message, 140)
                     ))
                     .size(11.0)
@@ -4224,6 +4248,32 @@ impl ClipfarmApp {
         };
         let copy = self.cached_post_copy(&clip, platform);
         let sidecar = export.path.with_extension("txt");
+        // Same contract as `share --write`: a sidecar someone edited is reported,
+        // never clobbered silently. Overwriting needs the CLI's --force.
+        match std::fs::read_to_string(&sidecar) {
+            Ok(existing) if existing == copy.text() => {
+                self.toast(
+                    format!("The sidecar beside {} already matches.", sidecar.display()),
+                    true,
+                );
+                return;
+            }
+            Ok(_) => {
+                self.toast(
+                    format!(
+                        "{} was edited by hand; `clipfarm share --write --force` overwrites it.",
+                        sidecar.display()
+                    ),
+                    false,
+                );
+                return;
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                self.toast(format!("Could not read the sidecar: {error}"), false);
+                return;
+            }
+            Err(_) => {}
+        }
         match std::fs::write(&sidecar, copy.text()) {
             Ok(()) => {
                 self.toast(
@@ -4681,6 +4731,32 @@ fn frame_preview_ready(now: Instant, due: Instant, dragging: bool, busy: bool) -
     !dragging && !busy && now >= due
 }
 
+/// How many clips on each side of the selection hold a live thumbnail texture.
+const THUMBNAIL_HALF_WINDOW: usize = 64;
+
+/// Full-size PNG decodes per frame; the rest follow on later repaints.
+const THUMBNAILS_PER_FRAME: usize = 8;
+
+/// Decode order inside the thumbnail window: nearest the selection first.
+fn thumbnail_priority(window_offset: usize, half_window: usize) -> usize {
+    window_offset.abs_diff(half_window)
+}
+
+/// "5m ago" for a stored timestamp; a future or sub-minute age is "just now".
+fn ago_text(when: chrono::DateTime<chrono::Utc>) -> String {
+    let elapsed = chrono::Utc::now().signed_duration_since(when);
+    let minutes = elapsed.num_minutes();
+    if minutes < 1 {
+        "just now".to_string()
+    } else if minutes < 60 {
+        format!("{minutes}m ago")
+    } else if minutes < 60 * 24 {
+        format!("{}h ago", elapsed.num_hours())
+    } else {
+        format!("{}d ago", elapsed.num_days())
+    }
+}
+
 fn quality_from_preset(preset: &str) -> Quality {
     match preset {
         "high" => Quality::High,
@@ -4709,7 +4785,11 @@ fn open_path(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_preview_ready, quality_from_preset, Quality};
+    use super::{
+        ago_text, frame_preview_ready, quality_from_preset, thumbnail_priority,
+        THUMBNAIL_HALF_WINDOW, THUMBNAILS_PER_FRAME,
+    };
+    use chrono::{Duration, Utc};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -4729,5 +4809,23 @@ mod tests {
         assert_eq!(quality_from_preset("balanced"), Quality::Balanced);
         assert_eq!(quality_from_preset("small"), Quality::Small);
         assert_eq!(quality_from_preset("unknown"), Quality::Balanced);
+    }
+
+    #[test]
+    fn thumbnails_decode_nearest_the_selection_first() {
+        let half = THUMBNAIL_HALF_WINDOW;
+        assert_eq!(thumbnail_priority(half, half), 0);
+        assert!(thumbnail_priority(half + 3, half) < thumbnail_priority(0, half));
+        // The budget keeps the per-frame decode work bounded.
+        assert!(THUMBNAILS_PER_FRAME > 0);
+    }
+
+    #[test]
+    fn ages_are_humanized() {
+        let now = Utc::now();
+        assert_eq!(ago_text(now), "just now");
+        assert_eq!(ago_text(now - Duration::seconds(301)), "5m ago");
+        assert_eq!(ago_text(now - Duration::hours(3)), "3h ago");
+        assert_eq!(ago_text(now - Duration::days(2)), "2d ago");
     }
 }

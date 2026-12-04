@@ -30,6 +30,12 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Clip cards carry stable per-clip widget ids, announce position, selection and title to screen readers, and selection semantics (click, arrow keys within the filtered list, `C`/`K`/`R`) are documented in `docs/ARCHITECTURE.md`.
 - A named test pins amber's WCAG AA contrast on every surface in both palettes, and batch exports probe source media once per batch instead of once per clip.
 - The scheduled binaries workflow verifies all five release targets, and the CI profile summary prints its header before data rows.
+- `npm run profile:compare baseline candidate` diffs two `profile-media` runs (refuses different media, only fails with `--enforce`), and CI profiles one sample twice and reports the drift in its job summary.
+- Thumbnail decoding is budgeted per frame — eight PNGs, nearest the selection first — with a follow-up repaint so a large barn never stalls the UI thread.
+- The Trend Desk shows relative freshness ("refreshed 5m ago", "last refresh failed 32m ago") beside the absolute timestamp.
+- Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
+- The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
+- Keyboard focus renders a visible 2px accent ring, and `preview_file` is proven to reject non-UTF-8 feed bytes.
 - `npm run profile:compare` diffs two `profile-media --json` runs: it refuses different media unless `--allow-different-media`, reports each metric's change against `--tolerance` (25% by default), and only fails a build with `--enforce`. CI profiles the long sample twice and reports that drift in the job summary, so a noisy hosted runner never turns into a red check; `npm run verify` runs the comparison's tests.
 
 Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile, the profile comparison tool and the release-manifest generator. Re-check with `npm run verify` (or the CI run on the latest commit) before trusting this list.

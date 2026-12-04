@@ -175,6 +175,9 @@ pub fn apply(ctx: &Context, p: &Palette, reduced_motion: bool) {
     };
     visuals.hyperlink_color = p.accent;
     visuals.window_stroke = egui::Stroke::new(1.0_f32, p.line);
+    // Keyboard focus must be visible: a 2px accent ring on the focused widget.
+    visuals.widgets.focused.bg_stroke = egui::Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.focused.fg_stroke = egui::Stroke::new(2.0_f32, p.accent);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();

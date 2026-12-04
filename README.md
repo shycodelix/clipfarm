@@ -219,10 +219,13 @@ The app has four rooms:
   and hashtags on the clipboard already trimmed to the harvest's platform, with the
   character counts shown beside it. The filter is remembered per harvest
   in `<data>/views/` and "Reset the clips view" clears it.
-- **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
-  feeds. Apply a caption style to the whole harvest.
+- **Trend desk** — the pacing profile clipfarm followed (with how long ago it was
+  refreshed), the same niche on other feeds, an HTTPS refresh with last-good fallback,
+  and a save-free preview of a local draft feed. Apply a caption style to the whole
+  harvest.
 - **Tuning** — tool discovery, binary paths, local-model switch, system-following or
-  manual appearance, persistent export quality, data locations and shortcuts.
+  manual appearance, reduce motion, persistent export quality, data locations and
+  shortcuts.
 - **Anything** — `⌘/Ctrl+K` opens a filterable list of every room, project and
   action: re-check tools, copy the found tools into `<data>/bin`, download the
   whisper model, update yt-dlp, render every clip, stop the running job, prune
@@ -235,9 +238,23 @@ is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`
 `⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Alt+↑/↓` to reorder the plan,
 `Esc` to stop the running job or dismiss an overlay), and the light/dark room switch
 or system-following preference is remembered in `config.json`. The selected export
-quality is saved there too. A job also stops from the **Stop** button in the bottom
-bar: the engine kills its FFmpeg/yt-dlp child at the next checkpoint, a batch stops
-between clips rather than mid-file, and exports already written stay on disk.
+quality is saved there too, as is **Reduce motion** (Tuning), which turns off egui's
+animated transitions and programmatic scroll glides. A job also stops from the **Stop**
+button in the bottom bar: the engine kills its FFmpeg/yt-dlp child at the next
+checkpoint, a batch stops between clips rather than mid-file, and exports already
+written stay on disk.
+
+### Post copy and sidecars
+
+`clipfarm share <project>` prints the paste-ready title, caption and hashtags for every
+clip, trimmed to the platform's budgets (`--platform` to override, `--json` for
+scripts; `tests/share_cli.rs` pins the contract). `--write` drops an
+`<export>.txt` beside each export. That write is conflict-safe: an identical sidecar
+reports `current` and is left alone, a differing one is a `conflict` that only
+`--force` overwrites, and `--json` adds a per-export `sidecars` array with
+`written` / `current` / `conflict` / `failed` statuses. `--dry-run` previews the
+statuses without writing. The app's "write the post copy beside the last export"
+command follows the same rule: it never clobbers a hand-edited sidecar.
 
 ## Install
 
