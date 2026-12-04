@@ -2170,6 +2170,15 @@ impl ClipfarmApp {
                 search.request_focus();
                 self.focus_search = false;
             }
+            // Say what the field narrows, so the filter is never only visible as
+            // text a screen-reader user has to hunt for.
+            let narrowing = match self.clip_filter.query.trim() {
+                "" => "search titles, captions and hooks".to_string(),
+                query => format!("search: {query}"),
+            };
+            search.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &narrowing)
+            });
             // The list filters live; the file is written when focus leaves, so a
             // search is not a disk write per keystroke.
             if search.lost_focus() {
@@ -2713,11 +2722,22 @@ impl ClipfarmApp {
                                 let frame_response = ui
                                     .horizontal(|ui| {
                                         ui.label(RichText::new("Frame").size(10.5).color(p.faint));
-                                        ui.add(
+                                        let slider = ui.add(
                                             egui::Slider::new(frame_at, 0.0..=frame_end)
                                                 .suffix("s")
                                                 .show_value(true),
-                                        )
+                                        );
+                                        slider.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::WidgetType::Slider,
+                                                true,
+                                                format!(
+                                                    "Frame · 0.0–{frame_end:.1}s, now {:.1}s",
+                                                    *frame_at
+                                                ),
+                                            )
+                                        });
+                                        slider
                                     })
                                     .inner;
                                 self.frame_scrub_dragging = frame_response.dragged();
