@@ -242,6 +242,9 @@ pub struct ClipfarmApp {
     frame_strips: HashMap<Uuid, Vec<TextureHandle>>,
     frame_preview_due: Option<(Uuid, Instant)>,
     frame_scrub_dragging: bool,
+    /// The palette, reduced-motion and zoom state the egui style was last built
+    /// for, so the whole style is not rebuilt on every frame.
+    applied_theme: Option<(bool, bool, f32)>,
     /// Search, switches and order for the clips room.
     clip_filter: ClipFilter,
     compare_clip: Option<Uuid>,
@@ -314,6 +317,7 @@ impl ClipfarmApp {
             frame_strips: HashMap::new(),
             frame_preview_due: None,
             frame_scrub_dragging: false,
+            applied_theme: None,
             clip_filter: ClipFilter::default(),
             compare_clip: None,
             trim_drag_undo: false,
@@ -4928,7 +4932,13 @@ impl eframe::App for ClipfarmApp {
             }
         }
         let p = theme::palette(self.dark);
-        theme::apply(ctx, &p, self.config.reduced_motion);
+        // Rebuilding egui's whole style every frame costs more than the check it
+        // replaces; build it when the palette, reduced motion or zoom changed.
+        let theme_key = (self.dark, self.config.reduced_motion, ctx.zoom_factor());
+        if self.applied_theme != Some(theme_key) {
+            theme::apply(ctx, &p, self.config.reduced_motion);
+            self.applied_theme = Some(theme_key);
+        }
 
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input

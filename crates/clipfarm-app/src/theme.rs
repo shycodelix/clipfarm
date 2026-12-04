@@ -144,9 +144,11 @@ pub fn palette(dark: bool) -> Palette {
     }
 }
 
-/// Apply typography and widget styling. Called every frame; cheap and keeps
-/// both themes consistent even after egui style changes elsewhere. When
-/// `reduced_motion` is on, animated transitions and scroll glides are disabled.
+/// Apply typography and widget styling. The app calls this when the palette,
+/// reduced motion or zoom changes, not on every frame; it keeps both themes
+/// consistent and is cheap enough that a change is never noticed as a stall.
+/// When `reduced_motion` is on, animated transitions and scroll glides are
+/// disabled.
 pub fn apply(ctx: &Context, p: &Palette, reduced_motion: bool) {
     let mut visuals = if p.dark {
         egui::Visuals::dark()
