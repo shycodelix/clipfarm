@@ -55,6 +55,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
 - Keyboard focus renders a visible 2px accent ring, and `preview_file` is proven to reject non-UTF-8 feed bytes.
+- The In and Out sliders announce their bounds and current value ("In point · 0.0–58.0s, now 12.0s"), not only the number.
 - The egui style is rebuilt only when the palette, reduced motion or zoom changed, instead of on every frame.
 - "Grab a strip" and "Grab this exact frame" announce what they write (four frames to pick a cut, one PNG still), and `docs/ARCHITECTURE.md` says a control is finished only when it announces what it does.
 - Harvest-queue rows announce their position and source ("queue position 2 of 5 · podcast on TikTok"); the release checklist covers the newest surfaces in step 8.

@@ -2673,6 +2673,17 @@ impl ClipfarmApp {
                                         .text("In")
                                         .suffix("s"),
                                 );
+                                // The value is only half of it: a screen reader
+                                // needs the bounds the arrow keys may cross.
+                                in_response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Slider,
+                                        true,
+                                        format!(
+                                            "In point · {in_min:.1}–{in_max:.1}s, now {in_point:.1}s"
+                                        ),
+                                    )
+                                });
                                 let mut out_point = clip.end;
                                 let out_min = in_point + 2.0;
                                 let out_max =
@@ -2682,6 +2693,15 @@ impl ClipfarmApp {
                                         .text("Out")
                                         .suffix("s"),
                                 );
+                                out_response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Slider,
+                                        true,
+                                        format!(
+                                            "Out point · {out_min:.1}–{out_max:.1}s, now {out_point:.1}s"
+                                        ),
+                                    )
+                                });
                                 if in_response.changed() || out_response.changed() {
                                     trim_update = Some((in_point, out_point));
                                 }
