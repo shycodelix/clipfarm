@@ -2725,7 +2725,8 @@ impl ClipfarmApp {
                                                     egui::WidgetType::Button,
                                                     true,
                                                     format!(
-                                                        "strip frame {frame} at {seconds:.1}s from the in-point"
+                                                        "strip frame {frame} of “{}” at {seconds:.1}s from the in-point",
+                                                        clip.title
                                                     ),
                                                 )
                                             });

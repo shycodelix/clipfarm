@@ -724,6 +724,19 @@ mod tests {
     }
 
     #[test]
+    fn the_store_path_names_the_observation_file() {
+        let temp = temp_dir();
+        let store = enabled_store(&temp);
+        // `clipfarm observe --clear` and the Tuning switch must name the same
+        // file; the accessor is what both read.
+        assert_eq!(store.path(), temp.join(OBSERVE_FILE).as_path());
+        assert_eq!(
+            store.path().file_name().and_then(|name| name.to_str()),
+            Some(OBSERVE_FILE)
+        );
+    }
+
+    #[test]
     fn bounded_store_culls_oldest() {
         let temp = temp_dir();
         let store = enabled_store(&temp);
