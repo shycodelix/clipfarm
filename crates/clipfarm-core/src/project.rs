@@ -464,7 +464,9 @@ mod tests {
         assert!(unreadable_projects().is_empty());
         let parked = data_dir().join("quarantine");
         assert_eq!(
-            std::fs::read_dir(&parked).map(|dir| dir.count()).unwrap_or(0),
+            std::fs::read_dir(&parked)
+                .map(|dir| dir.count())
+                .unwrap_or(0),
             1
         );
         // A second run has nothing left to move.
