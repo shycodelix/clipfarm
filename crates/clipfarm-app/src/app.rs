@@ -1453,9 +1453,12 @@ impl ClipfarmApp {
             .enumerate()
         {
             let selected = self.screen == screen;
+            // The room's keyboard number is on the button itself, so switching
+            // rooms is learned by looking rather than only by asking the reader.
+            let text = format!("{} · ⌘{}", screen.label(), number + 1);
             let response = ui.add_sized(
                 [206.0, 34.0],
-                egui::Button::new(RichText::new(screen.label()).size(13.0).color(if selected {
+                egui::Button::new(RichText::new(text).size(13.0).color(if selected {
                     p.ink
                 } else {
                     p.muted

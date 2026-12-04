@@ -157,6 +157,33 @@ fn observe_clear_reports_and_deletes_the_log() {
 }
 
 #[test]
+fn observe_clear_prints_a_line_without_json() {
+    let home = std::env::temp_dir().join(format!("clipfarm-observe-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).expect("temp home");
+    let log = home.join("observe.jsonl");
+    std::fs::write(&log, "{\"kind\":\"app_started\"}\n").expect("seed log");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
+        .args(["observe", "--clear"])
+        .env("CLIPFARM_HOME", &home)
+        .output()
+        .expect("run clipfarm observe --clear");
+    assert!(
+        output.status.success(),
+        "clipfarm observe --clear failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("Local usage data deleted"),
+        "the plain path names what it deleted: {text}"
+    );
+    assert!(text.contains("off by default"), "it stays opt-in: {text}");
+    assert!(!log.exists(), "observe --clear deletes the local log");
+    std::fs::remove_dir_all(home).ok();
+}
+
+#[test]
 fn commands_and_flags_stay_advertised() {
     let output = Command::new(env!("CARGO_BIN_EXE_clipfarm"))
         .args(["commands", "--json"])
