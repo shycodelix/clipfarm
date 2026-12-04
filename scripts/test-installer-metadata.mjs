@@ -1,0 +1,77 @@
+//! Keep the native installer's metadata honest.
+//!
+//! The `.deb` runtime dependencies and the DMG's minimum system version are
+//! written twice: in `crates/clipfarm-app/Cargo.toml` for a local
+//! `cargo packager`, and in `.github/workflows/release.yml`, which generates the
+//! config the release builds use. A hand edit to one copy leaves a release that
+//! installs and never starts, so this reads both and fails when they disagree,
+//! when a list is empty, or when the licence the installer embeds is missing.
+
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+/** The quoted strings of the first `depends = [ … ]` after `marker`. */
+function dependsAfter(file, text, marker) {
+  const start = text.indexOf(marker);
+  assert.notEqual(start, -1, `${file} does not contain ${marker}`);
+  const open = text.indexOf("depends = [", start);
+  assert.notEqual(open, -1, `${file}: ${marker} has no depends list`);
+  const close = text.indexOf("]", open);
+  assert.notEqual(close, -1, `${file}: the depends list at ${marker} is not closed`);
+  return [...text.slice(open, close).matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+}
+
+/** The value of `key = "…"` after `marker`, if the file has one. */
+function valueAfter(text, marker, key) {
+  const start = text.indexOf(marker);
+  if (start === -1) return undefined;
+  const pattern = new RegExp(`^\\s*${key} = "([^"]+)"`, "m");
+  return pattern.exec(text.slice(start))?.[1];
+}
+
+const manifest = "crates/clipfarm-app/Cargo.toml";
+const manifestText = readFileSync(path.join(root, manifest), "utf8");
+const workflow = ".github/workflows/release.yml";
+const workflowText = readFileSync(path.join(root, workflow), "utf8");
+
+const local = dependsAfter(manifest, manifestText, "[package.metadata.packager.deb]");
+const released = dependsAfter(workflow, workflowText, "[deb]");
+assert.ok(local.length > 0, `${manifest} declares no .deb runtime dependencies`);
+assert.deepEqual(
+  [...released].sort(),
+  [...local].sort(),
+  `${workflow}'s [deb] depends drifted from ${manifest}; the release would install without a runtime library`,
+);
+
+const category = valueAfter(manifestText, "[package.metadata.packager]", "category");
+assert.ok(category, `${manifest} declares no packager category`);
+assert.ok(
+  workflowText.includes(`category = "${category}"`),
+  `${workflow} does not generate the "${category}" category`,
+);
+
+const floor = valueAfter(manifestText, "[package.metadata.packager.macos]", "minimum-system-version");
+assert.ok(floor, `${manifest} declares no macOS minimum-system-version`);
+assert.equal(
+  (workflowText.match(/minimum-system-version = "([^"]+)"/g) ?? []).length,
+  2,
+  `${workflow} must write the macOS floor in both the signed and unsigned branches`,
+);
+assert.ok(
+  workflowText.includes(`minimum-system-version = "${floor}"`),
+  `${workflow} disagrees with ${manifest} about the macOS floor`,
+);
+
+const licenseFile = valueAfter(manifestText, "[package.metadata.packager]", "license-file");
+assert.ok(licenseFile, `${manifest} declares no license-file`);
+const licensePath = path.resolve(path.join(root, path.dirname(manifest)), licenseFile);
+assert.ok(existsSync(licensePath), `license-file names ${licensePath}, which does not exist`);
+
+console.log(
+  `  installers · ${local.length} .deb depends · ${category} · macOS ${floor} · ` +
+    `${path.relative(root, licensePath)}`,
+);

@@ -14,7 +14,7 @@
     "release:manifests:test": "node scripts/test-write-release-manifests.mjs",
     "profile:compare": "node scripts/compare-profile.mjs",
     "profile:compare:test": "node scripts/test-compare-profile.mjs",
-    "verify:node": "node scripts/test-write-release-manifests.mjs && node scripts/test-compare-profile.mjs",
+    "verify:node": "node scripts/test-write-release-manifests.mjs && node scripts/test-compare-profile.mjs && node scripts/test-installer-metadata.mjs",
     "verify:fmt": "cargo fmt --check",
     "verify:lint": "cargo clippy --workspace --all-targets -- -D clippy::all",
     "verify:test": "cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports",
