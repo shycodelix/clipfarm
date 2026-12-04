@@ -135,7 +135,10 @@ struct Toast {
 /// composed from, so an edit rebuilds it and nothing stale survives.
 type PostCopyCache = HashMap<
     (Uuid, &'static str),
-    ((String, String, Vec<String>), clipfarm_core::share::PostCopy),
+    (
+        (String, String, Vec<String>),
+        clipfarm_core::share::PostCopy,
+    ),
 >;
 
 pub struct ClipfarmApp {
