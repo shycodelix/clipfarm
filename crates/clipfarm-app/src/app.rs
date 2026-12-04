@@ -2178,7 +2178,8 @@ impl ClipfarmApp {
                                             .map(|at| at.elapsed().as_millis() < 1_200)
                                             .unwrap_or(false);
                                         ui.horizontal_wrapped(|ui| {
-                                            let button = if copied { "Copied ✓" } else { "Copy post" };
+                                            let button =
+                                                if copied { "Copied ✓" } else { "Copy post" };
                                             if theme::quiet(ui, p, button).clicked() {
                                                 copy_post = Some(copy.text());
                                             }
