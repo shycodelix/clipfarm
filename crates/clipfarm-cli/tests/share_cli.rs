@@ -32,10 +32,18 @@ fn share_json_prints_the_trimmed_copy() {
     let home = std::env::temp_dir().join(format!("clipfarm-share-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&home).expect("temp home");
 
-    let mut project = new_project("Share fixture", Niche::Podcast, Platform::TikTok, None, None);
-    project
-        .clips
-        .push(clip("the money part", "One line.", &["podcast", "two words"]));
+    let mut project = new_project(
+        "Share fixture",
+        Niche::Podcast,
+        Platform::TikTok,
+        None,
+        None,
+    );
+    project.clips.push(clip(
+        "the money part",
+        "One line.",
+        &["podcast", "two words"],
+    ));
 
     // The library writes into CLIPFARM_HOME, so this process points there before
     // saving, and the child gets the same value.

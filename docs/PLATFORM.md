@@ -273,3 +273,29 @@ A realistic mobile plan is later and narrower: share clips into the app for **re
 refinement** (Rust core compiled as a library), with ingest/processing on desktop, or a
 remote self-hosted compute node. The project JSON is already portable and would be the
 sync unit.
+
+
+## Accessibility and keyboard checklist
+
+The app cannot be driven by a screen reader on a headless CI runner, so this is the
+maintainer pass that CI cannot replace. Run it once per release on a machine with a
+display, in both themes:
+
+1. **Reach everything with the keyboard only.** `⌘/Ctrl+K` palette, `Tab` through the
+   farm fields, the clip grid, the inspector and the bottom bar. Nothing should need a
+   drag: `Alt+↑/↓` reorders, the trim sliders take arrow keys, and the frame slider
+   takes arrows too.
+2. **See where focus is.** Every focused control draws a visible focus ring on both
+   surfaces; report any control whose ring disappears against `card` or `card_alt`.
+3. **Hear what changed.** With a platform screen reader running, confirm a toast is
+   announced after keep/reject (`K`/`R`), copy post (`C`), export and stop, and that the
+   clip selection change is announced with its position in the filtered list.
+4. **Read the copy sheet without colour.** The post counts and any "trimmed to fit"
+   chip must be legible as text alone, not only as an amber tint.
+5. **Stop what is running.** `Esc` stops the job, dismissal order is overlay → palette →
+   toast, and the Stop button says the same thing as the shortcut.
+6. **Check contrast on the small type.** The 10.5–11 pt labels (`faint` on `card`) are
+   the ones most likely to fail; measure them rather than eyeballing.
+
+Record the build, OS, theme and any failure in a release issue; automated runs only
+prove that the code compiles (see [Verification status](#verification-status)).

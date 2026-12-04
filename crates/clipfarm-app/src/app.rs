@@ -2109,10 +2109,23 @@ impl ClipfarmApp {
                                             &clip.hashtags,
                                         );
                                         let limits = clipfarm_core::share::limits(platform);
+                                        let title_cut = copy.title.chars().count()
+                                            < clip.title.trim().chars().count();
+                                        let caption_cut = copy.caption.chars().count()
+                                            < clip.caption.trim().chars().count();
+                                        let trimmed = title_cut || caption_cut;
                                         ui.add_space(6.0);
                                         ui.horizontal_wrapped(|ui| {
                                             if theme::quiet(ui, p, "Copy post").clicked() {
                                                 copy_post = Some(copy.text());
+                                            }
+                                            if trimmed {
+                                                theme::chip(
+                                                    ui,
+                                                    p.card_alt,
+                                                    p.amber,
+                                                    "trimmed to fit",
+                                                );
                                             }
                                             ui.label(
                                                 RichText::new(format!(
