@@ -132,7 +132,10 @@ mod tests {
         for platform in Platform::ALL {
             let limits = limits(platform);
             assert!(limits.title_chars > 0, "{platform:?} has no title budget");
-            assert!(limits.caption_chars > 0, "{platform:?} has no caption budget");
+            assert!(
+                limits.caption_chars > 0,
+                "{platform:?} has no caption budget"
+            );
             assert!(limits.hashtags >= 1, "{platform:?} keeps no tags");
         }
     }
