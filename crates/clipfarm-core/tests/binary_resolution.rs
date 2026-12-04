@@ -196,8 +196,13 @@ fn a_verified_managed_ytdlp_update_precedes_the_bundle_then_falls_back_to_it() {
     stage(&bundled_ytdlp);
     stage(&managed_ytdlp);
 
-    let updated =
-        locate_managed_first_in("yt-dlp", None, &[bundled.clone()], &[managed.clone()], None);
+    let updated = locate_managed_first_in(
+        "yt-dlp",
+        None,
+        std::slice::from_ref(&bundled),
+        std::slice::from_ref(&managed),
+        None,
+    );
     let hit = updated.found.expect("managed update should be selected");
     assert_eq!(hit.path, managed_ytdlp);
     assert_eq!(hit.source, BinarySource::Managed);
