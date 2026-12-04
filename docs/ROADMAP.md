@@ -2,7 +2,9 @@
 
 This roadmap separates shipped work from follow-ups that still need engineering, release access, or user decisions. Clipfarm is a native Rust/egui desktop application; web-only items such as TypeScript, Next.js, SEO routes, and browser ARIA are not applicable to the current product.
 
-## Implemented in the current roadmap pass (CI verification pending)
+## Implemented in the current roadmap pass
+
+Every item below is exercised by CI on `main`: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, synthetic profiling and the release-manifest generator. Manual visual QA and packaging still need a maintainer, as listed further down.
 
 - Debounced still-frame refresh while scrubbing; stale results are discarded when the playhead or selected clip changes.
 - Bounded, validated HTTPS trend-feed refresh with local persistence and bundled-profile fallback diagnostics.
