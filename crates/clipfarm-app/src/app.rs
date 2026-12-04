@@ -131,6 +131,13 @@ struct Toast {
     at: Instant,
 }
 
+/// Composed post copy per (clip id, platform slug), with the clip text it was
+/// composed from, so an edit rebuilds it and nothing stale survives.
+type PostCopyCache = HashMap<
+    (Uuid, &'static str),
+    ((String, String, Vec<String>), clipfarm_core::share::PostCopy),
+>;
+
 pub struct ClipfarmApp {
     dark: bool,
     screen: Screen,
@@ -179,13 +186,7 @@ pub struct ClipfarmApp {
     /// Composed post copy per (clip id, platform slug), rebuilt only when the
     /// clip's title, caption or hashtags change, so the inspector does not
     /// re-compose every frame.
-    copy_cache: HashMap<
-        (Uuid, &'static str),
-        (
-            (String, String, Vec<String>),
-            clipfarm_core::share::PostCopy,
-        ),
-    >,
+    copy_cache: PostCopyCache,
     /// Thumbnail decode workers. Each decodes one batch of
     /// [`THUMBNAILS_PER_FRAME`] images and hands the pixels back; the UI thread
     /// only uploads them into a texture.
@@ -483,7 +484,7 @@ impl ClipfarmApp {
         } else {
             observe::SourceKind::Remote
         };
-        let _ = self.record_event(observe::Event {
+        self.record_event(observe::Event {
             kind: observe::EventKind::HarvestStarted,
             screen: None,
             source_kind: Some(source_kind),
@@ -567,7 +568,7 @@ impl ClipfarmApp {
         let Some(mut project) = self.project.clone() else {
             return;
         };
-        let _ = self.record_event(observe::Event {
+        self.record_event(observe::Event {
             kind: observe::EventKind::HarvestStarted,
             screen: None,
             source_kind: None,
@@ -804,7 +805,7 @@ impl ClipfarmApp {
                     self.typing_undo = false;
                     self.refresh_projects();
                     self.toast(format!("{clips} clips from “{name}”. Go be picky."), true);
-                    let _ = self.record_event(observe::Event {
+                    self.record_event(observe::Event {
                         kind: observe::EventKind::HarvestCompleted,
                         screen: None,
                         source_kind: None,
@@ -867,7 +868,7 @@ impl ClipfarmApp {
                         ExportKind::Raw => "raw",
                         ExportKind::Rendered => "rendered",
                     };
-                    let _ = self.record_event(observe::Event {
+                    self.record_event(observe::Event {
                         kind: observe::EventKind::ClipExported,
                         screen: None,
                         source_kind: None,
@@ -1031,7 +1032,7 @@ impl ClipfarmApp {
                     if was_trends {
                         // The feed on disk just changed; read it on the next draw.
                         self.trend_override = None;
-                        let _ = self.record_event(observe::Event {
+                        self.record_event(observe::Event {
                             kind: observe::EventKind::TrendRefreshed,
                             screen: Some(observe::Screen::Trends),
                             source_kind: None,
@@ -1086,7 +1087,7 @@ impl ClipfarmApp {
                     if was_trends {
                         // The feed on disk just changed; read it on the next draw.
                         self.trend_override = None;
-                        let _ = self.record_event(observe::Event {
+                        self.record_event(observe::Event {
                             kind: observe::EventKind::TrendRefreshFailed,
                             screen: Some(observe::Screen::Trends),
                             source_kind: None,
@@ -1101,7 +1102,7 @@ impl ClipfarmApp {
                             encoder_bucket: None,
                         });
                     }
-                    let _ = self.record_event(observe::Event {
+                    self.record_event(observe::Event {
                         kind: observe::EventKind::HarvestFailed,
                         screen: None,
                         source_kind: None,
@@ -1396,7 +1397,7 @@ impl ClipfarmApp {
                 }
             }
         };
-        let _ = self.record_event(observe::Event {
+        self.record_event(observe::Event {
             kind: observe::EventKind::ClipRefined,
             screen: None,
             source_kind: None,
@@ -2874,7 +2875,7 @@ impl ClipfarmApp {
             ui.ctx().copy_text(text);
             self.copied_at = Some(Instant::now());
             self.toast("Copied the post copy.", true);
-            let _ = self.record_event(observe::Event {
+            self.record_event(observe::Event {
                 kind: observe::EventKind::ShareCopied,
                 screen: Some(observe::Screen::Clips),
                 source_kind: None,
@@ -4389,7 +4390,7 @@ impl ClipfarmApp {
         ctx.copy_text(copy.text());
         self.copied_at = Some(Instant::now());
         self.toast("Copied the post copy.", true);
-        let _ = self.record_event(observe::Event {
+        self.record_event(observe::Event {
             kind: observe::EventKind::ShareCopied,
             screen: Some(observe::Screen::Clips),
             source_kind: None,
@@ -4482,7 +4483,7 @@ impl ClipfarmApp {
                     format!("Post copy written beside {}.", sidecar.display()),
                     true,
                 );
-                let _ = self.record_event(observe::Event {
+                self.record_event(observe::Event {
                     kind: observe::EventKind::ShareSidecar,
                     screen: Some(observe::Screen::Clips),
                     source_kind: None,
