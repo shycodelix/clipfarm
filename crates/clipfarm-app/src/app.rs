@@ -89,6 +89,7 @@ enum PaletteCommand {
     Redo,
     PrunePreviews,
     RefreshProjects,
+    ClearRecents,
 }
 
 struct Job {
@@ -3764,6 +3765,13 @@ impl ClipfarmApp {
                 });
             }
         }
+        if !self.palette_recent.is_empty() {
+            entries.push(PaletteEntry {
+                label: "Clear the recent commands".into(),
+                hint: "forget what the palette remembers".into(),
+                command: PaletteCommand::ClearRecents,
+            });
+        }
         entries.push(PaletteEntry {
             label: "Prune previews".into(),
             hint: "reclaim space, keep projects".into(),
@@ -3820,6 +3828,12 @@ impl ClipfarmApp {
             PaletteCommand::Redo => self.redo(),
             PaletteCommand::PrunePreviews => self.prune_previews(),
             PaletteCommand::RefreshProjects => self.refresh_projects(),
+            PaletteCommand::ClearRecents => {
+                self.palette_recent.clear();
+                self.config.palette_recent.clear();
+                let _ = self.config.save();
+                self.toast("Cleared the recent commands.", true);
+            }
         }
     }
 
@@ -3938,18 +3952,22 @@ impl ClipfarmApp {
         if let Some(index) = chosen {
             let command = entries[index].command.clone();
             let label = entries[index].label.clone();
+            // The clear command would otherwise be remembered as the newest one.
+            let forget = matches!(&command, PaletteCommand::ClearRecents);
             self.palette_open = false;
             self.restore_palette_focus(ctx);
             self.run_palette(ctx, command);
-            self.palette_recent.retain(|recent| *recent != label);
-            self.palette_recent.push(label);
-            if self.palette_recent.len() > 5 {
-                self.palette_recent.remove(0);
+            if !forget {
+                self.palette_recent.retain(|recent| *recent != label);
+                self.palette_recent.push(label);
+                if self.palette_recent.len() > 5 {
+                    self.palette_recent.remove(0);
+                }
+                // One small config write per palette command keeps the list across
+                // restarts; it is not on the frame path.
+                self.config.palette_recent = self.palette_recent.clone();
+                let _ = self.config.save();
             }
-            // One small config write per palette command keeps the list across
-            // restarts; it is not on the frame path.
-            self.config.palette_recent = self.palette_recent.clone();
-            let _ = self.config.save();
         }
     }
 

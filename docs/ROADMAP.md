@@ -55,6 +55,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
 - Keyboard focus renders a visible 2px accent ring, and `preview_file` is proven to reject non-UTF-8 feed bytes.
+- The palette offers "Clear the recent commands", which forgets the five recents in `config.json` and does not add itself to them.
 - The app reopens in the room it was left in (`screen` in `config.json`, `--screen` still wins); `Store::summarize` returns at most `max_events`, like `recent_events`; `npm run verify:rs` groups the Rust gates and `npm run verify` runs the Node gates then those.
 - The palette keeps five recent commands and remembers them in `config.json`; `commands --json` is pinned to give every command a non-empty `about` line; `npm run verify:node` runs both Node-side gates in one command and CI calls it once.
 - The Trend Desk reads its saved override once instead of on every frame (and reloads it when a refresh finishes); the palette keeps five recent commands instead of three; `observe --clear` deletes the local usage log, and the cull cadence is a named constant.

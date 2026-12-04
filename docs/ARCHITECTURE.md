@@ -189,7 +189,9 @@ Three caches keep the clips room cheap to draw:
   selected clip.
 
 The clip grid borrows `project.clips` instead of cloning it each frame; card clicks
-and drop-zone landings are recorded during the pass and applied after it.
+and drop-zone landings are recorded during the pass and applied after it. The
+palette's five recent commands live in `config.json` and are written only when a
+command runs, never per frame.
 
 ## Local usage events
 
