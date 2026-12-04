@@ -30,8 +30,9 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Clip cards carry stable per-clip widget ids, announce position, selection and title to screen readers, and selection semantics (click, arrow keys within the filtered list, `C`/`K`/`R`) are documented in `docs/ARCHITECTURE.md`.
 - A named test pins amber's WCAG AA contrast on every surface in both palettes, and batch exports probe source media once per batch instead of once per clip.
 - The scheduled binaries workflow verifies all five release targets, and the CI profile summary prints its header before data rows.
+- `npm run profile:compare` diffs two `profile-media --json` runs: it refuses different media unless `--allow-different-media`, reports each metric's change against `--tolerance` (25% by default), and only fails a build with `--enforce`. CI profiles the long sample twice and reports that drift in the job summary, so a noisy hosted runner never turns into a red check; `npm run verify` runs the comparison's tests.
 
-Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile and the release-manifest generator. Re-check with `npm run verify` (or the CI run on the latest commit) before trusting this list.
+Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile, the profile comparison tool and the release-manifest generator. Re-check with `npm run verify` (or the CI run on the latest commit) before trusting this list.
 
 ## Release gates and distribution
 
@@ -65,7 +66,7 @@ Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FF
 3. **Release manifest validation.** Generated WinGet YAML is parsed and the Cask is syntax-checked in CI; generator tests cover missing/partial assets and prerelease versions. Still validate against the current official WinGet community schema before submission.
 4. **Reproducible binary inputs.** Periodically verify upstream checksums and pinned release assets; alert on removed assets or checksum drift without silently changing pins.
 5. **Cross-platform smoke coverage.** Launch the packaged app and CLI on macOS and Linux, check bundled tool lookup and desktop integration, and retain logs as release artifacts.
-6. **Performance regression checks.** Once baselines exist, track startup, thumbnail generation, scrub-to-frame latency, export throughput and peak memory without making noisy hosted-runner measurements release blockers prematurely.
+6. **Performance regression checks.** The synthetic profile is comparable now: `npm run profile:compare` diffs two `profile-media --json` runs, and CI profiles the long sample twice and reports the drift in the job summary instead of failing on it. Startup, thumbnail generation, scrub-to-frame latency, export throughput and peak memory still need their own repeatable measurements before they can be compared the same way.
 
 ## Data, trust and sharing
 

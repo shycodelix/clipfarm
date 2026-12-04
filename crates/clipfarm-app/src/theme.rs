@@ -204,9 +204,9 @@ pub fn apply(ctx: &Context, p: &Palette, reduced_motion: bool) {
     style.spacing.slider_width = 170.0;
     style.animation_time = animation_time(reduced_motion);
     style.scroll_animation = if reduced_motion {
-        egui::ScrollAnimation::none()
+        egui::style::ScrollAnimation::none()
     } else {
-        egui::ScrollAnimation::duration(MOTION_UI_SECONDS)
+        egui::style::ScrollAnimation::duration(MOTION_UI_SECONDS)
     };
     ctx.set_style(style);
 }

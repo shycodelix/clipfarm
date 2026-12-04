@@ -115,8 +115,9 @@ fn share_write_sidecars_are_conflict_safe() {
     save_project(&mut project).expect("save fixture");
 
     let sidecar = export_path.with_extension("txt");
+    let project_id = project.id.to_string();
     let run = |args: &[&str]| {
-        let mut all = vec!["share", &project.id.to_string(), "--json"];
+        let mut all = vec!["share", project_id.as_str(), "--json"];
         all.extend_from_slice(args);
         Command::new(env!("CARGO_BIN_EXE_clipfarm"))
             .args(&all)

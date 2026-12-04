@@ -22,6 +22,8 @@ jobs:
         run: cargo fmt --check
       - name: Release manifest generator
         run: node scripts/test-write-release-manifests.mjs
+      - name: Profile comparison tooling
+        run: node scripts/test-compare-profile.mjs
 
   test:
     name: test (${{ matrix.os }})
@@ -193,6 +195,26 @@ jobs:
             [ -e "$file" ] || continue
             node scripts/check-profile.mjs "$file" 5
           done
+      # Reported, never enforced: two runs of one sample on one runner, so a real
+      # drift shows up in the job summary without a noisy runner failing a build.
+      - name: Compare two runs of the long sample
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -e target/profile-media/long-720p-h264.json ]; then
+            echo "No long-sample profile to compare; the capture step has already failed."
+            exit 0
+          fi
+          cp target/profile-media/long-720p-h264.json \
+            target/profile-media/long-720p-h264-baseline.json
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-h264.mp4 --samples 5 --json \
+            > target/profile-media/long-720p-h264-repeat.json
+          node scripts/compare-profile.mjs \
+            target/profile-media/long-720p-h264-baseline.json \
+            target/profile-media/long-720p-h264-repeat.json \
+            --tolerance=50 --json
       - name: Upload profile results
         if: always()
         uses: actions/upload-artifact@v6

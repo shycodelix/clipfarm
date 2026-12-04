@@ -863,13 +863,16 @@ fn temp_work_dirs_before(cutoff: Option<SystemTime>) -> Vec<std::path::PathBuf> 
             let Ok(metadata) = std::fs::symlink_metadata(&path) else {
                 continue;
             };
-            if is_temp_work_dir_name(name)
-                && metadata.is_dir()
-                && cutoff.map_or(true, |cutoff| {
-                    metadata.modified().is_ok_and(|modified| modified <= cutoff)
-                })
-            {
-                dirs.push(path);
+            if is_temp_work_dir_name(name) && metadata.is_dir() {
+                let old_enough = match cutoff {
+                    Some(cutoff) => {
+                        metadata.modified().is_ok_and(|modified| modified <= cutoff)
+                    }
+                    None => true,
+                };
+                if old_enough {
+                    dirs.push(path);
+                }
             }
         }
     }

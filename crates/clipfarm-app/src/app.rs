@@ -176,7 +176,8 @@ pub struct ClipfarmApp {
     /// Composed post copy per (clip id, platform slug), rebuilt only when the
     /// clip's title, caption or hashtags change, so the inspector does not
     /// re-compose every frame.
-    copy_cache: HashMap<(Uuid, String), ((String, String, Vec<String>), clipfarm_core::share::PostCopy)>,
+    copy_cache:
+        HashMap<(Uuid, &'static str), ((String, String, Vec<String>), clipfarm_core::share::PostCopy)>,
     refine_log: Vec<String>,
     quality: Quality,
     screenshot_path: Option<PathBuf>,
@@ -2957,9 +2958,13 @@ impl ClipfarmApp {
                         });
                     }
                 }
-                Err(error) => ui.label(
-                    RichText::new(compact(error, 220)).size(11.0).color(p.amber),
-                ),
+                Err(error) => {
+                    ui.label(
+                        RichText::new(compact(error, 220))
+                            .size(11.0)
+                            .color(p.amber),
+                    );
+                }
             }
         }
     }
