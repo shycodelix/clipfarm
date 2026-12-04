@@ -301,6 +301,12 @@ display, in both themes:
    Clear; the bottom bar's "~Ns left" estimate is legible in both themes; the loading
    thumbnail placeholder announces which clip it waits for; the job bar's stage chip
    reads as text alone.
+8. **Check the newest surfaces.** The sidebar names each room's `⌘1`–`⌘4`, the app
+   reopens in the room it was left in (`--screen` still wins), the raw/render buttons
+   announce "stream copy" and the chosen quality, the quality selectors announce the
+   export preset, strip frames announce their clip title, harvest-queue rows announce
+   their position and source, and `clipfarm observe --clear` deletes the local log in
+   both its JSON and plain-table paths.
 
 Record the build, OS, theme and any failure in a release issue; automated runs only
 prove that the code compiles (see [Verification status](#verification-status)).

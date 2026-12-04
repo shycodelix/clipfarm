@@ -1781,11 +1781,26 @@ impl ClipfarmApp {
             let mut queue_action = None;
             for (index, request) in self.harvest_queue.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(
+                    let row = ui.label(
                         RichText::new(format!("{}. {}", index + 1, compact(&request.input, 62)))
                             .size(11.0)
                             .color(p.muted),
                     );
+                    // The row already prints its number; the announcement adds
+                    // where in the queue it is and what it will harvest.
+                    row.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Label,
+                            true,
+                            format!(
+                                "queue position {} of {} · {} on {}",
+                                index + 1,
+                                self.harvest_queue.len(),
+                                request.niche.label(),
+                                request.platform.label()
+                            ),
+                        )
+                    });
                     theme::chip(ui, p.card_alt, p.muted, request.niche.label());
                     theme::chip(ui, p.card_alt, p.muted, request.platform.label());
                     if ui
