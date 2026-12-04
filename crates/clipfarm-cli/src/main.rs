@@ -499,7 +499,15 @@ fn run() -> Result<()> {
             write,
             only_exported,
             dry_run,
-        } => share(&project, platform, clip, json, write, only_exported, dry_run),
+        } => share(
+            &project,
+            platform,
+            clip,
+            json,
+            write,
+            only_exported,
+            dry_run,
+        ),
         Command::Support => support(&config),
         Command::Refine {
             project,
@@ -1415,7 +1423,9 @@ fn share(
         }
         if !json {
             if dry_run {
-                println!("  {planned} sidecar .txt file(s) would be written. Nothing was written.\n");
+                println!(
+                    "  {planned} sidecar .txt file(s) would be written. Nothing was written.\n"
+                );
             } else if written > 0 {
                 println!("  Wrote {written} sidecar .txt file(s) beside the exports.\n");
             } else {
@@ -1732,12 +1742,7 @@ fn percentile(sorted: &[f64], fraction: f64) -> f64 {
     sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
 }
 
-fn profile_media(
-    tools: &Tools,
-    input: &std::path::Path,
-    samples: usize,
-    json: bool,
-) -> Result<()> {
+fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize, json: bool) -> Result<()> {
     let probe_started = Instant::now();
     let media = clipfarm_core::media::probe(tools, input)?;
     let probe_seconds = probe_started.elapsed().as_secs_f64();
