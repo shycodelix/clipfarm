@@ -15,6 +15,7 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 - Versioned trend-feed schema/example; successful refresh provenance and timestamp are stored and shown, while failed feeds preserve the last valid file.
 - Preview retention by age and UUID-only temporary-work cleanup; dry-run estimates remain available before deletion.
 - Release checksum generation and GitHub build-provenance attestation are wired into tagged/versioned releases; no release was dispatched.
+- `clipfarm share` prints the post copy for a clip (title, caption, hashtags) trimmed to per-platform budgets, as a sheet or JSON, and uploads nothing.
 
 ## Release gates and distribution
 
