@@ -4787,7 +4787,7 @@ fn open_path(path: &Path) {
 mod tests {
     use super::{
         ago_text, frame_preview_ready, quality_from_preset, thumbnail_priority,
-        THUMBNAIL_HALF_WINDOW, THUMBNAILS_PER_FRAME,
+        THUMBNAILS_PER_FRAME, THUMBNAIL_HALF_WINDOW,
     };
     use chrono::{Duration, Utc};
     use std::time::{Duration, Instant};
