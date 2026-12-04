@@ -159,7 +159,7 @@ mod tests {
             id: Uuid::new_v4(),
             start: 0.0,
             end: seconds,
-            score,
+            score: score as f32,
             hook: format!("hook for {title}"),
             reasons: vec![],
             title: title.to_string(),
