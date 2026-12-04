@@ -1079,6 +1079,16 @@ fn repair(config: &AppConfig) -> Result<()> {
             found.push(hit);
         }
     }
+    // A damaged project file is reported on every start; repair is where it gets
+    // moved aside, so the shelf stops warning about it without losing the file.
+    match project::quarantine_unreadable() {
+        Ok(0) => {}
+        Ok(moved) => println!(
+            "\n  Moved {moved} unreadable project file(s) into {}.\n",
+            data_dir().join("quarantine").display()
+        ),
+        Err(error) => println!("\n  Could not quarantine damaged projects: {error:#}\n"),
+    }
     if found.is_empty() {
         println!(
             "\n  Nothing to copy yet. Install the tools (or reinstall clipfarm), \

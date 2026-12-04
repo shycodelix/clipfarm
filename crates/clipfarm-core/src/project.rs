@@ -236,6 +236,34 @@ pub fn unreadable_projects() -> Vec<(PathBuf, String)> {
     broken
 }
 
+/// Move damaged project files into `<data>/quarantine/`, keeping their names, and
+/// report how many moved. `clipfarm repair` runs this: a file that cannot be read
+/// stops being skipped on every start without being deleted.
+pub fn quarantine_unreadable() -> Result<usize> {
+    let broken = unreadable_projects();
+    if broken.is_empty() {
+        return Ok(0);
+    }
+    let directory = data_dir().join("quarantine");
+    std::fs::create_dir_all(&directory)?;
+    let mut moved = 0;
+    for (path, _reason) in broken {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let mut target = directory.join(name);
+        let mut attempt = 1;
+        while target.exists() {
+            target = directory.join(format!("{}.{attempt}", name.to_string_lossy()));
+            attempt += 1;
+        }
+        if std::fs::rename(&path, &target).is_ok() {
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
 pub fn delete_project(id: Uuid) -> Result<()> {
     let path = project_path(id);
     if path.exists() {
@@ -420,6 +448,26 @@ mod tests {
         for text in ["null", "[]", "1", "\"legacy\""] {
             assert!(parse_project_json(text).is_err(), "accepted {text}");
         }
+    }
+
+    #[test]
+    fn quarantine_moves_damaged_files_out_of_the_shelf() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::env::set_var("CLIPFARM_HOME", temp.path());
+        std::fs::create_dir_all(projects_dir()).expect("projects dir");
+        let broken = projects_dir().join(format!("{}.json", Uuid::new_v4()));
+        std::fs::write(&broken, "{ not a project").expect("write");
+
+        assert_eq!(quarantine_unreadable().expect("quarantine"), 1);
+        assert!(!broken.exists());
+        assert!(unreadable_projects().is_empty());
+        let parked = data_dir().join("quarantine");
+        assert_eq!(std::fs::read_dir(&parked).map(|dir| dir.count()), Ok(1));
+        // A second run has nothing left to move.
+        assert_eq!(quarantine_unreadable().expect("empty run"), 0);
+
+        std::env::remove_var("CLIPFARM_HOME");
     }
 
     #[test]
