@@ -55,7 +55,7 @@ This roadmap separates shipped work from follow-ups that still need engineering,
 1. **Trend-feed format contract.** Implemented in `docs/TRENDS.md`, with a versioned example/schema, enums, bounds, partial-profile fallback, source rules and the 2 MiB cap.
 2. **Feed freshness and provenance.** Implemented: refresh time and host are stored locally and shown in Trend Desk/CLI; failed or invalid refreshes leave the last valid file intact.
 3. **Project format evolution.** Add explicit migrations and fixtures whenever schema v2 is introduced; test direct-path loading, project listing, backups and downgrade refusal.
-4. **Export/share metadata.** Offer optional platform-specific metadata presets and a reviewable export summary; do not claim SEO or OpenGraph support for a desktop-only app.
+4. **Export/share metadata.** Implemented in `clipfarm share`: per-platform title, caption and hashtag budgets, unusable tags dropped, and a reviewable per-clip sheet in text or JSON. It uploads nothing and claims no SEO or OpenGraph support; the budgets are clipfarm's own conservative numbers, not a mirror of any platform's current editor.
 5. **Release integrity.** Tagged/versioned releases now publish SHA-256 checksums and GitHub provenance attestations. Maintainer follow-up: verify a real release from a clean download and keep the download page aligned with its assets.
 
 ## Developer experience

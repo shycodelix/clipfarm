@@ -160,6 +160,9 @@ cargo run --release -p clipfarm-cli -- stats <project-id> --json
 cargo run --release -p clipfarm-cli -- stats <project-id> --trend
 cargo run --release -p clipfarm-cli -- tags <project-id>
 cargo run --release -p clipfarm-cli -- tags <project-id> --apply behindthescenes
+# The copy to paste with each clip, trimmed to one platform's limits
+cargo run --release -p clipfarm-cli -- share <project-id>
+cargo run --release -p clipfarm-cli -- share <project-id> --platform youtube_shorts --json
 cargo run --release -p clipfarm-cli -- trends
 # Optional network request: refresh from your own HTTPS JSON profile feed
 cargo run --release -p clipfarm-cli -- trends --refresh https://example.com/trends.json

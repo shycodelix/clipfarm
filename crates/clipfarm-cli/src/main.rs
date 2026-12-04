@@ -114,6 +114,19 @@ enum Command {
         #[arg(long, value_name = "TAG")]
         apply: Option<String>,
     },
+    /// Print the copy to paste with a clip, trimmed to one platform's limits.
+    Share {
+        project: String,
+        /// Post to this platform instead of the project's own.
+        #[arg(long, value_name = "PLATFORM")]
+        platform: Option<String>,
+        /// Only this clip: a number or an id prefix.
+        #[arg(long)]
+        clip: Option<String>,
+        /// Print one JSON object per clip instead of the sheet.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print a paste-ready report for a bug report.
     Support,
     /// Adjust a clip with a plain-English instruction.
@@ -462,6 +475,12 @@ fn run() -> Result<()> {
             json,
             apply,
         } => tags(&project, json, apply),
+        Command::Share {
+            project,
+            platform,
+            clip,
+            json,
+        } => share(&project, platform, clip, json),
         Command::Support => support(&config),
         Command::Refine {
             project,
@@ -1309,6 +1328,78 @@ fn tags(selector: &str, json: bool, apply: Option<String>) -> Result<()> {
         println!("  {count:>3}  #{tag}");
     }
     println!();
+    Ok(())
+}
+
+/// The copy to paste with a clip: title, caption and hashtags, trimmed to one
+/// platform's limits. Nothing is uploaded; this is a sheet to review and copy.
+fn share(selector: &str, platform: Option<String>, only: Option<String>, json: bool) -> Result<()> {
+    let project = project::load_project(selector)?;
+    let platform = match platform {
+        Some(value) => Platform::parse(&value)?,
+        None => project.platform,
+    };
+    let indices: Vec<usize> = match only {
+        Some(value) => vec![pipeline::find_clip_index(&project, &value)?],
+        None => (0..project.clips.len()).collect(),
+    };
+    if indices.is_empty() {
+        println!("\n  This harvest has no clips yet. Run `clipfarm analyze` first.\n");
+        return Ok(());
+    }
+    let copies: Vec<(usize, clipfarm_core::share::PostCopy)> = indices
+        .iter()
+        .map(|index| {
+            let clip = &project.clips[*index];
+            let copy =
+                clipfarm_core::share::compose(platform, &clip.title, &clip.caption, &clip.hashtags);
+            (*index, copy)
+        })
+        .collect();
+
+    if json {
+        let rows: Vec<serde_json::Value> = copies
+            .iter()
+            .map(|(index, copy)| {
+                let clip = &project.clips[*index];
+                serde_json::json!({
+                    "clip": index + 1,
+                    "id": clip.id.to_string(),
+                    "seconds": clip.duration(),
+                    "platform": copy.platform.slug(),
+                    "title": copy.title,
+                    "caption": copy.caption,
+                    "hashtags": copy.hashtags,
+                    "text": copy.text(),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::Value::Array(rows))?
+        );
+        return Ok(());
+    }
+
+    println!(
+        "\n  {} · post copy for {}\n",
+        project.name,
+        platform.label()
+    );
+    for (index, copy) in &copies {
+        let clip = &project.clips[*index];
+        println!(
+            "  clip {} · {:.1}s · {}",
+            index + 1,
+            clip.duration(),
+            clip.status.label()
+        );
+        println!("    title    {}", copy.title);
+        println!("    caption  {}", copy.caption);
+        println!("    tags     {}", copy.hashtag_line());
+        println!();
+    }
+    println!("  Review, then paste. Nothing was uploaded.\n");
     Ok(())
 }
 

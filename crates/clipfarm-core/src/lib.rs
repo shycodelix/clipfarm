@@ -23,6 +23,7 @@ pub mod observe;
 pub mod pipeline;
 pub mod project;
 pub mod refine;
+pub mod share;
 pub mod tools;
 pub mod transcribe;
 pub mod trends;
