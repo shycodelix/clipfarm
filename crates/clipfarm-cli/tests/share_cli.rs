@@ -88,7 +88,7 @@ fn share_json_prints_the_trimmed_copy() {
             "share",
             &project.id.to_string(),
             "--platform",
-            "youtubeshorts",
+            "youtube_shorts",
             "--write",
             "--json",
         ])
@@ -102,7 +102,7 @@ fn share_json_prints_the_trimmed_copy() {
     );
     let value: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("overridden share prints JSON");
-    assert_eq!(value[0]["platform"], "youtubeshorts");
+    assert_eq!(value[0]["platform"], "youtube_shorts");
     assert_eq!(value[0]["sidecars"].as_array().map(Vec::len), Some(0));
 
     std::env::remove_var("CLIPFARM_HOME");

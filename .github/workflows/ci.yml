@@ -51,10 +51,15 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          grep -E "error(\[|:)" -A3 "$RUNNER_TEMP/clippy.txt" | head -n 60 | while IFS= read -r line; do
+          # Cargo colors its output, and the ANSI reset lands between `error`
+          # and the colon, so the raw file must be stripped before matching.
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/clippy.txt" \
+            > "$RUNNER_TEMP/clippy-clean.txt"
+          grep -E "error(\[|:)" -A3 "$RUNNER_TEMP/clippy-clean.txt" \
+            | head -n 60 | while IFS= read -r line; do
             echo "::error::$line"
           done
-          tail -n 20 "$RUNNER_TEMP/clippy.txt"
+          tail -n 20 "$RUNNER_TEMP/clippy-clean.txt"
 
   test:
     name: test (${{ matrix.os }})
