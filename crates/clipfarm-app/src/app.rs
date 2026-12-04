@@ -3993,6 +3993,23 @@ impl ClipfarmApp {
                             field.request_focus();
                             self.palette_focus_requested = false;
                         }
+                        // Say how many commands match and which one Enter would
+                        // run, so ⌘K works without seeing the list.
+                        let announcement = match matches.get(self.palette_selected) {
+                            Some(index) => format!(
+                                "{} match(es) · {}",
+                                matches.len(),
+                                entries[*index].label
+                            ),
+                            None => format!("{} match(es) · nothing selected", matches.len()),
+                        };
+                        field.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::TextEdit,
+                                true,
+                                &announcement,
+                            )
+                        });
                         if field.changed() {
                             self.palette_selected = 0;
                         }
