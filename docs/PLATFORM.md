@@ -65,6 +65,15 @@ Mesa's software rasterizer is sufficient; the UI is not doing video compositing.
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). Build installers
 locally or in CI.
 
+The metadata is what the native installer shows and needs, not decoration: the
+`category = "Video"` entry is the GNOME desktop category and the macOS
+`LSApplicationCategoryType`, `long-description` is the text the `.deb` and the
+bundle display, `license-file` points at the MIT licence, and
+`[package.metadata.packager.deb] depends` lists the X11/Wayland/GL libraries
+`eframe` needs at runtime. A `.deb` without those depends installs on a clean
+machine and the window never opens, so the release workflow generates the same
+`[deb]` block it builds with.
+
 ### Local packaging
 
 ```bash

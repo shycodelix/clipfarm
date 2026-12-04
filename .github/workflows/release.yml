@@ -188,6 +188,10 @@ jobs:
           binaries-dir = "${BINARIES_DIR}"
           formats = ["${{ matrix.formats }}"]
           icons = ["build/icon.png"]
+          publisher = "clipfarm"
+          description = "Long video in. Shorts out. A local-first Rust clipping studio."
+          license-file = "LICENSE"
+          category = "Video"
           binaries = [
             { path = "clipfarm-app", main = true },
             { path = "clipfarm" },
@@ -215,6 +219,23 @@ jobs:
           [nsis]
           install-mode = "currentUser"
           NSIS_EOF
+          fi
+
+          # The .deb installs its own runtime prerequisites; without them a
+          # clean machine installs the package and the window never opens.
+          if [[ "${{ matrix.formats }}" == "deb" ]]; then
+            cat >> Packager.toml <<'DEB_EOF'
+          [deb]
+          depends = [
+            "libgl1",
+            "libwayland-client0",
+            "libx11-6",
+            "libxcursor1",
+            "libxi6",
+            "libxkbcommon0",
+            "libxrandr2",
+          ]
+          DEB_EOF
           fi
 
       # Signing secrets are optional: when they are set the installers are signed

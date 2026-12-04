@@ -24,6 +24,17 @@ product-name = "clipfarm"
 identifier = "app.clipfarm.desktop"
 publisher = "clipfarm"
 description = "Long video in. Shorts out. A local-first Rust clipping studio."
+long-description = """Long video in. Shorts out.
+
+clipfarm turns a stream, podcast or local recording into review-ready short
+clips: it fetches the VOD, finds the spoken parts, plans the cuts, captions and
+reframes them, and exports. Everything runs on your machine — FFmpeg, whisper.cpp
+and an optional local model. No cloud, no account, no upload button."""
+homepage = "https://github.com/shycodelix/clipfarm"
+license-file = "../../LICENSE"
+copyright = "MIT; the bundled FFmpeg, ffprobe and yt-dlp notices are in licenses/."
+# GNOME's desktop categories and macOS's LSApplicationCategoryType both read this.
+category = "Video"
 icons = ["../../build/icon.png"]
 out-dir = "../../dist"
 
@@ -43,6 +54,20 @@ binaries = [
 # Desktop integration is useful on Linux; keep it on by default.
 [package.metadata.packager.linux]
 generate-desktop-entry = true
+
+# The .deb has to install its own runtime prerequisites: the app is egui/eframe on
+# X11 and Wayland with GL, and a clean machine has none of these, so without them
+# the package installs and the window never opens.
+[package.metadata.packager.deb]
+depends = [
+  "libgl1",
+  "libwayland-client0",
+  "libx11-6",
+  "libxcursor1",
+  "libxi6",
+  "libxkbcommon0",
+  "libxrandr2",
+]
 
 # Windows installs per-user by default. The tag-derived version is supplied by
 # the release workflow's generated Packager.toml.
