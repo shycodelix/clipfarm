@@ -1109,7 +1109,7 @@ impl ClipfarmApp {
             ctx.request_repaint_after(Duration::from_millis(90));
         }
         self.toasts
-            .retain(|toast| toast.at.elapsed() <= Duration::from_secs(9));
+            .retain(|toast| toast.at.elapsed() <= Duration::from_secs(TOAST_LIFETIME_SECS));
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
@@ -1197,6 +1197,11 @@ impl ClipfarmApp {
         pending.sort_by_key(|(_, _, offset)| thumbnail_priority(*offset, THUMBNAIL_HALF_WINDOW));
 
         self.collect_thumbnail_results(ctx, &keep);
+        // While a media job runs, leave the disk to FFmpeg: queued results still
+        // drain, but no new decode batches start.
+        if self.job.is_some() {
+            return;
+        }
         if pending.is_empty() || self.thumb_rx.len() >= THUMBNAIL_WORKERS {
             return;
         }
@@ -1220,7 +1225,7 @@ impl ClipfarmApp {
             let _ = tx.send(decoded);
         });
         // Without input there is no repaint, so schedule the next batch.
-        ctx.request_repaint_after(Duration::from_millis(120));
+        ctx.request_repaint_after(Duration::from_millis(REPAINT_SOON_MS));
     }
 
     /// Drain finished decode workers and upload their pixels. Results for clips
@@ -1839,7 +1844,8 @@ impl ClipfarmApp {
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(236.0);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(236.0, 132.0), Sense::hover());
+                let (rect, hover) =
+                    ui.allocate_exact_size(egui::vec2(236.0, 132.0), Sense::hover());
                 if let Some(texture) = self.thumbnails.get(&clip.id) {
                     ui.painter().image(
                         texture.id(),
@@ -1856,6 +1862,13 @@ impl ClipfarmApp {
                         egui::FontId::proportional(11.0),
                         p.faint,
                     );
+                    hover.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            format!("thumbnail for clip {} is loading", index + 1),
+                        )
+                    });
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -1964,9 +1977,10 @@ impl ClipfarmApp {
         let mut dirty = false;
         let mut copy_post: Option<String> = None;
 
-        let (name, niche, platform, clip_count) = {
+        let (project_id, name, niche, platform, clip_count) = {
             let project = self.project.as_ref().unwrap();
             (
+                project.id,
                 project.name.clone(),
                 project.niche,
                 project.platform,
@@ -2127,7 +2141,7 @@ impl ClipfarmApp {
             // Clip grid.
             let grid_width = (ui.available_width() - 352.0).max(480.0);
             ScrollArea::vertical()
-                .id_salt("clip-grid")
+                .id_salt(("clip-grid", project_id))
                 .max_height(ui.available_height() - 8.0)
                 .show(ui, |ui| {
                     ui.set_width(grid_width);
@@ -2220,7 +2234,7 @@ impl ClipfarmApp {
             // Inspector.
             let inspector_width = 330.0;
             ScrollArea::vertical()
-                .id_salt("inspector")
+                .id_salt(("inspector", project_id))
                 .max_height(ui.available_height() - 8.0)
                 .show(ui, |ui| {
                     ui.set_width(inspector_width);
@@ -2577,7 +2591,7 @@ impl ClipfarmApp {
                                 if frame_response.changed() {
                                     self.frame_preview_due = Some((
                                         clip.id,
-                                        Instant::now() + Duration::from_millis(180),
+                                        Instant::now() + Duration::from_millis(SCRUB_SETTLE_MS),
                                     ));
                                 }
                                 // Say when the still is being fetched instead of
@@ -3765,8 +3779,7 @@ impl ClipfarmApp {
                         if field.changed() {
                             self.palette_selected = 0;
                         }
-                        if !self.palette_query.is_empty()
-                            && theme::quiet(ui, p, "Clear").clicked()
+                        if !self.palette_query.is_empty() && theme::quiet(ui, p, "Clear").clicked()
                         {
                             self.palette_query.clear();
                             self.palette_selected = 0;
@@ -4566,8 +4579,9 @@ impl ClipfarmApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.set_width(320.0);
+                let mut dismissed: Option<Instant> = None;
                 for toast in self.toasts.iter().rev() {
-                    egui::Frame::default()
+                    let response = egui::Frame::default()
                         .fill(p.card)
                         .stroke(egui::Stroke::new(
                             1.0_f32,
@@ -4577,8 +4591,30 @@ impl ClipfarmApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(RichText::new(&toast.text).size(11.5).color(p.ink));
-                        });
+                        })
+                        .response;
+                    // A card announces what happened and leaves on a click, so
+                    // a screen reader hears the message and a mouse user can
+                    // clear the stack without waiting.
+                    let clicked = response.interact(Sense::click());
+                    clicked.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            format!(
+                                "{}: {}",
+                                if toast.good { "status" } else { "error" },
+                                compact(&toast.text, 96)
+                            ),
+                        )
+                    });
+                    if clicked.clicked() {
+                        dismissed = Some(toast.at);
+                    }
                     ui.add_space(6.0);
+                }
+                if let Some(at) = dismissed {
+                    self.toasts.retain(|toast| toast.at != at);
                 }
             });
     }
@@ -4602,6 +4638,7 @@ impl ClipfarmApp {
             );
             if let Some(job) = &self.job {
                 ui.add_space(10.0);
+                theme::chip(ui, p.card_alt, p.muted, &job.stage);
                 ui.label(
                     RichText::new(format!("{}: {}", job.label, job.message))
                         .size(10.5)
@@ -4942,6 +4979,15 @@ const THUMBNAILS_PER_FRAME: usize = 8;
 
 /// How many decode workers may run at once.
 const THUMBNAIL_WORKERS: usize = 2;
+
+/// How long a scrub must stay still before the still is refreshed.
+const SCRUB_SETTLE_MS: u64 = 180;
+
+/// How soon the next background batch repaints.
+const REPAINT_SOON_MS: u64 = 120;
+
+/// How long a toast lives.
+const TOAST_LIFETIME_SECS: u64 = 9;
 
 /// Decode order inside the thumbnail window: nearest the selection first.
 fn thumbnail_priority(window_offset: usize, half_window: usize) -> usize {

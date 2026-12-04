@@ -184,6 +184,7 @@ cargo run --release -p clipfarm-cli -- commands --json
 cargo run --release -p clipfarm-cli -- ingest a.mp4 b.mp4 --niche podcast --json
 cargo run --release -p clipfarm-cli -- projects --json
 cargo run --release -p clipfarm-cli -- clips <project-id> --json
+cargo run --release -p clipfarm-cli -- observe --json
 ```
 
 The first run prints the project id. Everything lands in the clipfarm data directory

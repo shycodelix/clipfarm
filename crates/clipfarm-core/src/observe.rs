@@ -432,6 +432,29 @@ impl Store {
         Ok(events)
     }
 
+    /// The recent events plus how many lines could not be parsed. A dropped
+    /// line is a corrupt or foreign write; it is counted, never guessed at, and
+    /// never crashes the summary.
+    pub fn summarize(&self) -> anyhow::Result<(Vec<Event>, usize)> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(_) => return Ok((Vec::new(), 0)),
+        };
+        let mut events = Vec::new();
+        let mut dropped = 0usize;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Event>(line) {
+                Ok(event) => events.push(event),
+                Err(_) => dropped += 1,
+            }
+        }
+        Ok((events, dropped))
+    }
+
     fn cull(&self) -> anyhow::Result<()> {
         if !self.enabled {
             return Ok(());

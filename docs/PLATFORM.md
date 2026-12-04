@@ -296,6 +296,11 @@ display, in both themes:
    toast, and the Stop button says the same thing as the shortcut.
 6. **Check contrast on the small type.** The 10.5–11 pt labels (`faint` on `card`) are
    the ones most likely to fail; measure them rather than eyeballing.
+7. **Check the newer surfaces.** Toast cards top-right dismiss on a click and announce
+   status/error to a screen reader; the ⌘K palette keeps its last query with a working
+   Clear; the bottom bar's "~Ns left" estimate is legible in both themes; the loading
+   thumbnail placeholder announces which clip it waits for; the job bar's stage chip
+   reads as text alone.
 
 Record the build, OS, theme and any failure in a release issue; automated runs only
 prove that the code compiles (see [Verification status](#verification-status)).

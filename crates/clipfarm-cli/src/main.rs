@@ -179,6 +179,9 @@ enum Command {
         /// Fetch a JSON profile array over HTTPS and save it as the local override.
         #[arg(long, value_name = "HTTPS_URL")]
         refresh: Option<String>,
+        /// Seconds the feed fetch may take before it gives up (5–120).
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
     },
     /// Measure ffprobe and evenly spaced FFmpeg frame-seek latency for a media file.
     ProfileMedia {
@@ -373,7 +376,11 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Projects { json } => list_projects(json),
-        Command::Trends { niche, refresh } => trends(niche, refresh),
+        Command::Trends {
+            niche,
+            refresh,
+            timeout,
+        } => trends(niche, refresh, timeout),
         Command::ProfileMedia {
             input,
             samples,
@@ -1589,32 +1596,31 @@ fn share(selector: &str, options: ShareOptions) -> Result<()> {
 /// switch was on.
 fn observe(json: bool) -> Result<()> {
     let store = clipfarm_core::observe::Store::new(true).ok();
-    let mut events = Vec::new();
-    if let Some(store) = store.as_ref() {
-        events = store.recent_events()?;
-    }
-    if events.is_empty() {
-        if json {
-            println!("{{\"events\": []}}");
-        } else {
-            println!(
-                "\n  No local usage data has been recorded. It only exists while\n  the Tuning switch is on, and it never leaves this machine.\n"
-            );
-        }
-        return Ok(());
-    }
-    let mut counts = std::collections::BTreeMap::new();
+    let (events, dropped) = match store.as_ref().map(|store| store.summarize()) {
+        Some(Ok(result)) => result,
+        Some(Err(error)) => return Err(error),
+        None => (Vec::new(), 0),
+    };
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for event in &events {
         *counts.entry(event.kind.label()).or_default() += 1;
     }
     if json {
-        let rows: Vec<serde_json::Value> = counts
+        let kinds: Vec<serde_json::Value> = counts
             .iter()
             .map(|(kind, count)| serde_json::json!({ "kind": kind, "events": count }))
             .collect();
+        let payload = serde_json::json!({
+            "total": events.len(),
+            "dropped_lines": dropped,
+            "kinds": kinds,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+    if events.is_empty() && dropped == 0 {
         println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::Value::Array(rows))?
+            "\n  No local usage data has been recorded. It only exists while\n  the Tuning switch is on, and it never leaves this machine.\n"
         );
         return Ok(());
     }
@@ -1625,7 +1631,14 @@ fn observe(json: bool) -> Result<()> {
     for (kind, count) in &counts {
         println!("  {:<26} {}", kind, count);
     }
-    println!();
+    if dropped > 0 {
+        println!(
+            "\n  {} line(s) in the local file could not be read; they were\n  counted and left alone.\n",
+            dropped
+        );
+    } else {
+        println!();
+    }
     Ok(())
 }
 
@@ -1694,12 +1707,18 @@ fn commands(json: bool) -> Result<()> {
     let rows: Vec<serde_json::Value> = command
         .get_subcommands()
         .map(|sub| {
+            let options: Vec<String> = sub
+                .get_arguments()
+                .filter_map(|argument| argument.get_long().map(String::from))
+                .filter(|name| name != "help" && name != "version")
+                .collect();
             serde_json::json!({
                 "command": sub.get_name(),
                 "about": sub
                     .get_about()
                     .map(|about| about.to_string())
                     .unwrap_or_default(),
+                "options": options,
             })
         })
         .collect();
@@ -1809,9 +1828,9 @@ fn print_clips(project: &Project) {
     );
 }
 
-fn trends(niche: Option<String>, refresh: Option<String>) -> Result<()> {
+fn trends(niche: Option<String>, refresh: Option<String>, timeout: u64) -> Result<()> {
     if let Some(url) = refresh {
-        let count = clipfarm_core::trends::refresh_from_url(&url)?;
+        let count = clipfarm_core::trends::refresh_from_url_with_timeout(&url, timeout)?;
         println!(
             "Saved {count} validated trend profiles to {}",
             data_dir().join("trends.json").display()

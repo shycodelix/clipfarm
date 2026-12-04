@@ -43,6 +43,11 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - The bottom bar estimates "~Ns left" once a job has enough progress to have an estimate; Esc dismissal is one documented order (help → job → toasts); the palette keeps its last query with an explicit Clear.
 - `clipfarm observe --json` summarizes the opt-in local event store by kind; a batch export whose project save fails is a reported failure, not a lost line.
 - `PROFILE_ENFORCE_TOLERANCE` lets CI turn the two-run profile comparison into a gate without editing the workflow; Dependabot groups cargo minor/patch updates.
+- The required Clippy job denies warnings but excludes the deliberate `missing_docs` warn until a documentation pass writes the ~388 remaining sites in `clipfarm-core` (tracked here as the next big pass).
+- `clipfarm observe --json` reports total, kinds and unreadable lines; corrupt lines in the local store are counted, not silently dropped.
+- `trends --refresh` takes `--timeout` (clamped 5–120s; the app keeps the 30s default).
+- Toast cards dismiss on a click and announce status/error; the clips grid and inspector remember scroll per project; the job bar shows its stage as a chip plus a "~Ns left" estimate; UI timing constants live beside the thumbnail constants.
+- `commands --json` lists each command's options so docs generate without parsing help text; Dependabot groups all three ecosystems.
 - The Trend Desk shows relative freshness ("refreshed 5m ago", "last refresh failed 32m ago") beside the absolute timestamp.
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.

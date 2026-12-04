@@ -364,6 +364,15 @@ pub fn last_failure() -> Option<FeedFailure> {
     read_failure(&data_dir())
 }
 
+/// The default feed response timeout, in seconds.
+pub const DEFAULT_FEED_TIMEOUT_SECS: u64 = 30;
+
+/// A caller-chosen timeout, clamped so a typo cannot pin a runner for an hour
+/// or time out a healthy feed mid-read.
+fn bounded_timeout(secs: u64) -> u64 {
+    secs.clamp(5, 120)
+}
+
 /// Fetch a user-selected HTTPS feed and atomically replace the local override.
 ///
 /// A stop the user asked for returns `cancel::Cancelled` before any request is
@@ -372,12 +381,19 @@ pub fn last_failure() -> Option<FeedFailure> {
 /// profiles untouched; it is recorded beside them so the desk can say the feed
 /// went stale instead of looking freshly fetched.
 pub fn refresh_from_url(url: &str) -> Result<usize> {
+    refresh_from_url_with_timeout(url, DEFAULT_FEED_TIMEOUT_SECS)
+}
+
+/// [`refresh_from_url`] with a caller-chosen response timeout, for a scheduled
+/// job on a slow host. The connect timeout is a quarter of it, capped at 8s.
+pub fn refresh_from_url_with_timeout(url: &str, timeout_secs: u64) -> Result<usize> {
+    let timeout_secs = bounded_timeout(timeout_secs);
     let url = url.trim();
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err(anyhow!("Trend feeds must use HTTPS"));
     }
     crate::cancel::check()?;
-    let result = fetch_and_store(url);
+    let result = fetch_and_store(url, timeout_secs);
     let cancelled = matches!(&result, Err(error) if crate::cancel::is_cancel(error));
     match &result {
         Ok(_) => {
@@ -395,13 +411,13 @@ pub fn refresh_from_url(url: &str) -> Result<usize> {
     result
 }
 
-fn fetch_and_store(url: &str) -> Result<usize> {
+fn fetch_and_store(url: &str, timeout_secs: u64) -> Result<usize> {
     let identity = feed_identity(url)?;
 
     let response = ureq::AgentBuilder::new()
         .https_only(true)
-        .timeout(Duration::from_secs(30))
-        .timeout_connect(Duration::from_secs(8))
+        .timeout(Duration::from_secs(timeout_secs))
+        .timeout_connect(Duration::from_secs((timeout_secs / 4).clamp(2, 8)))
         .build()
         .get(url)
         .call()
@@ -568,6 +584,13 @@ mod tests {
             feed_identity("HTTPS://example.com/trends.json").unwrap(),
             "example.com"
         );
+    }
+
+    #[test]
+    fn the_feed_timeout_has_bounds() {
+        assert_eq!(bounded_timeout(30), 30);
+        assert_eq!(bounded_timeout(1), 5);
+        assert_eq!(bounded_timeout(3_600), 120);
     }
 
     #[test]
