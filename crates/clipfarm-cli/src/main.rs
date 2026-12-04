@@ -1490,9 +1490,7 @@ fn share(
                 }
                 println!();
             } else if current > 0 {
-                println!(
-                    "  {current} sidecar(s) already match the current copy; nothing changed."
-                );
+                println!("  {current} sidecar(s) already match the current copy; nothing changed.");
                 if conflicts > 0 || failed > 0 {
                     println!(
                         "  {conflicts} conflict(s) left untouched (--force overwrites) · {failed} failed."
