@@ -117,7 +117,7 @@ jobs:
             > verified-hashes.txt || true
       - name: Upload the verification report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: verified-binary-hashes-${{ github.run_id }}
           path: verified-hashes.txt
