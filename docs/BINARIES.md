@@ -146,8 +146,11 @@ image does not have — `libgl1`, `libwayland-client0`, `libx11-6`, `libxcursor1
 depends`, and in the workflow's generated `[deb]` block. The worst packaging
 failure is the quiet one: without those, `apt install` succeeds, `clipfarm-app`
 exits on a missing `libGL.so.1`, and the user reports the app as broken. So the
-workflow installs the finished `.deb` on a clean `debian:stable-slim` image and
-runs `clipfarm doctor --json` there before publishing.
+workflow installs the finished `.deb` on a clean `debian:stable-slim` image in
+the same step, then asserts the app binary landed in `/usr/bin`, that a bundled
+`ffmpeg-<triple>` is installed, and that `clipfarm doctor --json` reports ready
+there before publishing. The GUI is not launched — a container has no display —
+so the CLI is the runnable proof.
 
 The two copies of that metadata are held together by `npm run verify:node`:
 `scripts/test-installer-metadata.mjs` reads the manifest and the workflow and

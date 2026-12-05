@@ -301,8 +301,10 @@ jobs:
             -c Packager.toml
 
       # A .deb installs on a clean Debian image only when its depends are the
-      # real runtime prerequisites; this is the check that proves the list, and
-      # that the bundled tools still resolve inside the installed package.
+      # real runtime prerequisites; this is the check that proves the list, that
+      # the app binary landed, and that the bundled tools resolve inside the
+      # installed package. The GUI itself is not launched: a container has no
+      # display, so the CLI's doctor is the runnable proof.
       - name: Smoke-test the .deb on clean Debian
         if: matrix.formats == 'deb'
         shell: bash
@@ -311,7 +313,10 @@ jobs:
           deb=$(ls dist/*.deb | head -n 1)
           name=$(basename "$deb")
           docker run --rm -v "$PWD/dist:/dist:ro" debian:stable-slim bash -c \
-            "apt-get update -qq && apt-get install -y -qq /dist/$name && clipfarm doctor --json"
+            "apt-get update -qq && apt-get install -y -qq /dist/$name && \
+             ls /usr/bin | grep -q '^clipfarm-app' && \
+             ls /usr/bin | grep -q '^ffmpeg-' && \
+             clipfarm doctor --json"
 
       - name: Smoke-test the Windows installer
         if: matrix.formats == 'nsis'
