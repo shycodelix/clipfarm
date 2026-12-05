@@ -3998,11 +3998,9 @@ impl ClipfarmApp {
                         // Say how many commands match and which one Enter would
                         // run, so ⌘K works without seeing the list.
                         let announcement = match matches.get(self.palette_selected) {
-                            Some(index) => format!(
-                                "{} match(es) · {}",
-                                matches.len(),
-                                entries[*index].label
-                            ),
+                            Some(index) => {
+                                format!("{} match(es) · {}", matches.len(), entries[*index].label)
+                            }
                             None => format!("{} match(es) · nothing selected", matches.len()),
                         };
                         field.widget_info(|| {
