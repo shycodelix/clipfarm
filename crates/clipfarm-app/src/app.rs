@@ -2016,8 +2016,10 @@ impl ClipfarmApp {
                 egui::WidgetType::Button,
                 true,
                 format!(
-                    "clip {} of {total}, {state}: {}",
+                    "clip {} of {total}, {}, {}, {}",
                     index + 1,
+                    state,
+                    clip.status.label(),
                     compact(&clip.title, 48)
                 ),
             )
@@ -4038,6 +4040,15 @@ impl ClipfarmApp {
                                         RichText::new(&entry.label).size(12.5),
                                     );
                                     ui.label(RichText::new(&entry.hint).size(10.5).color(p.faint));
+                                    // One announcement per row: label and hint
+                                    // together, so the row is read once.
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            format!("{} — {}", entry.label, entry.hint),
+                                        )
+                                    });
                                     if response.clicked() {
                                         chosen = Some(*index);
                                     }

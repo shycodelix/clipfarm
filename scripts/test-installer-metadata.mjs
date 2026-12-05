@@ -71,6 +71,16 @@ assert.ok(licenseFile, `${manifest} declares no license-file`);
 const licensePath = path.resolve(path.join(root, path.dirname(manifest)), licenseFile);
 assert.ok(existsSync(licensePath), `license-file names ${licensePath}, which does not exist`);
 
+// A dependency the installer carries must be one the documentation explains;
+// otherwise the list grows quietly and nobody knows why.
+const binariesDoc = readFileSync(path.join(root, "docs/BINARIES.md"), "utf8");
+for (const library of local) {
+  assert.ok(
+    binariesDoc.includes(library),
+    `docs/BINARIES.md does not explain the runtime dependency ${library}`,
+  );
+}
+
 // The clean-image step is the only proof the package runs; a later edit must
 // not quietly reduce it to "the .deb installed".
 for (const check of [
@@ -103,7 +113,28 @@ assert.ok(
   `README.md links v${tag}, but ${path.relative(root, manifests)} does not exist`,
 );
 
+// All three WinGet manifests must describe the version the directory names,
+// and the installer must download from that same release.
+for (const file of [
+  "shycodelix.clipfarm.yaml",
+  "shycodelix.clipfarm.locale.en-US.yaml",
+  "shycodelix.clipfarm.installer.yaml",
+]) {
+  const text = readFileSync(path.join(manifests, file), "utf8");
+  const version = /^PackageVersion:\s*(\S+)$/m.exec(text)?.[1];
+  assert.equal(
+    version,
+    tag,
+    `${file} declares PackageVersion ${version}, not the ${tag} its directory names`,
+  );
+}
+const installerText = readFileSync(path.join(manifests, "shycodelix.clipfarm.installer.yaml"), "utf8");
+assert.ok(
+  installerText.includes(`/download/v${tag}/`),
+  `the WinGet installer manifest does not download from the v${tag} release`,
+);
+
 console.log(
   `  installers · ${local.length} .deb depends · ${category} · macOS ${floor} · ` +
-    `${path.relative(root, licensePath)}`,
+    `${path.relative(root, licensePath)} · winget v${tag}`,
 );

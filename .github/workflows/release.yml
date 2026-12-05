@@ -312,11 +312,19 @@ jobs:
           set -euo pipefail
           deb=$(ls dist/*.deb | head -n 1)
           name=$(basename "$deb")
-          docker run --rm -v "$PWD/dist:/dist:ro" debian:stable-slim bash -c \
+          # The summary file is mounted so the container can record the
+          # dependency list the package actually resolved with.
+          docker run --rm \
+            -v "$PWD/dist:/dist:ro" \
+            -v "$GITHUB_STEP_SUMMARY:/summary" \
+            debian:stable-slim bash -c \
             "apt-get update -qq && apt-get install -y -qq /dist/$name && \
              ls /usr/bin | grep -q '^clipfarm-app' && \
              ls /usr/bin | grep -q '^ffmpeg-' && \
-             clipfarm doctor --json"
+             clipfarm doctor --json && \
+             echo '### .deb runtime dependencies (as installed)' >> /summary && \
+             dpkg -S /usr/bin/clipfarm-app | cut -d: -f1 | xargs dpkg -s \
+               | sed -n 's/^Depends: /- Depends: /p' >> /summary"
 
       - name: Smoke-test the Windows installer
         if: matrix.formats == 'nsis'
@@ -450,6 +458,22 @@ jobs:
         run: |
           echo 'NOTE: No release tag or release_version was supplied.'
           echo 'Development installers are available as workflow artifacts only.'
+
+      # The Info.plist must declare the floor the build supports; a DMG that
+      # installs on an older macOS fails at first launch, not at packaging.
+      - name: The DMG declares its macOS floor
+        if: matrix.formats == 'dmg'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg=$(ls dist/*.dmg | head -n 1)
+          mount=$(hdiutil attach "$dmg" -readonly -nobrowse | awk '/Volumes/ {print $NF; exit}')
+          trap "hdiutil detach '$mount' -quiet || true" EXIT
+          app=$(find "$mount" -maxdepth 2 -name '*.app' | head -n 1)
+          [ -n "$app" ] || { echo "no .app inside $dmg"; exit 1; }
+          value=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+          echo "LSMinimumSystemVersion: $value"
+          [ "$value" = "12.0" ] || { echo "the app does not declare the 12.0 floor"; exit 1; }
 
       - name: Upload installers
         uses: actions/upload-artifact@v6

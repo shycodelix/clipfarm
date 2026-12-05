@@ -59,6 +59,9 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - The clean-image smoke test asserts the `.deb` installed the app binary and a bundled `ffmpeg-<triple>`, not only that `clipfarm doctor` reports ready.
 - `scripts/test-installer-metadata.mjs` (in `npm run verify:node`) holds the two copies of the installer metadata together: the `.deb` depends, the category and the macOS floor must agree, and `license-file` must exist; the release workflow writes one `[macos]` table in both its signed and unsigned branches.
 - The DMG declares `minimum-system-version = 12.0`, and the release workflow installs the finished `.deb` on a clean `debian:stable-slim` image and runs `clipfarm doctor --json` there, so a missing runtime dependency fails the release instead of the user.
+- The smoke test records the `.deb`'s resolved `Depends` in the job summary, and a later step reads `LSMinimumSystemVersion` out of the finished DMG and refuses anything but `12.0`.
+- `scripts/test-installer-metadata.mjs` also proves the dependencies are explained in `docs/BINARIES.md`, that the WinGet manifests name the README's release version, and that the installer downloads from that same release.
+- Palette rows read label and hint as one announcement, and clip cards announce their status (planned/kept/rejected/exported) as well as position, selection and title.
 - The native installers carry real metadata: the `Video` category, a long description, the MIT licence file, and a `.deb` that depends on the X11/Wayland/GL libraries it needs.
 - The `⌘K` query field announces how many commands match and which one Enter would run ("4 match(es) · Render every clip"), and the release checklist's step 8 lists every announcement that landed.
 - The In/Out and frame sliders announce their bounds and current value ("In point · 0.0–58.0s, now 12.0s"), and the clips search field announces what it narrows ("search: mara").
