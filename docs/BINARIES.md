@@ -164,6 +164,18 @@ in `/usr/bin`, that a bundled `ffmpeg-<triple>` is installed, and that
 `clipfarm doctor --json` reports ready there before publishing. The GUI is not
 launched — a container has no display — so the CLI is the runnable proof.
 
+The workflow also weighs the finished `.deb` against a 20 MiB floor before upload.
+That floor is not packaging arithmetic, it is a loss detector: ffmpeg, ffprobe and
+yt-dlp together are around 90 MB on disk, and although the `.deb` payload is
+compressed, no legitimate build compresses those three binaries to a tenth of
+their size. The contents check greps the file listing, which a payload that lost
+its binaries during staging could pass only by accident — so the weight check is
+the second, independent answer to "did the bundled tools make it into the
+package". If a future change makes the package legitimately lighter (smaller
+binaries, a different staging layout), the floor is raised or lowered in the
+workflow and pinned by the metadata test together — a silent edit to either
+fails `npm run verify:node`.
+
 The two copies of that metadata are held together by `npm run verify:node`:
 `scripts/test-installer-metadata.mjs` reads the manifest and the workflow and
 fails when the `.deb` depends lists disagree, when the category or macOS floor is
@@ -177,7 +189,10 @@ manifest stops naming the release artifact `clipfarm-app_<version>_x64-setup.exe
 or when the README's release tag has no consistent WinGet manifests. The same
 test also pins the `.deb`'s own pre-upload checks — the contents listing must
 still name every bundled tool and `FFMPEG-LICENSE.md`, and the package must
-stay heavier than the 20 MiB floor that would catch a silently lost binary.
+stay heavier than the 20 MiB floor that would catch a silently lost binary —
+and holds the rebuilt package to the smoke test: the rebuild step must still
+write `dist/clipfarm-<target>.deb`, delete the packager's own `.deb` output, and
+run before the clean-image test that installs the file the glob resolves to.
 
 The bundle identity `app.clipfarm.desktop` is written in three places that must
 agree: the packager metadata's `identifier` in both copies (the manifest and the

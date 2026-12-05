@@ -143,6 +143,32 @@ for (const check of [
     `${workflow}'s release proof was weakened: ${check}`,
   );
 }
+// The smoke test and the pre-upload checks pick "the" .deb with a generic
+// "ls dist/*.deb". That is only sound because the rebuild step writes
+// dist/clipfarm-${{ matrix.target }}.deb and deletes the packager's own output
+// (whose ar header is the reason the rebuild exists), so the glob can only
+// resolve to the rebuilt package. Pin the whole chain, and the order: the
+// rebuild must run before the smoke test that installs what it built.
+assert.ok(
+  workflowText.includes("dpkg-deb --build rebuilt dist/clipfarm-${{ matrix.target }}.deb"),
+  `${workflow} no longer rebuilds the .deb to dist/clipfarm-<target>.deb`,
+);
+assert.ok(
+  workflowText.includes("rm -f dist/clipfarm-app_*.deb"),
+  `${workflow}'s rebuild step does not remove the packager's own .deb`,
+);
+for (const [step, name] of [
+  ["deb=$(ls dist/*.deb | head -n 1)", "the .deb smoke test"],
+  ["DEB=$(ls dist/*.deb | head -1)", "the pre-upload .deb checks"],
+]) {
+  assert.ok(workflowText.includes(step), `${workflow}: ${name} no longer picks the .deb by glob`);
+}
+assert.ok(
+  workflowText.indexOf("Rebuild .deb with dpkg-deb") <
+    workflowText.indexOf("Smoke-test the .deb on clean Debian"),
+  `${workflow}'s rebuild step must run before the smoke test that installs the .deb`,
+);
+
 // The smoke-test container must not pin a platform: on the arm64 runner the
 // default image is already native, and emulation would lie about the result.
 assert.ok(
