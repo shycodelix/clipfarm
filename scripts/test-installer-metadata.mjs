@@ -103,6 +103,7 @@ for (const check of [
   "dpkg -S /usr/bin/clipfarm-app",
   "Print :LSMinimumSystemVersion",
   '[ "$value" = "12.0" ]',
+  "the .app carries no licence file",
 ]) {
   assert.ok(
     workflowText.includes(check),
@@ -136,11 +137,12 @@ assert.ok(
 );
 
 // All three WinGet manifests must describe the version the directory names,
-// and the installer must download from that same release.
-for (const file of [
-  "shycodelix.clipfarm.yaml",
-  "shycodelix.clipfarm.locale.en-US.yaml",
-  "shycodelix.clipfarm.installer.yaml",
+// carry the manifest type their file names promise, and pin the same schema
+// version — so a schema bump is a conscious edit, never a silent one.
+for (const [file, manifestType] of [
+  ["shycodelix.clipfarm.yaml", "version"],
+  ["shycodelix.clipfarm.locale.en-US.yaml", "defaultLocale"],
+  ["shycodelix.clipfarm.installer.yaml", "installer"],
 ]) {
   const text = readFileSync(path.join(manifests, file), "utf8");
   const version = /^PackageVersion:\s*(\S+)$/m.exec(text)?.[1];
@@ -148,6 +150,12 @@ for (const file of [
     version,
     tag,
     `${file} declares PackageVersion ${version}, not the ${tag} its directory names`,
+  );
+  const type = /^ManifestType:\s*(\S+)$/m.exec(text)?.[1];
+  assert.equal(type, manifestType, `${file} declares ManifestType ${type}, not ${manifestType}`);
+  assert.ok(
+    /^ManifestVersion:\s*1\.6\.0$/m.test(text),
+    `${file} pins ManifestVersion 1.6.0; a schema bump is a conscious edit`,
   );
 }
 const installerText = readFileSync(path.join(manifests, "shycodelix.clipfarm.installer.yaml"), "utf8");

@@ -474,6 +474,12 @@ jobs:
           value=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
           echo "LSMinimumSystemVersion: $value"
           [ "$value" = "12.0" ] || { echo "the app does not declare the 12.0 floor"; exit 1; }
+          # The licence the manifest promises must actually be in the bundle;
+          # find is used instead of one path, so a packager rename cannot
+          # create a false failure.
+          find "$app" -iname 'LICENSE*' -print | grep -q . || {
+            echo "the .app carries no licence file"; exit 1;
+          }
 
       - name: Upload installers
         uses: actions/upload-artifact@v6

@@ -190,7 +190,9 @@ so a release log says exactly how an installer was signed.
 - **macOS:** add `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD` and
   `APPLE_TEAM_ID` as repository secrets; the workflow fills
   `macos.signing-identity` and runs `notarytool` + `stapler` itself. Until then the
-  DMG is unsigned and not notarized.
+  DMG is unsigned and not notarized. Before upload, a release step mounts the
+  finished DMG and refuses it unless the `.app`'s `Info.plist` declares the
+  `12.0` floor and a licence file is inside the bundle.
 - **Windows:** add `WINDOWS_CERTIFICATE` (base64 `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
   and `WINDOWS_CERTIFICATE_THUMBPRINT`; the workflow imports the certificate and
   fills the NSIS signing fields. Until then the NSIS installer is unsigned.
