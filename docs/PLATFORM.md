@@ -199,7 +199,9 @@ so a release log says exactly how an installer was signed.
 - **Both:** before upload the workflow proves what it built — the `.deb` installs
   and runs on a clean Debian image, with its resolved `Depends` and the installed
   package name and version written to the job summary, and the DMG's
-  `LSMinimumSystemVersion` and licence file are read back out of the finished image.
+  `LSMinimumSystemVersion`, `CFBundleIdentifier` and licence file are read back
+  out of the finished image. The runtime libraries are mapped one by one to the
+  surface that needs them in [docs/BINARIES.md](BINARIES.md#3-packaging).
 - **Linux:** `.deb` does not require code signing for installation, but you may want to
   upload to a PPA or package repository if you want `apt` fetches to verify the package.
 

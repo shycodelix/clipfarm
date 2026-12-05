@@ -71,6 +71,20 @@ assert.ok(licenseFile, `${manifest} declares no license-file`);
 const licensePath = path.resolve(path.join(root, path.dirname(manifest)), licenseFile);
 assert.ok(existsSync(licensePath), `license-file names ${licensePath}, which does not exist`);
 
+// The bundle identity the workflow refuses anything but must be the one the
+// packager metadata declares — otherwise the check guards the wrong id.
+const identifier = valueAfter(manifestText, "[package.metadata.packager]", "identifier");
+assert.equal(
+  identifier,
+  "app.clipfarm.desktop",
+  `${manifest} declares identifier ${identifier}, not app.clipfarm.desktop`,
+);
+assert.ok(
+  workflowText.includes(`"[ \\$bundle_id" = "${identifier}" ]`) ||
+    workflowText.includes(`[ "$bundle_id" = "${identifier}" ]`),
+  `${workflow} does not refuse a bundle whose id is not ${identifier}`,
+);
+
 // A dependency the installer carries must be one the documentation explains;
 // otherwise the list grows quietly and nobody knows why.
 const binariesDoc = readFileSync(path.join(root, "docs/BINARIES.md"), "utf8");
