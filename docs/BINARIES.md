@@ -174,7 +174,10 @@ weakened, when the container pins an emulated `--platform`, when a runtime
 dependency is not explained here, when the three WinGet manifests drift from
 their `ManifestType` or the pinned `ManifestVersion: 1.6.0`, when the installer
 manifest stops naming the release artifact `clipfarm-app_<version>_x64-setup.exe`,
-or when the README's release tag has no consistent WinGet manifests.
+or when the README's release tag has no consistent WinGet manifests. The same
+test also pins the `.deb`'s own pre-upload checks — the contents listing must
+still name every bundled tool and `FFMPEG-LICENSE.md`, and the package must
+stay heavier than the 20 MiB floor that would catch a silently lost binary.
 
 The bundle identity `app.clipfarm.desktop` is written in three places that must
 agree: the packager metadata's `identifier` in both copies (the manifest and the

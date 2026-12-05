@@ -128,6 +128,15 @@ for (const check of [
   "does not match the artifact's",
   "'*uninstall*.exe'",
   "'Silent uninstall failed'",
+  // The .deb is inspected before upload too: its contents must carry every
+  // bundled tool and the FFmpeg licence, and the package must stay heavy
+  // enough that a lost binary cannot pass the contents check by accident.
+  'grep -qE "usr/bin/ffmpeg-${TARGET}$" deb-contents.txt',
+  'grep -qE "usr/bin/ffprobe-${TARGET}$" deb-contents.txt',
+  'grep -qE "usr/bin/yt-dlp-${TARGET}$" deb-contents.txt',
+  'grep -q "FFMPEG-LICENSE.md" deb-contents.txt',
+  '"$BYTES" -lt 20971520',
+  "too small to contain the bundled binaries",
 ]) {
   assert.ok(
     workflowText.includes(check),
