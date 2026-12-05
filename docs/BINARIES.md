@@ -143,14 +143,26 @@ present. A release cannot be published with a broken bundle.
 The `.deb` also declares the runtime libraries `eframe` needs and a clean Debian
 image does not have — `libgl1`, `libwayland-client0`, `libx11-6`, `libxcursor1`,
 `libxi6`, `libxkbcommon0`, `libxrandr2` — in `[package.metadata.packager.deb]
-depends`, and in the workflow's generated `[deb]` block. The worst packaging
-failure is the quiet one: without those, `apt install` succeeds, `clipfarm-app`
-exits on a missing `libGL.so.1`, and the user reports the app as broken. So the
-workflow installs the finished `.deb` on a clean `debian:stable-slim` image in
-the same step, then asserts the app binary landed in `/usr/bin`, that a bundled
-`ffmpeg-<triple>` is installed, and that `clipfarm doctor --json` reports ready
-there before publishing. The GUI is not launched — a container has no display —
-so the CLI is the runnable proof.
+depends`, and in the workflow's generated `[deb]` block. Each one maps to a
+surface:
+
+| library | what needs it |
+| --- | --- |
+| `libgl1` | the GL renderer (`glow`) links `libGL.so.1` |
+| `libwayland-client0` | the Wayland windowing backend |
+| `libx11-6` | the X11 windowing backend |
+| `libxcursor1` | custom cursors on X11 |
+| `libxi6` | the X11 input extension |
+| `libxkbcommon0` | keyboard handling on X11 and Wayland |
+| `libxrandr2` | monitor enumeration and DPI on X11 |
+
+The worst packaging failure is the quiet one: without those, `apt install`
+succeeds, `clipfarm-app` exits on a missing `libGL.so.1`, and the user reports
+the app as broken. So the workflow installs the finished `.deb` on a clean
+`debian:stable-slim` image in the same step, then asserts the app binary landed
+in `/usr/bin`, that a bundled `ffmpeg-<triple>` is installed, and that
+`clipfarm doctor --json` reports ready there before publishing. The GUI is not
+launched — a container has no display — so the CLI is the runnable proof.
 
 The two copies of that metadata are held together by `npm run verify:node`:
 `scripts/test-installer-metadata.mjs` reads the manifest and the workflow and

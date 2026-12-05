@@ -478,6 +478,13 @@ jobs:
           value=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
           echo "LSMinimumSystemVersion: $value"
           [ "$value" = "12.0" ] || { echo "the app does not declare the 12.0 floor"; exit 1; }
+          # The bundle identity the desktop entry, the packager config and the
+          # docs all name; a drift here breaks LaunchServices and updates.
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
+          echo "CFBundleIdentifier: $bundle_id"
+          [ "$bundle_id" = "app.clipfarm.desktop" ] || {
+            echo "the .app declares bundle id $bundle_id, not app.clipfarm.desktop"; exit 1;
+          }
           # The licence the manifest promises must actually be in the bundle;
           # find is used instead of one path, so a packager rename cannot
           # create a false failure.

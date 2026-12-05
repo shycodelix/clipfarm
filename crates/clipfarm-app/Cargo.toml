@@ -80,7 +80,9 @@ depends = [
 ]
 
 # The DMG declares the floor eframe/glow actually supports; without it a bundle
-# can install on a system too old for its Metal/GL path.
+# can install on a system too old for its Metal/GL path. The release workflow
+# reads LSMinimumSystemVersion back out of the finished DMG and refuses anything
+# but this value, so a change here is a change there too.
 [package.metadata.packager.macos]
 minimum-system-version = "12.0"
 

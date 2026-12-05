@@ -104,6 +104,8 @@ for (const check of [
   "dpkg -S /usr/bin/clipfarm-app",
   "Print :LSMinimumSystemVersion",
   '[ "$value" = "12.0" ]',
+  "Print :CFBundleIdentifier",
+  '[ "$bundle_id" = "app.clipfarm.desktop" ]',
   "the .app carries no licence file",
   'find "$app" -iname',
 ]) {
