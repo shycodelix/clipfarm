@@ -94,6 +94,28 @@ for (const check of [
   );
 }
 
+// Two more release proofs are pinned the same way: the container records the
+// dependency list it resolved with, and the DMG's Info.plist is read back and
+// refused unless it declares the floor the manifest promises.
+for (const check of [
+  '-v "$GITHUB_STEP_SUMMARY:/summary"',
+  "echo '### .deb runtime dependencies (as installed)' >> /summary",
+  "dpkg -S /usr/bin/clipfarm-app",
+  "Print :LSMinimumSystemVersion",
+  '[ "$value" = "12.0" ]',
+]) {
+  assert.ok(
+    workflowText.includes(check),
+    `${workflow}'s release proof was weakened: ${check}`,
+  );
+}
+// The smoke-test container must not pin a platform: on the arm64 runner the
+// default image is already native, and emulation would lie about the result.
+assert.ok(
+  !/docker run --rm[^"']*--platform/.test(workflowText),
+  `${workflow} pins a --platform on the smoke-test container`,
+);
+
 // The download page and the WinGet manifests must name the same release, so a
 // published download never points at a version the packages do not describe.
 const versions = [
