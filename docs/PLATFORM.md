@@ -195,7 +195,9 @@ so a release log says exactly how an installer was signed.
   `12.0` floor and a licence file is inside the bundle.
 - **Windows:** add `WINDOWS_CERTIFICATE` (base64 `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
   and `WINDOWS_CERTIFICATE_THUMBPRINT`; the workflow imports the certificate and
-  fills the NSIS signing fields. Until then the NSIS installer is unsigned.
+  fills the NSIS signing fields. Until then the NSIS installer is unsigned. The
+  smoke test records the installed package's version in the job summary — and
+  refuses it unless it matches the version the artifact's file name carries.
 - **Both:** before upload the workflow proves what it built — the `.deb` installs
   and runs on a clean Debian image, with its resolved `Depends` and the installed
   package name and version written to the job summary, and the DMG's

@@ -124,6 +124,10 @@ for (const check of [
   'find "$app" -iname',
   "VersionInfo.ProductVersion",
   "### Windows installer (as installed)",
+  "NSIS installer file name carries no version",
+  "does not match the artifact's",
+  "'*uninstall*.exe'",
+  "'Silent uninstall failed'",
 ]) {
   assert.ok(
     workflowText.includes(check),

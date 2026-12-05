@@ -346,8 +346,12 @@ jobs:
           $report = $reportText | ConvertFrom-Json
           if (-not $report.ready) { throw 'Installed CLI did not resolve its bundled runtime tools' }
           # The installed version is recorded the same way the .deb's is, so a
-          # release summary names what each package actually shipped.
+          # release summary names what each package actually shipped. It must
+          # also match the version the artifact's file name carries.
+          $expectedVersion = if ($installer.Name -match '_([0-9]+\.[0-9]+\.[0-9]+)_') { $Matches[1] } else { throw 'NSIS installer file name carries no version' }
           $installedVersion = (Get-Item (Join-Path $installDir 'clipfarm-app.exe')).VersionInfo.ProductVersion
+          $reported = ($installedVersion.Split('.') | Select-Object -First 3) -join '.'
+          if ($reported -ne $expectedVersion) { throw "Installed version $reported does not match the artifact's $expectedVersion" }
           Add-Content $env:GITHUB_STEP_SUMMARY ""
           Add-Content $env:GITHUB_STEP_SUMMARY "### Windows installer (as installed)"
           Add-Content $env:GITHUB_STEP_SUMMARY "- Package: clipfarm ($installedVersion)"
