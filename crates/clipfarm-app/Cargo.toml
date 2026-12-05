@@ -57,7 +57,17 @@ generate-desktop-entry = true
 
 # The .deb has to install its own runtime prerequisites: the app is egui/eframe on
 # X11 and Wayland with GL, and a clean machine has none of these, so without them
-# the package installs and the window never opens.
+# the package installs and the window never opens. One line per library, naming
+# the surface that needs it:
+#   libgl1               GL/Iri rendering (glow) links libGL.so.1
+#   libwayland-client0   the Wayland windowing backend
+#   libx11-6             the X11 windowing backend
+#   libxcursor1          custom cursor support on X11
+#   libxi6               X11 input extension
+#   libxkbcommon0        keyboard handling on X11 and Wayland
+#   libxrandr2           monitor enumeration and DPI on X11
+# The same list is written in .github/workflows/release.yml's generated [deb]
+# block, and scripts/test-installer-metadata.mjs fails when the copies drift.
 [package.metadata.packager.deb]
 depends = [
   "libgl1",

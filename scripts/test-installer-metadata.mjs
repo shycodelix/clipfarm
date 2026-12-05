@@ -105,6 +105,7 @@ for (const check of [
   "Print :LSMinimumSystemVersion",
   '[ "$value" = "12.0" ]',
   "the .app carries no licence file",
+  'find "$app" -iname',
 ]) {
   assert.ok(
     workflowText.includes(check),

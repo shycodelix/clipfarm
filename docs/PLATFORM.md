@@ -196,6 +196,10 @@ so a release log says exactly how an installer was signed.
 - **Windows:** add `WINDOWS_CERTIFICATE` (base64 `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
   and `WINDOWS_CERTIFICATE_THUMBPRINT`; the workflow imports the certificate and
   fills the NSIS signing fields. Until then the NSIS installer is unsigned.
+- **Both:** before upload the workflow proves what it built — the `.deb` installs
+  and runs on a clean Debian image, with its resolved `Depends` and the installed
+  package name and version written to the job summary, and the DMG's
+  `LSMinimumSystemVersion` and licence file are read back out of the finished image.
 - **Linux:** `.deb` does not require code signing for installation, but you may want to
   upload to a PPA or package repository if you want `apt` fetches to verify the package.
 
