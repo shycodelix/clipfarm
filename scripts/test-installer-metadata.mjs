@@ -71,6 +71,38 @@ assert.ok(licenseFile, `${manifest} declares no license-file`);
 const licensePath = path.resolve(path.join(root, path.dirname(manifest)), licenseFile);
 assert.ok(existsSync(licensePath), `license-file names ${licensePath}, which does not exist`);
 
+// The clean-image step is the only proof the package runs; a later edit must
+// not quietly reduce it to "the .deb installed".
+for (const check of [
+  "ls /usr/bin | grep -q '^clipfarm-app'",
+  "ls /usr/bin | grep -q '^ffmpeg-'",
+  "clipfarm doctor --json",
+]) {
+  assert.ok(
+    workflowText.includes(check),
+    `${workflow}'s clean-image smoke test no longer runs: ${check}`,
+  );
+}
+
+// The download page and the WinGet manifests must name the same release, so a
+// published download never points at a version the packages do not describe.
+const versions = [
+  ...readFileSync(path.join(root, "README.md"), "utf8").matchAll(
+    /releases\/download\/v([0-9]+\.[0-9]+\.[0-9]+)/g,
+  ),
+].map((match) => match[1]);
+assert.ok(versions.length > 0, "README.md links no released download");
+const tag = versions[0];
+assert.ok(
+  versions.every((version) => version === tag),
+  `README.md links more than one release: ${[...new Set(versions)].join(", ")}`,
+);
+const manifests = path.join(root, "packaging", "winget", "shycodelix.clipfarm", tag);
+assert.ok(
+  existsSync(manifests),
+  `README.md links v${tag}, but ${path.relative(root, manifests)} does not exist`,
+);
+
 console.log(
   `  installers · ${local.length} .deb depends · ${category} · macOS ${floor} · ` +
     `${path.relative(root, licensePath)}`,

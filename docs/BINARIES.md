@@ -155,7 +155,9 @@ so the CLI is the runnable proof.
 The two copies of that metadata are held together by `npm run verify:node`:
 `scripts/test-installer-metadata.mjs` reads the manifest and the workflow and
 fails when the `.deb` depends lists disagree, when the category or macOS floor is
-missing from either, or when `license-file` names a file that is not there.
+missing from either, when `license-file` names a file that is not there, when the
+clean-image smoke step stops checking the app binary, the bundled `ffmpeg-<triple>`
+or the doctor report, or when the README's release tag has no WinGet manifests.
 
 ## 4. Resolution at runtime
 

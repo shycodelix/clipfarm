@@ -55,6 +55,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - Scrubbing shows an "updating the frame…" chip while the still is being fetched, so a stale frame is never mistaken for the current one.
 - The app's sidecar write follows the CLI's conflict contract: a hand-edited sidecar is reported and left alone instead of being clobbered.
 - Keyboard focus renders a visible 2px accent ring, and `preview_file` is proven to reject non-UTF-8 feed bytes.
+- `scripts/test-installer-metadata.mjs` now also pins the clean-image smoke checks, the README/WinGet release version and the metadata copies against a silent edit.
 - The clean-image smoke test asserts the `.deb` installed the app binary and a bundled `ffmpeg-<triple>`, not only that `clipfarm doctor` reports ready.
 - `scripts/test-installer-metadata.mjs` (in `npm run verify:node`) holds the two copies of the installer metadata together: the `.deb` depends, the category and the macOS floor must agree, and `license-file` must exist; the release workflow writes one `[macos]` table in both its signed and unsigned branches.
 - The DMG declares `minimum-system-version = 12.0`, and the release workflow installs the finished `.deb` on a clean `debian:stable-slim` image and runs `clipfarm doctor --json` there, so a missing runtime dependency fails the release instead of the user.
