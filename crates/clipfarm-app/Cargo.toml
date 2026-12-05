@@ -21,6 +21,9 @@ image = { workspace = true }
 
 [package.metadata.packager]
 product-name = "clipfarm"
+# The packager identifier, everywhere the bundle is known by it (LaunchServices,
+# the .deb metadata, the desktop entry). The release workflow reads it back out
+# of the finished DMG's Info.plist and refuses anything else.
 identifier = "app.clipfarm.desktop"
 publisher = "clipfarm"
 description = "Long video in. Shorts out. A local-first Rust clipping studio."

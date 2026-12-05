@@ -176,10 +176,14 @@ their `ManifestType` or the pinned `ManifestVersion: 1.6.0`, when the installer
 manifest stops naming the release artifact `clipfarm-app_<version>_x64-setup.exe`,
 or when the README's release tag has no consistent WinGet manifests.
 
+The bundle identity `app.clipfarm.desktop` is written in three places that must
+agree: the packager metadata's `identifier` in both copies (the manifest and the
+workflow's generated config), and the finished `.app`'s `Info.plist`, which the
+release reads back and refuses anything else before upload.
+
 ## 4. Resolution at runtime
 
-`crates/clipfarm-core/src/binaries.rs` is the only place a tool path is decided.
-For most tools, lookup order is:
+`crates/clipfarm-core/src/binaries.rs` is the only place a tool path is decided.For most tools, lookup order is:
 
 1. **Explicit override** — `CLIPFARM_FFMPEG`, `CLIPFARM_FFPROBE`,
    `CLIPFARM_YTDLP`, `CLIPFARM_WHISPER`, `CLIPFARM_OLLAMA` (the `…_PATH` spelling

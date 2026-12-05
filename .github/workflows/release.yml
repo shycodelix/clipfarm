@@ -345,6 +345,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Installed CLI doctor failed' }
           $report = $reportText | ConvertFrom-Json
           if (-not $report.ready) { throw 'Installed CLI did not resolve its bundled runtime tools' }
+          # The installed version is recorded the same way the .deb's is, so a
+          # release summary names what each package actually shipped.
+          $installedVersion = (Get-Item (Join-Path $installDir 'clipfarm-app.exe')).VersionInfo.ProductVersion
+          Add-Content $env:GITHUB_STEP_SUMMARY ""
+          Add-Content $env:GITHUB_STEP_SUMMARY "### Windows installer (as installed)"
+          Add-Content $env:GITHUB_STEP_SUMMARY "- Package: clipfarm ($installedVersion)"
           $uninstaller = Get-ChildItem $installDir -Filter '*uninstall*.exe' | Select-Object -First 1
           if (-not $uninstaller) { throw 'Installed uninstaller is missing' }
           $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru

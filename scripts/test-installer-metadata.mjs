@@ -122,6 +122,8 @@ for (const check of [
   '[ "$bundle_id" = "app.clipfarm.desktop" ]',
   "the .app carries no licence file",
   'find "$app" -iname',
+  "VersionInfo.ProductVersion",
+  "### Windows installer (as installed)",
 ]) {
   assert.ok(
     workflowText.includes(check),
