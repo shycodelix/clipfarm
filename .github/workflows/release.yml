@@ -312,6 +312,9 @@ jobs:
           set -euo pipefail
           deb=$(ls dist/*.deb | head -n 1)
           name=$(basename "$deb")
+          # The version comes from the file name, not the container, so the
+          # docker string needs no second level of shell quoting.
+          version=$(basename "$deb" | sed 's/^[^_]*_//; s/_[^_]*$//')
           # The summary file is mounted so the container can record the
           # dependency list the package actually resolved with.
           docker run --rm \
@@ -323,6 +326,7 @@ jobs:
              ls /usr/bin | grep -q '^ffmpeg-' && \
              clipfarm doctor --json && \
              echo '### .deb runtime dependencies (as installed)' >> /summary && \
+             echo "- Package: $name ($version)" >> /summary && \
              dpkg -S /usr/bin/clipfarm-app | cut -d: -f1 | xargs dpkg -s \
                | sed -n 's/^Depends: /- Depends: /p' >> /summary"
 

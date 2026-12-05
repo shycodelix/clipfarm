@@ -159,8 +159,10 @@ missing from either, when `license-file` names a file that is not there, when th
 clean-image smoke step stops checking the app binary, the bundled `ffmpeg-<triple>`
 or the doctor report, when the recorded summary or the DMG floor check is
 weakened, when the container pins an emulated `--platform`, when a runtime
-dependency is not explained here, or when the README's release tag has no
-consistent WinGet manifests.
+dependency is not explained here, when the three WinGet manifests drift from
+their `ManifestType` or the pinned `ManifestVersion: 1.6.0`, when the installer
+manifest stops naming the release artifact `clipfarm-app_<version>_x64-setup.exe`,
+or when the README's release tag has no consistent WinGet manifests.
 
 ## 4. Resolution at runtime
 

@@ -100,6 +100,7 @@ for (const check of [
 for (const check of [
   '-v "$GITHUB_STEP_SUMMARY:/summary"',
   "echo '### .deb runtime dependencies (as installed)' >> /summary",
+  "echo \"- Package: $name ($version)\" >> /summary",
   "dpkg -S /usr/bin/clipfarm-app",
   "Print :LSMinimumSystemVersion",
   '[ "$value" = "12.0" ]',
@@ -162,6 +163,13 @@ const installerText = readFileSync(path.join(manifests, "shycodelix.clipfarm.ins
 assert.ok(
   installerText.includes(`/download/v${tag}/`),
   `the WinGet installer manifest does not download from the v${tag} release`,
+);
+// The URL must name the NSIS artifact the release workflow actually produces,
+// so the download and the build cannot drift apart.
+const artifact = `clipfarm-app_${tag}_x64-setup.exe`;
+assert.ok(
+  installerText.includes(artifact),
+  `the WinGet installer manifest does not name the release artifact ${artifact}`,
 );
 
 console.log(
