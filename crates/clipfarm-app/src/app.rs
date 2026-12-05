@@ -4068,13 +4068,11 @@ impl ClipfarmApp {
             return;
         }
 
-        if up || down {
-            if !matches.is_empty() {
-                if up {
-                    self.palette_selected = self.palette_selected.saturating_sub(1);
-                } else {
-                    self.palette_selected = (self.palette_selected + 1).min(matches.len() - 1);
-                }
+        if (up || down) && !matches.is_empty() {
+            if up {
+                self.palette_selected = self.palette_selected.saturating_sub(1);
+            } else {
+                self.palette_selected = (self.palette_selected + 1).min(matches.len() - 1);
             }
         }
         if enter {
@@ -5300,7 +5298,7 @@ fn open_path(path: &Path) {
 mod tests {
     use super::{
         ago_text, frame_preview_ready, quality_from_preset, thumbnail_priority,
-        THUMBNAILS_PER_FRAME, THUMBNAIL_HALF_WINDOW,
+        THUMBNAIL_HALF_WINDOW,
     };
     use chrono::Utc;
     use std::time::{Duration, Instant};
@@ -5341,8 +5339,6 @@ mod tests {
         let half = THUMBNAIL_HALF_WINDOW;
         assert_eq!(thumbnail_priority(half, half), 0);
         assert!(thumbnail_priority(half + 3, half) < thumbnail_priority(0, half));
-        // The worker batch keeps the decode work bounded.
-        assert!(THUMBNAILS_PER_FRAME > 0);
     }
 
     #[test]

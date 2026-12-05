@@ -64,78 +64,6 @@ pub fn animation_time(reduced_motion: bool) -> f32 {
     }
 }
 
-#[cfg(test)]
-mod contrast_tests {
-    use super::{Color32, DARK, LIGHT};
-
-    fn luminance(color: Color32) -> f64 {
-        fn linear(channel: u8) -> f64 {
-            let channel = f64::from(channel) / 255.0;
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        }
-
-        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
-    }
-
-    fn contrast(foreground: Color32, background: Color32) -> f64 {
-        let (lighter, darker) = {
-            let foreground = luminance(foreground);
-            let background = luminance(background);
-            if foreground > background {
-                (foreground, background)
-            } else {
-                (background, foreground)
-            }
-        };
-        (lighter + 0.05) / (darker + 0.05)
-    }
-
-    #[test]
-    fn palette_text_colors_meet_wcag_aa_on_surfaces() {
-        for palette in [DARK, LIGHT] {
-            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
-                for foreground in [
-                    palette.ink,
-                    palette.muted,
-                    palette.faint,
-                    palette.accent,
-                    palette.mint,
-                    palette.amber,
-                ] {
-                    let ratio = contrast(foreground, background);
-                    assert!(
-                        ratio >= 4.5,
-                        "contrast {ratio:.2}:1 for {foreground:?} on {background:?}"
-                    );
-                }
-            }
-            let ratio = contrast(palette.accent_ink, palette.accent);
-            assert!(ratio >= 4.5, "accent label contrast {ratio:.2}:1");
-        }
-    }
-
-    /// Amber is the warning color; a warning nobody can read is worse than none.
-    #[test]
-    fn amber_is_legible_on_every_surface_in_both_palettes() {
-        for palette in [DARK, LIGHT] {
-            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
-                let ratio = contrast(palette.amber, background);
-                assert!(ratio >= 4.5, "amber on {background:?} is {ratio:.2}:1");
-            }
-        }
-    }
-
-    #[test]
-    fn reduced_motion_removes_the_animation_time() {
-        assert_eq!(super::animation_time(false), super::MOTION_UI_SECONDS);
-        assert_eq!(super::animation_time(true), super::MOTION_REDUCED_SECONDS);
-    }
-}
-
 pub fn palette(dark: bool) -> Palette {
     if dark {
         DARK
@@ -419,5 +347,77 @@ pub fn spinner(ui: &mut Ui, p: &Palette, reduced_motion: bool) {
         ui.label(RichText::new("working…").size(11.0).color(p.muted));
     } else {
         ui.spinner();
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::{Color32, DARK, LIGHT};
+
+    fn luminance(color: Color32) -> f64 {
+        fn linear(channel: u8) -> f64 {
+            let channel = f64::from(channel) / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        }
+
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    fn contrast(foreground: Color32, background: Color32) -> f64 {
+        let (lighter, darker) = {
+            let foreground = luminance(foreground);
+            let background = luminance(background);
+            if foreground > background {
+                (foreground, background)
+            } else {
+                (background, foreground)
+            }
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn palette_text_colors_meet_wcag_aa_on_surfaces() {
+        for palette in [DARK, LIGHT] {
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                for foreground in [
+                    palette.ink,
+                    palette.muted,
+                    palette.faint,
+                    palette.accent,
+                    palette.mint,
+                    palette.amber,
+                ] {
+                    let ratio = contrast(foreground, background);
+                    assert!(
+                        ratio >= 4.5,
+                        "contrast {ratio:.2}:1 for {foreground:?} on {background:?}"
+                    );
+                }
+            }
+            let ratio = contrast(palette.accent_ink, palette.accent);
+            assert!(ratio >= 4.5, "accent label contrast {ratio:.2}:1");
+        }
+    }
+
+    /// Amber is the warning color; a warning nobody can read is worse than none.
+    #[test]
+    fn amber_is_legible_on_every_surface_in_both_palettes() {
+        for palette in [DARK, LIGHT] {
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                let ratio = contrast(palette.amber, background);
+                assert!(ratio >= 4.5, "amber on {background:?} is {ratio:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_motion_removes_the_animation_time() {
+        assert_eq!(super::animation_time(false), super::MOTION_UI_SECONDS);
+        assert_eq!(super::animation_time(true), super::MOTION_REDUCED_SECONDS);
     }
 }

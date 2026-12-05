@@ -157,7 +157,10 @@ The two copies of that metadata are held together by `npm run verify:node`:
 fails when the `.deb` depends lists disagree, when the category or macOS floor is
 missing from either, when `license-file` names a file that is not there, when the
 clean-image smoke step stops checking the app binary, the bundled `ffmpeg-<triple>`
-or the doctor report, or when the README's release tag has no WinGet manifests.
+or the doctor report, when the recorded summary or the DMG floor check is
+weakened, when the container pins an emulated `--platform`, when a runtime
+dependency is not explained here, or when the README's release tag has no
+consistent WinGet manifests.
 
 ## 4. Resolution at runtime
 
