@@ -163,6 +163,12 @@ for (const [step, name] of [
 ]) {
   assert.ok(workflowText.includes(step), `${workflow}: ${name} no longer picks the .deb by glob`);
 }
+// The smoke test must prove it installed the rebuilt package by name, so a
+// step reorder cannot silently point it back at the packager's output.
+assert.ok(
+  workflowText.includes('[ "$name" = "clipfarm-${{ matrix.target }}.deb" ]'),
+  `${workflow}'s smoke test does not refuse a .deb other than the rebuilt one`,
+);
 assert.ok(
   workflowText.indexOf("Rebuild .deb with dpkg-deb") <
     workflowText.indexOf("Smoke-test the .deb on clean Debian"),

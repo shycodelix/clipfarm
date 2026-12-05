@@ -329,6 +329,59 @@ impl Tools {
     }
 }
 
+/// Probe every tool's version command at once. Each of the five probes spawns a
+/// process that can take seconds, and the startup report waits for all of them;
+/// run in parallel they finish in the time of the slowest. The result is a
+/// version per slot, in the fixed row order (FFmpeg, ffprobe, yt-dlp, whisper,
+/// Ollama), so the report's ordering never depends on which probe finished
+/// first. A slot with no tool resolved stays `None` and spawns nothing.
+fn version_probes(inventory: &Inventory) -> Vec<Option<String>> {
+    const VERSION_ARGS: &[&str] = &["-version"];
+    const YTDLP_VERSION_ARGS: &[&str] = &["--version"];
+    const WHISPER_PROBE_ARGS: &[&str] = &["--help"];
+    type Probe = Option<(PathBuf, &'static [&'static str])>;
+    let probes: [Probe; 5] = [
+        inventory
+            .ffmpeg
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), VERSION_ARGS)),
+        inventory
+            .ffprobe
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), VERSION_ARGS)),
+        inventory
+            .yt_dlp
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), YTDLP_VERSION_ARGS)),
+        inventory
+            .whisper
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), WHISPER_PROBE_ARGS)),
+        inventory
+            .ollama
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), YTDLP_VERSION_ARGS)),
+    ];
+    let handles: Vec<_> = probes
+        .into_iter()
+        .map(|probe| {
+            std::thread::spawn(move || match probe {
+                Some((path, args)) => version_of(&path, args),
+                None => None,
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap_or(None))
+        .collect()
+}
+
 /// The one place tool rows are built, so the healthy and the broken paths can
 /// never drift apart.
 fn status_rows(
@@ -352,11 +405,15 @@ fn status_rows(
         inventory.ffprobe.diagnostic("ffprobe")
     );
 
+    // The five version probes ran in parallel; the rows below stay in the same
+    // order as before and read the finished results by slot.
+    let versions = version_probes(inventory);
+
     vec![
         ToolStatus {
             name: "FFmpeg",
             path: ffmpeg.map(|hit| hit.path.display().to_string()),
-            version: ffmpeg.and_then(|hit| version_of(&hit.path, &["-version"])),
+            version: versions.first().cloned().flatten(),
             required: true,
             hint: ffmpeg_hint,
             source: ffmpeg.map(|hit| hit.source.label()),
@@ -364,7 +421,7 @@ fn status_rows(
         ToolStatus {
             name: "ffprobe",
             path: ffprobe.map(|hit| hit.path.display().to_string()),
-            version: ffprobe.and_then(|hit| version_of(&hit.path, &["-version"])),
+            version: versions.get(1).cloned().flatten(),
             required: true,
             hint: ffprobe_hint,
             source: ffprobe.map(|hit| hit.source.label()),
@@ -372,7 +429,7 @@ fn status_rows(
         ToolStatus {
             name: "yt-dlp",
             path: yt_dlp.map(|hit| hit.path.display().to_string()),
-            version: yt_dlp.and_then(|hit| version_of(&hit.path, &["--version"])),
+            version: versions.get(2).cloned().flatten(),
             required: false,
             hint: format!(
                 "For URL ingest. Bundled by the installer; {}",
@@ -383,8 +440,11 @@ fn status_rows(
         ToolStatus {
             name: "whisper.cpp",
             path: whisper.map(|hit| hit.path.display().to_string()),
-            version: whisper
-                .and_then(|hit| version_of(&hit.path, &["--help"]).map(|_| "found".to_string())),
+            version: versions
+                .get(3)
+                .cloned()
+                .flatten()
+                .map(|_| "found".to_string()),
             required: false,
             hint: format!(
                 "Optional: word-level captions. Set CLIPFARM_WHISPER, or drop a build in {}. \
@@ -411,7 +471,7 @@ fn status_rows(
         ToolStatus {
             name: "Ollama",
             path: ollama.map(|hit| hit.path.display().to_string()),
-            version: ollama.and_then(|hit| version_of(&hit.path, &["--version"])),
+            version: versions.get(4).cloned().flatten(),
             required: false,
             hint: "Optional: local model server. Install from https://ollama.com/download, \
                    or set CLIPFARM_OLLAMA. clipfarm only talks to loopback."

@@ -300,6 +300,65 @@ jobs:
             --target ${{ matrix.target }} \
             -c Packager.toml
 
+      # cargo-packager's .deb carries an ar header modern dpkg-deb refuses, so
+      # the package is rebuilt from the staging tree before anything installs or
+      # inspects it. The rebuild happens first, then the contents and weight
+      # checks, then the smoke test — so every one of them reads the artifact a
+      # user actually installs, not the packager's original output.
+      - name: Rebuild .deb with dpkg-deb (cargo-packager ar header fix)
+        if: matrix.formats == 'deb'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ARCH=$(echo "$TARGET" | cut -d- -f1)
+          STAGING=$(find crates/clipfarm-app/dist/.cargo-packager/deb dist/.cargo-packager/deb -type d -name "*${ARCH}*" 2>/dev/null | head -1)
+          if [ -z "$STAGING" ]; then echo "ERROR: staging dir not found"; exit 1; fi
+          echo "Staging: $STAGING"
+          # The bundled binaries and licence notices are already inside the staging
+          # tree, so the rebuilt package keeps them.
+          ls -la "$STAGING/data/usr/bin" || true
+          mkdir -p rebuilt/DEBIAN
+          cp "$STAGING/control/control" rebuilt/DEBIAN/
+          cp "$STAGING/control/md5sums" rebuilt/DEBIAN/
+          cp -r "$STAGING/data" rebuilt/
+          dpkg-deb --build rebuilt dist/clipfarm-${{ matrix.target }}.deb
+          rm -f dist/clipfarm-app_*.deb
+
+      # Do not trust the packager config: look inside the finished package. If a
+      # runtime binary or a licence notice is missing, this fails here instead of
+      # on the first clip someone tries on a fresh install.
+      - name: Check the .deb carries the bundled binaries
+        if: matrix.formats == 'deb'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          DEB=$(ls dist/*.deb | head -1)
+          echo "Inspecting $DEB"
+          dpkg-deb -c "$DEB" | tee deb-contents.txt
+          grep -qE "usr/bin/ffmpeg-${TARGET}$" deb-contents.txt
+          grep -qE "usr/bin/ffprobe-${TARGET}$" deb-contents.txt
+          grep -qE "usr/bin/yt-dlp-${TARGET}$" deb-contents.txt
+          grep -q "FFMPEG-LICENSE.md" deb-contents.txt
+
+      # FFmpeg, ffprobe and yt-dlp alone are roughly 90 MB. A package far
+      # smaller than that lost them somewhere between staging and packaging, even
+      # if the contents check above somehow passed.
+      - name: The .deb is heavy enough to carry the binaries
+        if: matrix.formats == 'deb'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB=$(ls dist/*.deb | head -1)
+          BYTES=$(stat -c%s "$DEB")
+          echo "$DEB is $BYTES bytes"
+          if [ "$BYTES" -lt 20971520 ]; then
+            echo "ERROR: $DEB is too small to contain the bundled binaries"
+            exit 1
+          fi
+
       # A .deb installs on a clean Debian image only when its depends are the
       # real runtime prerequisites; this is the check that proves the list, that
       # the app binary landed, and that the bundled tools resolve inside the
@@ -312,9 +371,17 @@ jobs:
           set -euo pipefail
           deb=$(ls dist/*.deb | head -n 1)
           name=$(basename "$deb")
-          # The version comes from the file name, not the container, so the
-          # docker string needs no second level of shell quoting.
-          version=$(basename "$deb" | sed 's/^[^_]*_//; s/_[^_]*$//')
+          # The only .deb left is the one the rebuild step wrote; refuse to
+          # smoke-test anything else, so a future step reorder cannot silently
+          # point this test back at the packager's original output.
+          [ "$name" = "clipfarm-${{ matrix.target }}.deb" ] || {
+            echo "expected the rebuilt clipfarm-${{ matrix.target }}.deb, found $name"
+            exit 1
+          }
+          # The rebuilt file is named clipfarm-<target>.deb, the packager's was
+          # clipfarm-app_<version>_<arch>.deb, so the version is matched out of
+          # whichever name is present instead of split on underscores.
+          version=$(basename "$deb" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
           # The summary file is mounted so the container can record the
           # dependency list the package actually resolved with.
           docker run --rm \
@@ -412,60 +479,6 @@ jobs:
           echo "Package version: ${{ steps.version.outputs.version }}"
           echo "GitHub ref: ${{ github.ref }}"
           echo "Is tag: ${{ startsWith(github.ref, 'refs/tags/') }}"
-
-      - name: Rebuild .deb with dpkg-deb (cargo-packager ar header fix)
-        if: matrix.formats == 'deb'
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          ARCH=$(echo "$TARGET" | cut -d- -f1)
-          STAGING=$(find crates/clipfarm-app/dist/.cargo-packager/deb dist/.cargo-packager/deb -type d -name "*${ARCH}*" 2>/dev/null | head -1)
-          if [ -z "$STAGING" ]; then echo "ERROR: staging dir not found"; exit 1; fi
-          echo "Staging: $STAGING"
-          # The bundled binaries and licence notices are already inside the staging
-          # tree, so the rebuilt package keeps them.
-          ls -la "$STAGING/data/usr/bin" || true
-          mkdir -p rebuilt/DEBIAN
-          cp "$STAGING/control/control" rebuilt/DEBIAN/
-          cp "$STAGING/control/md5sums" rebuilt/DEBIAN/
-          cp -r "$STAGING/data" rebuilt/
-          dpkg-deb --build rebuilt dist/clipfarm-${{ matrix.target }}.deb
-          rm -f dist/clipfarm-app_*.deb
-
-      # Do not trust the packager config: look inside the finished package. If a
-      # runtime binary or a licence notice is missing, this fails here instead of
-      # on the first clip someone tries on a fresh install.
-      - name: Check the .deb carries the bundled binaries
-        if: matrix.formats == 'deb'
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          DEB=$(ls dist/*.deb | head -1)
-          echo "Inspecting $DEB"
-          dpkg-deb -c "$DEB" | tee deb-contents.txt
-          grep -qE "usr/bin/ffmpeg-${TARGET}$" deb-contents.txt
-          grep -qE "usr/bin/ffprobe-${TARGET}$" deb-contents.txt
-          grep -qE "usr/bin/yt-dlp-${TARGET}$" deb-contents.txt
-          grep -q "FFMPEG-LICENSE.md" deb-contents.txt
-
-      # FFmpeg, ffprobe and yt-dlp alone are roughly 90 MB. A package far
-      # smaller than that lost them somewhere between staging and packaging, even
-      # if the contents check above somehow passed.
-      - name: The .deb is heavy enough to carry the binaries
-        if: matrix.formats == 'deb'
-        shell: bash
-        run: |
-          set -euo pipefail
-          DEB=$(ls dist/*.deb | head -1)
-          BYTES=$(stat -c%s "$DEB")
-          echo "$DEB is $BYTES bytes"
-          if [ "$BYTES" -lt 20971520 ]; then
-            echo "ERROR: $DEB is too small to contain the bundled binaries"
-            exit 1
-          fi
 
       - name: Guard for development builds
         if: ${{ !startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.release_version != '') }}

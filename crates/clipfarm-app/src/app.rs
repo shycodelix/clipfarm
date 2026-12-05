@@ -201,6 +201,13 @@ pub struct ClipfarmApp {
     /// clip's title, caption or hashtags change, so the inspector does not
     /// re-compose every frame.
     copy_cache: PostCopyCache,
+    /// The inspector's selected clip, cloned once per (clip id, last project
+    /// save) instead of on every frame. The clone exists because the inspector's
+    /// text fields need `&mut` into `project.clips` while the same frame reads
+    /// the clip; keeping the last one means a frame that only scrolls or draws
+    /// pays for no clone at all. A save bumps `updated_at`, which invalidates it.
+    inspector_clip: Option<Clip>,
+    inspector_key: Option<(Uuid, chrono::DateTime<chrono::Utc>)>,
     /// Thumbnail decode workers. Each decodes one batch of
     /// [`THUMBNAILS_PER_FRAME`] images and hands the pixels back; the UI thread
     /// only uploads them into a texture.
@@ -329,6 +336,8 @@ impl ClipfarmApp {
             trend_override: None,
             copied_at: None,
             copy_cache: HashMap::new(),
+            inspector_clip: None,
+            inspector_key: None,
             thumb_rx: Vec::new(),
             rendered_thumbs: HashSet::new(),
             palette_return_focus: None,
@@ -2355,17 +2364,32 @@ impl ClipfarmApp {
                     // The scroll area sits inside a horizontal layout; force a
                     // vertical stack or every field lands on one runaway row.
                     ui.vertical(|ui| {
-                        let Some(clip) = self
-                            .project
-                            .as_ref()
-                            .and_then(|project| project.clips.get(self.selected))
-                            .cloned()
-                        else {
+                        // The inspector's clip is a cached clone, keyed by clip
+                        // id and the project's last save: the fields below need
+                        // `&mut` into project.clips, which a borrow of the clip
+                        // cannot survive. Only a save (which bumps updated_at)
+                        // or a different selection can change this clip, so an
+                        // idle frame pays no clone.
+                        let next_key = self.project.as_ref().and_then(|project| {
+                            project
+                                .clips
+                                .get(self.selected)
+                                .map(|clip| (clip.id, project.updated_at))
+                        });
+                        if self.inspector_key != next_key {
+                            self.inspector_clip = self
+                                .project
+                                .as_ref()
+                                .and_then(|project| project.clips.get(self.selected))
+                                .cloned();
+                            self.inspector_key = next_key;
+                        }
+                        let Some(clip) = self.inspector_clip.as_ref() else {
                             return;
                         };
                         // One composition per clip and platform, reused across
                         // frames and shared by the copy button and the palette.
-                        let copy = self.cached_post_copy(&clip, platform);
+                        let copy = Self::cached_post_copy(&mut self.copy_cache, clip, platform);
                         if allow_reorder {
                             ui.horizontal(|ui| {
                                 if ui
@@ -4557,7 +4581,7 @@ impl ClipfarmApp {
             return;
         };
         let platform = project.platform;
-        let copy = self.cached_post_copy(&clip, platform);
+        let copy = Self::cached_post_copy(&mut self.copy_cache, &clip, platform);
         ctx.copy_text(copy.text());
         self.copied_at = Some(Instant::now());
         self.toast("Copied the post copy.", true);
@@ -4580,9 +4604,10 @@ impl ClipfarmApp {
     /// The selected clip's post copy, kept per clip and platform so the
     /// inspector stops re-composing it every frame. The cache is keyed by the
     /// clip's own text, so an edit rebuilds it on the next frame and nothing
-    /// stale survives a title change.
+    /// stale survives a title change. The cache is passed separately so a
+    /// borrowed clip can be read while the inspector edits the project.
     fn cached_post_copy(
-        &mut self,
+        cache: &mut PostCopyCache,
         clip: &Clip,
         platform: Platform,
     ) -> clipfarm_core::share::PostCopy {
@@ -4592,14 +4617,14 @@ impl ClipfarmApp {
             clip.caption.clone(),
             clip.hashtags.clone(),
         );
-        if let Some((cached_inputs, copy)) = self.copy_cache.get(&key) {
+        if let Some((cached_inputs, copy)) = cache.get(&key) {
             if *cached_inputs == inputs {
                 return copy.clone();
             }
         }
         let copy =
             clipfarm_core::share::compose(platform, &clip.title, &clip.caption, &clip.hashtags);
-        self.copy_cache.insert(key, (inputs, copy.clone()));
+        cache.insert(key, (inputs, copy.clone()));
         copy
     }
 
@@ -4620,7 +4645,7 @@ impl ClipfarmApp {
             );
             return;
         };
-        let copy = self.cached_post_copy(&clip, platform);
+        let copy = Self::cached_post_copy(&mut self.copy_cache, &clip, platform);
         let sidecar = export.path.with_extension("txt");
         // Same contract as `share --write`: a sidecar someone edited is reported,
         // never clobbered silently. Overwriting needs the CLI's --force.
