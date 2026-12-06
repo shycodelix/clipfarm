@@ -86,6 +86,7 @@ Every item below is exercised by CI on `main`: formatting, Clippy, workspace tes
 - `docs/BINARIES.md` explains the 20 MiB `.deb` weight floor as a loss detector — the bundled tools are ~90 MB on disk and no legitimate compression reaches a tenth of that — and the floor is changed in the workflow and its metadata pin together, never silently.
 - The inspector no longer clones the selected clip every frame: the clip is cached by clip id and the project's last save (`updated_at`), so a frame that only scrolls or draws pays no clone, while an edit or a save rebuilds it on the next frame.
 - `doctor` and the app's startup check run the five tool version probes in parallel (each was a sequential process spawn with a 10s timeout) and assemble the report in the same fixed row order as before.
+- Avante is a separately pinned native Rust dependency behind `clipfarm-avante`; deterministic adapter tests cover the engine boundary, while the app and CLI remain unchanged and do not link it.
 
 Verified in CI: formatting, Clippy, workspace tests on Linux and Windows, the FFmpeg pipeline, bundled-binary resolution, the synthetic profile, the profile comparison tool and the release-manifest generator. Re-check with `npm run verify` (or the CI run on the latest commit) before trusting this list.
 

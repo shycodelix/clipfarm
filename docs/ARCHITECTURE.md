@@ -1,8 +1,8 @@
 # Architecture
 
-clipfarm is three Rust crates and a set of external, replaceable tools. The engine is
-synchronous, the UI owns one background job at a time, and every long operation reports
-progress through a callback.
+clipfarm has three product crates plus an isolated native Avante adapter, alongside
+external, replaceable tools. The media engine is synchronous, the UI owns one background
+job at a time, and every long operation reports progress through a callback.
 
 ```
 ┌────────────────────────────── clipfarm-app (egui/eframe) ─────────────────────────────┐
@@ -80,6 +80,20 @@ Every action is also a row in the `⌘/Ctrl+K` palette (`palette::matches` filte
 so the UI has one entry point instead of a growing set of shortcuts. The clip
 inspector prints the post copy through `core::share`, so what `C` puts on the
 clipboard is exactly what `clipfarm share` prints and `--write` saves.
+
+## Avante adapter
+
+`clipfarm-avante` wraps the standalone `avante-engine` Rust crate at the immutable
+revision declared in the workspace manifest. Its Clipfarm-owned `Controls`, `Session`
+and `Snapshot` types keep upstream types behind a narrow native boundary. Linux and
+Windows workspace tests exercise deterministic stepping and the cartridge format.
+
+The adapter is not a dependency of `clipfarm-app` or `clipfarm-cli`; shipped binaries
+remain video-studio-only and do not include the engine, browser SDK, WASM artifacts or
+graphics runtime. The Avante repository remains the engine source of truth. Before
+linking Avante into a distributed Clipfarm binary, resolve the upstream license
+mismatch: the Rust crate manifest declares MIT while the SDK README describes the
+Rust crate as proprietary.
 
 ## Bundled binaries
 

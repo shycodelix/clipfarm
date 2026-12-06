@@ -1,0 +1,9 @@
+[package]
+name = "clipfarm-avante"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native adapter boundary for the standalone Avante Engine"
+
+[dependencies]
+avante-engine.workspace = true

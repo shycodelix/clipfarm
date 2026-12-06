@@ -1,0 +1,34 @@
+# Avante integration audit roadmap
+
+Clipfarm remains a native Rust/egui video studio. This roadmap keeps Avante optional and standalone; browser-only work such as SEO, React, WebGPU canvas hosting and virtual gamepads is out of scope unless the product direction changes.
+
+## Performance
+
+- [ ] `avante/crates/avante-engine/src/physics.rs` — benchmark collision and ray queries at representative entity counts before selecting a broad-phase structure.
+- [ ] `avante/crates/avante-engine/src/lib.rs` — measure allocations per fixed-step and reuse scratch storage only if profiling identifies it as a frame-budget cost.
+- [ ] `clipfarm/crates/clipfarm-avante/src/lib.rs` — add a reproducible native stepping benchmark and record baseline tick throughput without adding a runtime dependency.
+
+## UX & interaction
+
+- [ ] `clipfarm/crates/clipfarm-app/src/app.rs` — keep Avante out of the media workflow unless a concrete editing task needs a simulation preview; if approved, add an explicit entry and a reversible exit path.
+- [ ] `clipfarm/crates/clipfarm-app/src/theme.rs` — audit focus-ring and contrast behavior at the supported window sizes and both palettes using current screenshots.
+- [ ] `clipfarm/docs/ARCHITECTURE.md` — document the keyboard and cancellation contract before any engine session is ever hosted by the desktop UI.
+
+## Data & automation
+
+- [ ] `avante/crates/avante-engine/src/lib.rs` — define and validate a versioned `.avante.json` input schema separately from the current state-only cartridge serializer.
+- [ ] `avante/crates/avante-engine/tests/engine.rs` — add malformed, unsupported-version and oversized-cartridge cases before adding a loader.
+- [ ] `avante/packages/avante-engine-sdk/src/engine.js` — pin the JavaScript mirror's parity cases to the native cartridge and step fixtures.
+
+## SEO & accessibility
+
+- [ ] `clipfarm/crates/clipfarm-app/src/app.rs` — test the existing command palette and inspector announcements with keyboard-only navigation; SEO remains inapplicable to this desktop app.
+- [ ] `clipfarm/crates/clipfarm-app/src/theme.rs` — measure text and control contrast in dark and light palettes, including disabled and focused states.
+- [ ] `clipfarm/docs/ARCHITECTURE.md` — maintain accessible-name and reduced-motion requirements for every newly introduced native control.
+
+## Developer experience
+
+- [ ] `avante/.github/workflows/ci.yml` — add Windows native tests and Clippy after the current Linux/WASM gate is stable.
+- [ ] `avante/crates/avante-engine/Cargo.toml` and `avante/packages/avante-engine-sdk/README.md` — reconcile the MIT package metadata with the README's proprietary-license statement before distributing binaries.
+- [ ] `clipfarm/Cargo.toml` — advance the Avante git revision only with a reviewed API compatibility change and passing adapter tests.
+- [ ] `clipfarm/crates/clipfarm-avante/src/lib.rs` — add version-compatibility tests when Avante changes its cartridge or input contract.
