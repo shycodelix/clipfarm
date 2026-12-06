@@ -9,7 +9,9 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1"
-avante-engine = { version = "0.1.0", git = "https://github.com/shycodelix/avante", rev = "0c6fb355d5e2edf30bcdfc9e95c87336ef2e4602", default-features = false }
+# Pinned to an exact commit: `npm run avante:sync` stamps it into
+# avante.manifest.json and `npm run avante:verify` fails when the lock drifts.
+avante-engine = { version = "0.1.0", git = "https://github.com/shycodelix/avante", rev = "a89c8b60b263cbcce11ea38a23c8dcf33dff09a9", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }

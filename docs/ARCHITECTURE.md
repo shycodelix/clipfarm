@@ -85,8 +85,15 @@ clipboard is exactly what `clipfarm share` prints and `--write` saves.
 
 `clipfarm-avante` wraps the standalone `avante-engine` Rust crate at the immutable
 revision declared in the workspace manifest. Its Clipfarm-owned `Controls`, `Session`
-and `Snapshot` types keep upstream types behind a narrow native boundary. Linux and
-Windows workspace tests exercise deterministic stepping and the cartridge format.
+and `Snapshot` types keep upstream types behind a narrow native boundary, and the
+`CARTRIDGE_FORMAT` / `CARTRIDGE_VERSION` / `API_VERSION` constants name the contract
+that boundary guarantees. Linux and Windows workspace tests exercise deterministic
+stepping, the cartridge contract and a 1,000-step throughput baseline.
+
+That revision, the version `Cargo.lock` resolved and the adapter contract are stamped
+into `avante.manifest.json` by `npm run avante:sync`; `npm run avante:verify` (part of
+`verify:node` and therefore CI) fails when any of the three drifts. The script is
+offline and dependency-free, so a consumer can prove parity without network access.
 
 The adapter is not a dependency of `clipfarm-app` or `clipfarm-cli`; shipped binaries
 remain video-studio-only and do not include the engine, browser SDK, WASM artifacts or

@@ -192,10 +192,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "avante-engine"
 version = "0.1.0"
-source = "git+https://github.com/shycodelix/avante?rev=0c6fb355d5e2edf30bcdfc9e95c87336ef2e4602#0c6fb355d5e2edf30bcdfc9e95c87336ef2e4602"
-dependencies = [
- "wasm-bindgen",
-]
+source = "git+https://github.com/shycodelix/avante?rev=a89c8b60b263cbcce11ea38a23c8dcf33dff09a9#a89c8b60b263cbcce11ea38a23c8dcf33dff09a9"
 
 [[package]]
 name = "base64"
