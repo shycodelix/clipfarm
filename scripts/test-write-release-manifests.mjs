@@ -63,7 +63,18 @@ try {
   assert.match(cask, new RegExp(`sha256 "${armHash}"`));
   assert.match(cask, new RegExp(`sha256 "${intelHash}"`));
 
-  if (process.platform !== "win32") {
+  // The YAML and the cask are only parsed by Ruby. Asserting on `ruby` here
+  // made the whole node suite unrunnable on a runner without it, which is how a
+  // real failure elsewhere hides behind a missing interpreter. The files and
+  // their contents are asserted above; only the parse is conditional.
+  const rubyAvailable =
+    process.platform !== "win32" &&
+    spawnSync("ruby", ["--version"], { encoding: "utf8" }).status === 0;
+  if (process.platform !== "win32" && !rubyAvailable) {
+    console.log("skip: ruby is not installed, so the YAML and the cask were not parsed");
+  }
+
+  if (rubyAvailable) {
     const yaml = spawnSync(
       "ruby",
       [
@@ -110,4 +121,3 @@ try {
 function versionManifestPath(releaseDir) {
   return path.join(releaseDir, "winget", "shycodelix.clipfarm.yaml");
 }
-
