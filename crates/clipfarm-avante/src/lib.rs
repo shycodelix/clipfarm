@@ -7,6 +7,21 @@
 
 use avante_engine::{Input, World};
 
+/// Cartridge format name emitted by [`Session::cartridge_json`].
+///
+/// `scripts/sync-avante.mjs` publishes this value in `avante.manifest.json`, so the
+/// engine revision and the cartridge contract it was verified against travel together.
+pub const CARTRIDGE_FORMAT: &str = "avante.cartridge";
+
+/// Cartridge schema version this adapter reads and writes.
+pub const CARTRIDGE_VERSION: u32 = 1;
+
+/// Version of this adapter's own `Controls`/`Session`/`Snapshot` API.
+///
+/// Bump it when a Clipfarm-owned type or signature changes; the sync manifest
+/// records the value next to the engine revision it was tested with.
+pub const API_VERSION: &str = "clipfarm-avante/1";
+
 /// Controls for one simulation frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Controls {
@@ -120,7 +135,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{Controls, Session};
+    use super::{Controls, Session, API_VERSION, CARTRIDGE_FORMAT, CARTRIDGE_VERSION};
 
     #[test]
     fn seeded_sessions_replay_identical_native_frames() {
@@ -147,5 +162,70 @@ mod tests {
         assert!(left
             .cartridge_json()
             .contains("\"format\":\"avante.cartridge\""));
+    }
+
+    #[test]
+    fn the_cartridge_still_uses_the_declared_contract() {
+        let mut session = Session::new(7);
+        session.spawn_target([1.0, 1.5, -4.0], 0.4);
+        session.spawn_box([-2.0, 0.0, -8.0], [2.0, 3.0, -6.0]);
+        let cartridge = session.cartridge_json();
+
+        // The two constants are the contract the sync manifest publishes; if
+        // upstream renames the format or bumps the version, this fails before a
+        // consumer reads a cartridge it does not understand.
+        assert_eq!(CARTRIDGE_FORMAT, "avante.cartridge");
+        assert_eq!(CARTRIDGE_VERSION, 1);
+        assert!(cartridge.starts_with(&format!(
+            "{{\"format\":\"{CARTRIDGE_FORMAT}\",\"version\":{CARTRIDGE_VERSION}"
+        )));
+        assert!(cartridge.ends_with('}'));
+        assert!(API_VERSION.starts_with("clipfarm-avante/"));
+    }
+
+    #[test]
+    fn one_thousand_steps_stay_within_a_fixed_step_budget() {
+        // A reproducible throughput baseline, not a hard timing budget: the
+        // assertion is that every requested step runs, so a future engine bump
+        // that silently drops steps fails here instead of in a consumer.
+        let mut session = Session::new(0x5eed);
+        for index in 0..8 {
+            session.spawn_target([index as f32 - 4.0, 1.5, -12.0], 0.45);
+            session.spawn_box(
+                [index as f32 - 4.0, 0.0, -30.0],
+                [index as f32 - 3.0, 2.0, -29.0],
+            );
+        }
+        let controls = Controls {
+            forward: 1.0,
+            right: 0.5,
+            ..Controls::default()
+        };
+
+        let started = std::time::Instant::now();
+        let mut steps = 0u32;
+        for _ in 0..1_000 {
+            steps += session.advance(1.0 / 60.0, controls);
+        }
+        let elapsed = started.elapsed();
+        let achieved = session.snapshot().ticks;
+        let seconds = elapsed.as_secs_f64().max(f64::EPSILON);
+
+        // The engine runs a fixed timestep, so one 60 Hz frame may take more than
+        // one step. A thousand frames must never take fewer than a thousand.
+        assert!(
+            steps >= 1_000,
+            "1,000 frames advanced the world only {steps} steps"
+        );
+        assert_eq!(
+            u64::from(steps),
+            achieved,
+            "the tick counter must track the steps that ran"
+        );
+        println!(
+            "clipfarm-avante: {steps} steps over 1,000 frames in {elapsed:?} ({:.0} steps/s, {:.1} us/step)",
+            f64::from(steps) / seconds,
+            seconds * 1e6 / f64::from(steps)
+        );
     }
 }
