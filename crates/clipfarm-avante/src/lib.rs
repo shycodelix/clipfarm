@@ -184,8 +184,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::{
-        sector_ascii, sector_ascii_into, sector_shade, Controls, Session, API_VERSION, CARTRIDGE_FORMAT,
-        CARTRIDGE_VERSION, SECTOR_RAMP,
+        sector_ascii, sector_ascii_into, sector_shade, Controls, Session, API_VERSION,
+        CARTRIDGE_FORMAT, CARTRIDGE_VERSION, SECTOR_RAMP,
     };
 
     #[test]
@@ -199,7 +199,11 @@ mod tests {
         }
         assert!(map.ends_with('\n'), "the map ends with a line break");
         assert!(
-            lines.iter().collect::<std::collections::BTreeSet<_>>().len() > 1,
+            lines
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                > 1,
             "a sector is not flat"
         );
     }
@@ -219,9 +223,17 @@ mod tests {
         let pointer = map.as_ptr();
         sector_ascii_into(&mut map, 7, 0, 0, 12);
         assert_eq!(map, sector_ascii(7, 0, 0, 12), "reuse draws the same map");
-        assert_eq!(map.as_ptr(), pointer, "a buffer with room is not reallocated");
+        assert_eq!(
+            map.as_ptr(),
+            pointer,
+            "a buffer with room is not reallocated"
+        );
         sector_ascii_into(&mut map, 7, 0, 0, 6);
-        assert_eq!(map.lines().count(), 6, "the next draw replaces the map, not appends");
+        assert_eq!(
+            map.lines().count(),
+            6,
+            "the next draw replaces the map, not appends"
+        );
     }
 
     #[test]
