@@ -34,11 +34,22 @@ pub const SECTOR_RAMP: [char; 8] = [' ', '.', ':', '-', '=', '+', '*', '#'];
 /// sector can be checked here without a renderer, a browser or wasm: same seed,
 /// same digest, same hillside.
 pub fn sector_ascii(seed: u32, sx: i32, sy: i32, cells: u32) -> String {
+    let mut map = String::new();
+    sector_ascii_into(&mut map, seed, sx, sy, cells);
+    map
+}
+
+/// Draws one sector into an existing buffer, so a redraw loop does not allocate.
+///
+/// The buffer is cleared first, so each call replaces the map rather than
+/// appending to the previous one; a buffer with room is not reallocated.
+pub fn sector_ascii_into(map: &mut String, seed: u32, sx: i32, sy: i32, cells: u32) {
     let cells = cells.clamp(1, 64);
     let step = f64::from(SECTOR_M) / f64::from(cells);
     let origin_x = f64::from(sx * SECTOR_M);
     let origin_z = f64::from(sy * SECTOR_M);
-    let mut map = String::with_capacity((cells * (cells + 1)) as usize);
+    map.clear();
+    map.reserve((cells * (cells + 1)) as usize);
     for row in 0..cells {
         for column in 0..cells {
             let x = origin_x + (f64::from(column) + 0.5) * step;
@@ -47,7 +58,6 @@ pub fn sector_ascii(seed: u32, sx: i32, sy: i32, cells: u32) -> String {
         }
         map.push('\n');
     }
-    map
 }
 
 /// The shade for one height, in centimetres.
@@ -174,7 +184,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::{
-        sector_ascii, sector_shade, Controls, Session, API_VERSION, CARTRIDGE_FORMAT,
+        sector_ascii, sector_ascii_into, sector_shade, Controls, Session, API_VERSION, CARTRIDGE_FORMAT,
         CARTRIDGE_VERSION, SECTOR_RAMP,
     };
 
@@ -189,11 +199,7 @@ mod tests {
         }
         assert!(map.ends_with('\n'), "the map ends with a line break");
         assert!(
-            lines
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                > 1,
+            lines.iter().collect::<std::collections::BTreeSet<_>>().len() > 1,
             "a sector is not flat"
         );
     }
@@ -205,6 +211,17 @@ mod tests {
         // A request outside the range is clamped, not rejected and not a panic.
         assert_eq!(sector_ascii(7, 0, 0, 0).lines().count(), 1);
         assert_eq!(sector_ascii(7, 0, 0, 1_000).lines().count(), 64);
+    }
+
+    #[test]
+    fn an_existing_buffer_redraws_without_growing() {
+        let mut map = String::with_capacity(4096);
+        let pointer = map.as_ptr();
+        sector_ascii_into(&mut map, 7, 0, 0, 12);
+        assert_eq!(map, sector_ascii(7, 0, 0, 12), "reuse draws the same map");
+        assert_eq!(map.as_ptr(), pointer, "a buffer with room is not reallocated");
+        sector_ascii_into(&mut map, 7, 0, 0, 6);
+        assert_eq!(map.lines().count(), 6, "the next draw replaces the map, not appends");
     }
 
     #[test]

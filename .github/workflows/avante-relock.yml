@@ -51,6 +51,11 @@ jobs:
       - name: Verify the pin, the lock and the manifest agree
         run: npm run avante:verify
 
+      # A relock that lands an adapter which no longer compiles is worse than no
+      # relock: the pin looks current and the build is broken at the new rev.
+      - name: Test the adapter at the new pin
+        run: cargo test -p clipfarm-avante --locked
+
       - name: Commit what the verify accepted
         env:
           REV: ${{ inputs.revision }}
