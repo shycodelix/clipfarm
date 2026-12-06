@@ -4,8 +4,8 @@ name: avante relock
 # revision Cargo.lock resolved, and avante.manifest.json, which the release
 # scripts bake. Editing the lock by hand is how a pin and its lock drift apart,
 # so this job moves all three and commits only when `avante:verify` agrees.
-#
-on:  workflow_dispatch:
+on:
+  workflow_dispatch:
     inputs:
       revision:
         description: Full 40-character commit SHA of shycodelix/avante
