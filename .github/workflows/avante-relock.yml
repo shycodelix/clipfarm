@@ -1,0 +1,60 @@
+name: avante-relock
+
+# Move the avante-engine git pin, let cargo resolve the lock and let the
+# repository's own script bake avante.manifest.json, so a pin bump is produced
+# by the toolchain instead of by hand. The three files land in one commit.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full 40-character lowercase revision of shycodelix/avante
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  relock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Move the pin
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          if ! printf '%s' "$REVISION" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "revision must be a full lowercase sha" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os, re
+          rev = os.environ["REVISION"]
+          text = open("Cargo.toml", encoding="utf-8").read()
+          text, count = re.subn(
+              r'(avante-engine\s*=\s*\{[^}]*rev\s*=\s*")[0-9a-f]{40}',
+              lambda match: match.group(1) + rev,
+              text,
+          )
+          if count != 1:
+              raise SystemExit(f"expected one avante-engine pin, found {count}")
+          open("Cargo.toml", "w", encoding="utf-8").write(text)
+          PY
+      - name: Resolve the lock
+        run: cargo update -p avante-engine
+      - name: Bake the manifest
+        run: node scripts/sync-avante.mjs
+      - name: Commit the pin
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          git config user.name "avante-sync"
+          git config user.email "avante-sync@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock avante.manifest.json
+          if git diff --cached --quiet; then
+            echo "already pinned"
+            exit 0
+          fi
+          git commit -m "chore(engine): pin avante engine @ ${REVISION:0:7}"
+          git push
