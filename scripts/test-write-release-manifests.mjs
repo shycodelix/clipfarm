@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -71,7 +71,13 @@ try {
     process.platform !== "win32" &&
     spawnSync("ruby", ["--version"], { encoding: "utf8" }).status === 0;
   if (process.platform !== "win32" && !rubyAvailable) {
-    console.log("skip: ruby is not installed, so the YAML and the cask were not parsed");
+    // stdout is easy to lose in a CI log; the job summary is where a skipped
+    // assertion gets seen, so it is written there too when GitHub provides it.
+    const note = "skip: ruby is not installed, so the YAML and the cask were not parsed";
+    console.log(note);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, `- ${note}\n`);
+    }
   }
 
   if (rubyAvailable) {
