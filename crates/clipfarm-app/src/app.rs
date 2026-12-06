@@ -206,7 +206,7 @@ pub struct ClipfarmApp {
     /// text fields need `&mut` into `project.clips` while the same frame reads
     /// the clip; keeping the last one means a frame that only scrolls or draws
     /// pays for no clone at all. A save bumps `updated_at`, which invalidates it.
-    inspector_clip: Option<Clip>,
+    inspector_clip: Option<std::sync::Arc<Clip>>,
     inspector_key: Option<(Uuid, chrono::DateTime<chrono::Utc>)>,
     /// Thumbnail decode workers. Each decodes one batch of
     /// [`THUMBNAILS_PER_FRAME`] images and hands the pixels back; the UI thread
@@ -2381,15 +2381,20 @@ impl ClipfarmApp {
                                 .project
                                 .as_ref()
                                 .and_then(|project| project.clips.get(self.selected))
-                                .cloned();
+                                .cloned()
+                                .map(std::sync::Arc::new);
                             self.inspector_key = next_key;
                         }
-                        let Some(clip) = self.inspector_clip.as_ref() else {
+                        let Some(clip) = self.inspector_clip.clone() else {
                             return;
                         };
                         // One composition per clip and platform, reused across
                         // frames and shared by the copy button and the palette.
-                        let copy = Self::cached_post_copy(&mut self.copy_cache, clip, platform);
+                        let copy = Self::cached_post_copy(
+                            &mut self.copy_cache,
+                            clip.as_ref(),
+                            platform,
+                        );
                         if allow_reorder {
                             ui.horizontal(|ui| {
                                 if ui

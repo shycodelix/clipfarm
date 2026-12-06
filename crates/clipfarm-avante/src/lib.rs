@@ -126,7 +126,10 @@ mod tests {
     fn seeded_sessions_replay_identical_native_frames() {
         let mut left = Session::new(0x4a17);
         let mut right = Session::new(0x4a17);
-        assert_eq!(left.spawn_target([0.0, 1.5, -20.0], 0.45), right.spawn_target([0.0, 1.5, -20.0], 0.45));
+        assert_eq!(
+            left.spawn_target([0.0, 1.5, -20.0], 0.45),
+            right.spawn_target([0.0, 1.5, -20.0], 0.45)
+        );
         let controls = Controls {
             forward: 1.0,
             right: 0.25,
@@ -141,6 +144,8 @@ mod tests {
         assert_eq!(left.snapshot(), right.snapshot());
         assert!(left.snapshot().ticks > 0);
         assert!(left.snapshot().distance > 0.0);
-        assert!(left.cartridge_json().contains("\"format\":\"avante.cartridge\""));
+        assert!(left
+            .cartridge_json()
+            .contains("\"format\":\"avante.cartridge\""));
     }
 }
