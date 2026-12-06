@@ -189,7 +189,11 @@ mod tests {
         }
         assert!(map.ends_with('\n'), "the map ends with a line break");
         assert!(
-            lines.iter().collect::<std::collections::BTreeSet<_>>().len() > 1,
+            lines
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                > 1,
             "a sector is not flat"
         );
     }
