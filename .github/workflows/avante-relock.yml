@@ -1,1 +1,80 @@
-PLACEHOLDER_WF
+name: avante relock
+
+# Moving the engine pin touches three files here: the git rev in Cargo.toml, the
+# revision Cargo.lock resolved, and avante.manifest.json, which the release
+# scripts bake. Editing the lock by hand is how a pin and its lock drift apart,
+# so this job moves all three and commits only when `avante:verify` agrees.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full 40-character commit SHA of shycodelix/avante
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  relock:
+    name: pin, relock, stamp, verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Pin the revision in Cargo.toml
+        env:
+          REV: ${{ inputs.revision }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const rev = process.env.REV || "";
+            if (!/^[0-9a-f]{40}$/.test(rev)) {
+              console.error("revision must be a full 40-character SHA, got " + rev);
+              process.exit(1);
+            }
+            const toml = fs.readFileSync("Cargo.toml", "utf8");
+            const pin = /(avante-engine[^\n]*rev = ")[0-9a-f]{40}(")/;
+            if (!pin.test(toml)) {
+              console.error("Cargo.toml has no avante-engine git rev to move");
+              process.exit(1);
+            }
+            fs.writeFileSync("Cargo.toml", toml.replace(pin, "$1" + rev + "$2"));
+            console.log("Cargo.toml now pins " + rev);
+          '
+
+      - name: Relock the dependency
+        run: cargo update -p avante-engine
+
+      - name: Stamp avante.manifest.json
+        run: node scripts/sync-avante.mjs
+
+      - name: Verify the pin, the lock and the manifest agree
+        run: npm run avante:verify
+
+      - name: Commit what the verify accepted
+        env:
+          REV: ${{ inputs.revision }}
+        run: |
+          if git diff --quiet; then
+            # Nothing moved. That is only good news if the lock already names the
+            # requested revision; a lock left at another rev would otherwise be
+            # reported as "nothing to commit" and the pin would be a lie.
+            LOCKED=$(node -e '
+              const fs = require("fs");
+              const text = fs.readFileSync("Cargo.lock", "utf8");
+              const block = /name = "avante-engine"[\s\S]*?\n\n/.exec(text);
+              const rev = block && /rev=([0-9a-f]{40})/.exec(block[0]);
+              process.stdout.write(rev ? rev[1] : "");
+            ')
+            if [ "$LOCKED" != "$REV" ]; then
+              echo "::error::Cargo.toml pins ${REV:0:7} but Cargo.lock resolved ${LOCKED:0:7:-}; relock by hand"
+              exit 1
+            fi
+            echo "already pinned at $REV and the lock agrees; nothing to commit"
+            exit 0
+          fi
+          git config user.name "avante-sync"
+          git config user.email "avante-sync@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock avante.manifest.json
+          git commit -m "chore(engine): pin avante engine @ ${REV:0:7}"
+          git push origin HEAD:main
