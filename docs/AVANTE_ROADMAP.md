@@ -4,7 +4,7 @@ Clipfarm remains a native Rust/egui video studio. This roadmap keeps Avante opti
 
 ## Performance
 
-- [ ] `avante/crates/avante-engine/src/physics.rs` — benchmark collision and ray queries at representative entity counts before selecting a broad-phase structure.
+- [x] `avante/crates/avante-engine/src/physics.rs` — added a native benchmark for ray misses and body collision steps at 16, 128, 1,024 and 4,096 shapes per kind; keep broad-phase selection data-driven.
 - [ ] `avante/crates/avante-engine/src/lib.rs` — measure allocations per fixed-step and reuse scratch storage only if profiling identifies it as a frame-budget cost.
 - [ ] `clipfarm/crates/clipfarm-avante/src/lib.rs` — add a reproducible native stepping benchmark and record baseline tick throughput without adding a runtime dependency.
 
