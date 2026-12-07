@@ -19,6 +19,7 @@ Clipfarm remains a native Rust/egui video studio. This roadmap keeps Avante opti
 - [ ] `avante/crates/avante-engine/src/lib.rs` — define and validate a versioned `.avante.json` input schema separately from the current state-only cartridge serializer.
 - [ ] `avante/crates/avante-engine/tests/engine.rs` — add malformed, unsupported-version and oversized-cartridge cases before adding a loader.
 - [ ] `avante/packages/avante-engine-sdk/src/engine.js` — pin the JavaScript mirror's parity cases to the native cartridge and step fixtures.
+- [x] `clipfarm/.github/workflows/avante-relock.yml` — relock on a schedule to the newest engine revision whose `Avante Engine` run passed, resolved from the public API by `clipfarm/scripts/engine-revision.mjs`, so the pin moves without a credential in another repository. (A manual run still takes an explicit revision.)
 
 ## SEO & accessibility
 

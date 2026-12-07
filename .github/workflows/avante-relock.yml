@@ -4,26 +4,63 @@ name: avante relock
 # revision Cargo.lock resolved, and avante.manifest.json, which the release
 # scripts bake. Editing the lock by hand is how a pin and its lock drift apart,
 # so this job moves all three and commits only when `avante:verify` agrees.
+#
+# A manual run takes an explicit revision. The scheduled run resolves the newest
+# revision whose `Avante Engine` workflow already passed on master, so the pin
+# moves without a person and without a credential in another repository.
 on:
   workflow_dispatch:
     inputs:
       revision:
-        description: Full 40-character commit SHA of shycodelix/avante
-        required: true
+        description: Full 40-character commit SHA of shycodelix/avante (empty reads the newest green one)
+        required: false
+        type: string
+  schedule:
+    # After the engine's own nightly build, so this run relocks to the revision
+    # that build verified instead of racing it.
+    - cron: "47 5 * * *"
 
 permissions:
   contents: write
 
+# Two relocks at once would resolve the same dependency twice and one of them
+# would push a lock the other never saw, so a new run waits.
+concurrency:
+  group: avante-relock
+  cancel-in-progress: false
+
 jobs:
   relock:
-    name: pin, relock, stamp, verify
+    name: resolve, pin, relock, stamp, verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # One step answers "which revision", so the steps below read a single
+      # value whether it came from a person or from the engine's own CI.
+      - name: Resolve the revision
+        id: resolved
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.revision }}
+        run: |
+          if [ -n "$REQUESTED" ]; then
+            if ! printf '%s' "$REQUESTED" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "::error::revision must be a full lowercase 40-character sha, got '$REQUESTED'"
+              exit 1
+            fi
+            echo "revision=$REQUESTED" >> "$GITHUB_OUTPUT"
+            echo "Requested revision: $REQUESTED"
+            exit 0
+          fi
+          node scripts/engine-revision.mjs
 
       - name: Pin the revision in Cargo.toml
         env:
-          REV: ${{ inputs.revision }}
+          REV: ${{ steps.resolved.outputs.revision }}
         run: |
           node -e '
             const fs = require("fs");
@@ -58,12 +95,12 @@ jobs:
 
       - name: Commit what the verify accepted
         env:
-          REV: ${{ inputs.revision }}
+          REV: ${{ steps.resolved.outputs.revision }}
         run: |
           if git diff --quiet; then
-            # Nothing moved. That is only good news if the lock already names the
-            # requested revision; a lock left at another rev would otherwise be
-            # reported as "nothing to commit" and the pin would be a lie.
+            # Nothing moved. That is only good news if the lock already names
+            # the resolved revision; a lock left at another rev would otherwise
+            # be reported as "nothing to commit" and the pin would be a lie.
             LOCKED=$(node -e '
               const fs = require("fs");
               const text = fs.readFileSync("Cargo.lock", "utf8");
@@ -83,3 +120,12 @@ jobs:
           git add Cargo.toml Cargo.lock avante.manifest.json
           git commit -m "chore(engine): pin avante engine @ ${REV:0:7}"
           git push origin HEAD:main
+
+      - name: Summarize the relock
+        if: always()
+        env:
+          REV: ${{ steps.resolved.outputs.revision }}
+        run: |
+          echo "## Avante Engine relock" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Resolved: \`${REV:-none}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Cargo.toml: \`$(node -e 'const t=require("fs").readFileSync("Cargo.toml","utf8");const m=/avante-engine[^\n]*rev = "([0-9a-f]{40})"/.exec(t);process.stdout.write(m?m[1]:"none")')\`" >> "$GITHUB_STEP_SUMMARY"
