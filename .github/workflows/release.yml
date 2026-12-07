@@ -560,6 +560,39 @@ jobs:
           cd release-assets
           find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 
+      # An installer is only as new as the engine it was built against, and the
+      # release tag alone does not say which one that is: this writes the
+      # provenance next to the artifacts, so an installed clipfarm can be
+      # compared with a pin without guessing from the date.
+      - name: Record the engine the installers were built against
+        env:
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const engine = JSON.parse(fs.readFileSync("avante.manifest.json", "utf8")).engine;
+            const tagged = String(process.env.GITHUB_REF || "").startsWith("refs/tags/");
+            const version = (tagged ? process.env.GITHUB_REF_NAME : process.env.RELEASE_VERSION_INPUT || "").replace(/^v/, "");
+            if (!/^[0-9]+\.[0-9]+\.[0-9]+/.test(version)) {
+              console.error("no release version to record: " + JSON.stringify(version));
+              process.exit(1);
+            }
+            fs.writeFileSync(
+              "release-assets/RELEASE.json",
+              JSON.stringify(
+                {
+                  package: "shycodelix.clipfarm",
+                  version,
+                  commit: process.env.GITHUB_SHA,
+                  engine: { version: engine.version, revision: engine.revision, source: engine.source },
+                },
+                null,
+                2,
+              ) + "\n",
+            );
+            console.log("RELEASE.json records engine " + engine.revision);
+          '
+
       - name: Attest release assets
         uses: actions/attest-build-provenance@v2
         with:

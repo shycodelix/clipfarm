@@ -236,7 +236,24 @@ assert.ok(
   `the WinGet installer manifest does not name the release artifact ${artifact}`,
 );
 
+// An installer is only as new as the engine it was built against, and neither
+// the tag nor the file name says which one that is. Every release writes that
+// down beside the artifacts, from the same manifest the build pins — so a
+// downloaded installer can be traced to a revision instead of a date.
+assert.ok(
+  workflowText.includes("release-assets/RELEASE.json"),
+  `${workflow} no longer records the engine its installers were built against`,
+);
+assert.ok(
+  workflowText.includes('readFileSync("avante.manifest.json", "utf8")'),
+  `${workflow}'s provenance does not read the manifest the build pins`,
+);
+assert.ok(
+  workflowText.includes("engine: { version: engine.version, revision: engine.revision, source: engine.source }"),
+  `${workflow}'s provenance does not name the engine revision it carries`,
+);
+
 console.log(
   `  installers · ${local.length} .deb depends · ${category} · macOS ${floor} · ` +
-    `${path.relative(root, licensePath)} · winget v${tag}`,
+    `${path.relative(root, licensePath)} · winget v${tag} · engine in RELEASE.json`,
 );
