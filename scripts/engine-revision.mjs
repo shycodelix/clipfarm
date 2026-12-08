@@ -93,6 +93,7 @@ if (isMain) {
           "",
           `- Revision: \`${run.head_sha}\``,
           `- Engine run: [#${run.run_number}](${run.html_url})`,
+          `- Run started: ${run.run_started_at ?? "unknown"}`,
           "",
         ].join("\n"),
       );
@@ -104,6 +105,11 @@ if (isMain) {
   const output = process.env.GITHUB_OUTPUT;
   if (output) {
     const { appendFileSync } = await import("node:fs");
-    appendFileSync(output, `revision=${run.head_sha}\n`);
+    // The run that justified the pin travels with it, so a later summary can
+    // show which green run a revision answers to without re-querying the API.
+    appendFileSync(
+      output,
+      `revision=${run.head_sha}\nrun_url=${run.html_url ?? ""}\nrun_started_at=${run.run_started_at ?? ""}\n`,
+    );
   }
 }
