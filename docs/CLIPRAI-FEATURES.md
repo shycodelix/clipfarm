@@ -51,6 +51,12 @@ column above points at where each stage now canonically lives.
 
 ## The clean-room pipeline (ours, from the capability list)
 
+The stages that turn these capabilities into one automated edit are specified
+in `docs/EDIT-PLAN-v1.md` + `docs/edit-plan-v1.schema.json`: a `StyleProfile`
+and a declarative `edit-plan-v1` document whose vocabulary **is** the engine's
+(scorer terms, `snapToCut`, `caption_lines`, `reframeCrops` presets, `mapPool`),
+so analyse → plan → patch → render never disagree.
+
 ```
 ingest (file | search | link)
   → window select (bounded, e.g. 20 min)
