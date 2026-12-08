@@ -34,15 +34,16 @@ const ADAPTER_CRATE = "clipfarm-avante";
 /**
  * What has to happen to make `current` into `target`, as copy-pasteable lines.
  *
- * The commands depend only on where the revision lives, so they are derived
- * rather than remembered: the workspace pin in `Cargo.toml`, the lock's own
- * `source` line (which `cargo` rewrites and no one edits by hand), and the
- * manifest that stamps both.
+ * A drift report that only says "70 commits behind" tells an operator the size
+ * of the problem and not the fix. The commands depend only on where the
+ * revision lives, so they are derived rather than remembered: the workspace pin
+ * in `Cargo.toml`, the lock's own `source` line (which `cargo` rewrites and no
+ * one edits by hand), and the manifest that stamps both.
  *
- * @param {{current: string, target: string, toml?: string, lock?: string, manifest?: string}} state
+ * @param {{current: string, target: string, toml: string, lock: string, manifest: string}} state
  * @returns {string[]}
  */
-export function pinCommands({ current, target, toml = "Cargo.toml", lock = "Cargo.lock" }) {
+export function pinCommands({ current, target, toml = "Cargo.toml", lock = "Cargo.lock", manifest = MANIFEST_NAME }) {
   return [
     `sed -i 's/rev = "${current}"/rev = "${target}"/' ${toml}`,
     `sed -i 's|rev=${current}#${current}|rev=${target}#${target}|' ${lock}`,
@@ -267,10 +268,10 @@ async function main(argv) {
   }
 
   try {
-    // Printing is a read-only rehearsal: nothing is written, so drift is
-    // reported the same way `--verify` reports it.
     const { status, manifest } = await sync({
       root,
+      // Printing is a read-only rehearsal: nothing is written, so the drift is
+      // reported the same way `--verify` reports it.
       verify: verify || printCommands,
       log: (line) => console.log(line),
     });
@@ -286,6 +287,9 @@ async function main(argv) {
         for (const command of pinCommands({
           current: pinned.rev,
           target: manifest.engine.revision,
+          toml: "Cargo.toml",
+          lock: "Cargo.lock",
+          manifest: MANIFEST_NAME,
         })) {
           console.log(`  ${command}`);
         }

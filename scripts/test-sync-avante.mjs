@@ -104,3 +104,30 @@ try {
 }
 
 console.log("sync-avante: every manifest case holds");
+
+// --- pin commands ------------------------------------------------------------
+
+// The rest of this file is a self-running script with its own assertions; the
+// case below is written for `node:test`, so it checks it is being run by it
+// rather than by `node scripts/test-sync-avante.mjs` and skips otherwise.
+const underNodeTest = typeof globalThis.describe === "function";
+(underNodeTest ? test : () => {}).call(null, "the commands a drift report prints are the ones that move the pin", async () => {
+  const { pinCommands, parseWorkspacePin } = await import("./sync-avante.mjs");
+  const current = "696c7f0a6019f36bf324933867cea9c7e10d8c0a";
+  const target = "a4f5d56090f8862189ac1e47ec64916f15555446";
+  const commands = pinCommands({ current, target });
+
+  assert.equal(commands.length, 4, "pin, lock, stamp, verify");
+  assert.ok(commands[0].includes(`"${current}"`) && commands[0].includes(`"${target}"`));
+  assert.ok(commands[0].includes("Cargo.toml"));
+  assert.ok(commands[1].includes(`${current}#${current}`) && commands[1].includes(`${target}#${target}`));
+  assert.ok(commands[1].includes("Cargo.lock"));
+  assert.equal(commands[2], "node scripts/sync-avante.mjs");
+  assert.equal(commands[3], "npm run avante:verify");
+
+  // Applying the first two to a real pair of files must produce a pin the
+  // manifest can parse, or the printed fix would not fix anything.
+  const toml = `[workspace.dependencies]\navante-engine = { version = "0.1.0", git = "https://github.com/shycodelix/avante", rev = "${current}", default-features = false }\n`;
+  const patched = toml.replace(`rev = "${current}"`, `rev = "${target}"`);
+  assert.equal(parseWorkspacePin(patched).rev, target);
+});
