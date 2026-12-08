@@ -5,7 +5,7 @@ Clipfarm remains a native Rust/egui video studio. This roadmap keeps Avante opti
 ## Performance
 
 - [x] `avante/crates/avante-engine/src/physics.rs` — added a native benchmark for ray misses and body collision steps at 16, 128, 1,024 and 4,096 shapes per kind; keep broad-phase selection data-driven.
-- [ ] `avante/crates/avante-engine/src/lib.rs` — measure allocations per fixed-step and reuse scratch storage only if profiling identifies it as a frame-budget cost.
+- [x] `avante/crates/avante-engine/src/lib.rs` — measure allocations per fixed-step and reuse scratch storage only if profiling identifies it as a frame-budget cost. (Measured by a counting global allocator in `crates/avante-engine/tests/allocations.rs`: a settled step allocates zero times over 1 000 steps, walk and drive alike. The only allocation is the broadphase taking a grid cell it has not indexed yet, so scratch storage would buy a frame nothing. The test fails if a step ever starts allocating per frame.)
 - [x] `clipfarm/crates/clipfarm-avante/src/lib.rs` — added a reproducible native stepping benchmark and record baseline tick throughput without adding a runtime dependency. (`one_thousand_steps_stay_within_a_fixed_step_budget`, run with `--nocapture` for the rate.)
 
 ## UX & interaction
@@ -29,8 +29,8 @@ Clipfarm remains a native Rust/egui video studio. This roadmap keeps Avante opti
 
 ## Developer experience
 
-- [ ] `avante/.github/workflows/ci.yml` — add Windows native tests and Clippy after the current Linux/WASM gate is stable.
+- [x] `avante/.github/workflows/ci.yml` — add Windows native tests and Clippy after the current Linux/WASM gate is stable. (The `windows` job runs `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` on `windows-latest`; its first run on `8e2a5a0` was green, so the four lints it would have denied were fixed rather than allowed.)
 - [ ] `avante/crates/avante-engine/Cargo.toml` and `avante/packages/avante-engine-sdk/README.md` — reconcile the MIT package metadata with the README's proprietary-license statement before distributing binaries.
-- [x] `clipfarm/Cargo.toml` — advance the Avante git revision only with a reviewed API compatibility change and passing adapter tests. (Now pinned to `a89c8b60b263cbcce11ea38a23c8dcf33dff09a9`, upstream HEAD: ground-only jump fix plus the native query benchmarks; the adapter API was unchanged.)
+- [x] `clipfarm/Cargo.toml` — advance the Avante git revision only with a reviewed API compatibility change and passing adapter tests. (Now pinned to `55bb2794c1ebd0dd9887a6641750b3c58123cee0`, upstream HEAD: the Windows/Clippy gate, four lint fixes and the allocation measurement; the adapter API was unchanged.)
 - [x] `clipfarm/crates/clipfarm-avante/src/lib.rs` — add version-compatibility tests when Avante changes its cartridge or input contract. (`the_cartridge_still_uses_the_declared_contract` pins the format, version and adapter API published in `avante.manifest.json`.)
 - [x] `clipfarm/scripts/sync-avante.mjs` — stamp the pinned engine version, resolved commit and adapter contract into `avante.manifest.json`, with `--verify` wired into `verify:node` so CI fails on drift.
