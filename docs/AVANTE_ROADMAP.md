@@ -18,7 +18,7 @@ Clipfarm remains a native Rust/egui video studio. This roadmap keeps Avante opti
 
 - [ ] `avante/crates/avante-engine/src/lib.rs` — define and validate a versioned `.avante.json` input schema separately from the current state-only cartridge serializer.
 - [ ] `avante/crates/avante-engine/tests/engine.rs` — add malformed, unsupported-version and oversized-cartridge cases before adding a loader.
-- [ ] `avante/packages/avante-engine-sdk/src/engine.js` — pin the JavaScript mirror's parity cases to the native cartridge and step fixtures.
+- [x] `avante/packages/avante-engine-sdk/src/engine.js` — pin the JavaScript mirror's parity cases to the native cartridge and step fixtures. (`crates/avante-engine/tests/fixtures/engine-golden.json` records one scripted world — a walk, three shots, a jump, a landing, a throttle lap and a reverse — and both `tests/engine_golden.rs` and `scripts/test-engine-golden.mjs` replay it. Writing it found the mirror turning the car's heading after the slip scrub where `Vehicle::step` turns it before; a steering lap now ends on the module's numbers, not a few centimetres away.)
 - [x] `clipfarm/.github/workflows/avante-relock.yml` — relock on a schedule to the newest engine revision whose `Avante Engine` run passed, resolved from the public API by `clipfarm/scripts/engine-revision.mjs`, so the pin moves without a credential in another repository. (A manual run still takes an explicit revision.)
 
 ## SEO & accessibility
@@ -31,6 +31,6 @@ Clipfarm remains a native Rust/egui video studio. This roadmap keeps Avante opti
 
 - [x] `avante/.github/workflows/ci.yml` — add Windows native tests and Clippy after the current Linux/WASM gate is stable. (The `windows` job runs `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` on `windows-latest`; its first run on `8e2a5a0` was green, so the four lints it would have denied were fixed rather than allowed.)
 - [ ] `avante/crates/avante-engine/Cargo.toml` and `avante/packages/avante-engine-sdk/README.md` — reconcile the MIT package metadata with the README's proprietary-license statement before distributing binaries.
-- [x] `clipfarm/Cargo.toml` — advance the Avante git revision only with a reviewed API compatibility change and passing adapter tests. (Now pinned to `55bb2794c1ebd0dd9887a6641750b3c58123cee0`, upstream HEAD: the Windows/Clippy gate, four lint fixes and the allocation measurement; the adapter API was unchanged.)
+- [x] `clipfarm/Cargo.toml` — advance the Avante git revision only with a reviewed API compatibility change and passing adapter tests. (Now pinned to `03dee8a9e8f05894e1e17cf09590442d04c8dccd`, upstream HEAD: the JavaScript mirror's shared step fixture, the harder-to-flake media bench gate and the rebuild; the adapter API was unchanged.)
 - [x] `clipfarm/crates/clipfarm-avante/src/lib.rs` — add version-compatibility tests when Avante changes its cartridge or input contract. (`the_cartridge_still_uses_the_declared_contract` pins the format, version and adapter API published in `avante.manifest.json`.)
 - [x] `clipfarm/scripts/sync-avante.mjs` — stamp the pinned engine version, resolved commit and adapter contract into `avante.manifest.json`, with `--verify` wired into `verify:node` so CI fails on drift.
