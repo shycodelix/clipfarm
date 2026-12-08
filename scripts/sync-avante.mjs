@@ -12,9 +12,10 @@
    still proves that the manifest matches the tree it is about to build.
 
    Usage:
-     node scripts/sync-avante.mjs            # write avante.manifest.json
-     node scripts/sync-avante.mjs --verify   # fail (exit 1) when it drifts
-     node scripts/sync-avante.mjs --root DIR # operate on a fixture tree
+     node scripts/sync-avante.mjs                   # write avante.manifest.json
+     node scripts/sync-avante.mjs --verify          # fail (exit 1) when it drifts
+     node scripts/sync-avante.mjs --root DIR        # operate on a fixture tree
+     node scripts/sync-avante.mjs --print-commands  # the pin commands to run
    --------------------------------------------------------------------------- */
 
 import { createHash } from "node:crypto";
@@ -29,6 +30,27 @@ export const MANIFEST_NAME = "avante.manifest.json";
 
 const ENGINE_NAME = "avante-engine";
 const ADAPTER_CRATE = "clipfarm-avante";
+
+/**
+ * What has to happen to make `current` into `target`, as copy-pasteable lines.
+ *
+ * A drift report that only says "70 commits behind" tells an operator the size
+ * of the problem and not the fix. The commands depend only on where the
+ * revision lives, so they are derived rather than remembered: the workspace pin
+ * in `Cargo.toml`, the lock's own `source` line (which `cargo` rewrites and no
+ * one edits by hand), and the manifest that stamps both.
+ *
+ * @param {{current: string, target: string, toml: string, lock: string, manifest: string}} state
+ * @returns {string[]}
+ */
+export function pinCommands({ current, target, toml = "Cargo.toml", lock = "Cargo.lock", manifest = MANIFEST_NAME }) {
+  return [
+    `sed -i 's/rev = "${current}"/rev = "${target}"/' ${toml}`,
+    `sed -i 's|rev=${current}#${current}|rev=${target}#${target}|' ${lock}`,
+    "node scripts/sync-avante.mjs",
+    "npm run avante:verify",
+  ];
+}
 
 /**
  * Reads the workspace-level Avante pin out of Cargo.toml.
@@ -232,12 +254,13 @@ export async function sync({ root, verify, log = () => {} }) {
 
 async function main(argv) {
   const verify = argv.includes("--verify");
+  const printCommands = argv.includes("--print-commands");
   const rootIndex = argv.indexOf("--root");
   const root =
     rootIndex === -1
       ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
       : path.resolve(argv[rootIndex + 1] ?? ".");
-  const known = new Set(["--verify", "--root"]);
+  const known = new Set(["--verify", "--root", "--print-commands"]);
   const bare = argv.filter((value, index) => !known.has(value) && argv[index - 1] !== "--root");
   if (bare.length > 0) {
     console.error(`unknown argument: ${bare[0]}`);
@@ -245,7 +268,34 @@ async function main(argv) {
   }
 
   try {
-    const { status } = await sync({ root, verify, log: (line) => console.log(line) });
+    const { status, manifest } = await sync({
+      root,
+      // Printing is a read-only rehearsal: nothing is written, so the drift is
+      // reported the same way `--verify` reports it.
+      verify: verify || printCommands,
+      log: (line) => console.log(line),
+    });
+    if (printCommands) {
+      let pinned = null;
+      try {
+        pinned = parseWorkspacePin(await readFile(path.join(root, "Cargo.toml"), "utf8"));
+      } catch {
+        // No workspace pin to move; the drift report above is all there is.
+      }
+      if (pinned && status !== "current") {
+        console.log("\nto move the pin:");
+        for (const command of pinCommands({
+          current: pinned.rev,
+          target: manifest.engine.revision,
+          toml: "Cargo.toml",
+          lock: "Cargo.lock",
+          manifest: MANIFEST_NAME,
+        })) {
+          console.log(`  ${command}`);
+        }
+      }
+      return 0;
+    }
     return verify && status !== "current" ? 1 : 0;
   } catch (error) {
     console.error(`avante sync: ${error.message}`);
