@@ -3,9 +3,9 @@
   "engine": {
     "name": "avante-engine",
     "version": "0.1.0",
-    "revision": "a2187c2ab1589773798c6e6615f61127acb80182",
+    "revision": "55bb2794c1ebd0dd9887a6641750b3c58123cee0",
     "source": "https://github.com/shycodelix/avante",
-    "resolved": "git+https://github.com/shycodelix/avante?rev=a2187c2ab1589773798c6e6615f61127acb80182#a2187c2ab1589773798c6e6615f61127acb80182"
+    "resolved": "git+https://github.com/shycodelix/avante?rev=55bb2794c1ebd0dd9887a6641750b3c58123cee0#55bb2794c1ebd0dd9887a6641750b3c58123cee0"
   },
   "adapter": {
     "crate": "clipfarm-avante",
@@ -16,5 +16,5 @@
       "version": 1
     }
   },
-  "digest": "sha256:60eb7e5a39d1314677615a14a2134d2b5d9c54fe36199d6767119e1455a203ba"
+  "digest": "sha256:577a07f5d7883086528d216a0e30dd7f862d8144989014aa32a53cdfcd61d067"
 }
