@@ -353,6 +353,7 @@ pub fn spinner(ui: &mut Ui, p: &Palette, reduced_motion: bool) {
 #[cfg(test)]
 mod contrast_tests {
     use super::{Color32, DARK, LIGHT};
+    use egui::Context;
 
     fn luminance(color: Color32) -> f64 {
         fn linear(channel: u8) -> f64 {
@@ -419,5 +420,35 @@ mod contrast_tests {
     fn reduced_motion_removes_the_animation_time() {
         assert_eq!(super::animation_time(false), super::MOTION_UI_SECONDS);
         assert_eq!(super::animation_time(true), super::MOTION_REDUCED_SECONDS);
+    }
+
+    /// Disabled text has no palette constant: egui derives it in
+    /// `Visuals::weak_text_color` as `gray_out(text_color)`, averaging the text
+    /// colour towards `widgets.noninteractive.weak_bg_fill`. Asking egui for the
+    /// value means the measurement follows the library instead of a copy of its
+    /// arithmetic, so a palette edit or an egui upgrade that dims disabled text
+    /// into unreadability fails here.
+    ///
+    /// The floor differs per theme on purpose. Disabled controls are exempt from
+    /// WCAG AA contrast, and egui's light default fade target is near-white
+    /// (`gray(248)`), which drags dark ink to a mid grey: the light palette lands
+    /// at 3.0 on `panel`, where disabled buttons actually sit. That is legible as
+    /// "not available right now" and is the accepted state; the test fails only
+    /// if it gets worse than 2.8, so a future change cannot silently flatten the
+    /// difference between enabled and disabled text.
+    #[test]
+    fn disabled_text_keeps_a_readable_grey_in_both_palettes() {
+        for (name, palette, floor) in [("dark", DARK, 4.0), ("light", LIGHT, 2.8)] {
+            let ctx = Context::default();
+            super::apply(&ctx, &palette, false);
+            let disabled = ctx.style().visuals.weak_text_color();
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                let ratio = contrast(disabled, background);
+                assert!(
+                    ratio >= floor,
+                    "{name}: disabled text {disabled:?} on {background:?} is {ratio:.2}:1, below {floor}"
+                );
+            }
+        }
     }
 }
