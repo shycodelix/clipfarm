@@ -11,7 +11,7 @@ license = "MIT"
 anyhow = "1"
 # Pinned to an exact commit: `npm run avante:sync` stamps it into
 # avante.manifest.json and `npm run avante:verify` fails when the lock drifts.
-avante-engine = { version = "0.1.0", git = "https://github.com/shycodelix/avante", rev = "374b6d3a2f236e40e195e2a050351ed20305a1ff", default-features = false }
+avante-engine = { version = "0.1.0", git = "https://github.com/shycodelix/avante", rev = "c8877c19cb636d65bdeb74dc6252a3529e96d1d0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
