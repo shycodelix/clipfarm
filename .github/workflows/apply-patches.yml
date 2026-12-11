@@ -1,0 +1,84 @@
+name: Apply engine patch sets
+
+# The engine publishes a patch set under `patches/<name>/000N/` in
+# shycodelix/avante. This repo lands the ones that apply to its own tree: a set
+# already in the tree fails `git apply --check` and is skipped, so a re-run is
+# always safe. Nothing is committed until the workspace compiles and its tests
+# pass.
+#
+# A set may not touch .github/workflows/: GITHUB_TOKEN cannot push a workflow
+# file, and the run would fail at the push. Workflow files land by hand.
+
+on:
+  push:
+    paths:
+      - .github/workflows/apply-patches.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apply-patches
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt clippy || true
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-apply-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Fetch the published patch sets
+        run: git clone --depth 1 https://github.com/shycodelix/avante.git /tmp/avante
+
+      - name: Apply what is missing
+        run: |
+          set -eu
+          applied=0
+          for f in $(find /tmp/avante/patches -name '*.patch' | sort); do
+            if grep -qE '^diff --git a/\.github/workflows/' "$f"; then
+              echo "refuse $(basename "$f"): a patch set may not change a workflow file"
+              continue
+            fi
+            if git apply --check "$f" >/dev/null 2>&1; then
+              git apply "$f"
+              echo "applied $(basename "$f")"
+              applied=$((applied+1))
+            else
+              echo "skip $(basename "$f")"
+            fi
+          done
+          echo "applied=$applied" >> "$GITHUB_ENV"
+
+      - name: Check the workspace
+        if: env.applied != '0'
+        run: |
+          cargo fmt --all --check || cargo fmt --all
+          cargo build --workspace
+          cargo test --workspace
+
+      - name: Commit and push
+        if: env.applied != '0'
+        run: |
+          git status --porcelain
+          git config user.name "avante-sync"
+          git config user.email "avante-sync@users.noreply.github.com"
+          git add -A
+          git commit -m "feat(clipfarm): apply the engine patch set"
+          git push origin HEAD:main
