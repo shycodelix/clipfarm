@@ -46,8 +46,9 @@ live in `.internal/HANDOVER_SUMMARY.md` (untracked; this repository is public).
   `teloxide` long-polling (desktop) and the site's webhook (Node), both reading
   the same command set (`start`, `ava` — the manager's name, `buffy` is its
   alias and still answers —, `model`, `status`, `improve`, `absorb`, `sync`,
-  `skills`, `clear`, `reset`), 4,000-char chunking, secret check, fail-closed
-  allowlist, `tg:<chatId>` session key and **750 ms coalesce window**
+  `skills`, `plugins`, `awake`, `clear`, `reset`), 4,000-char chunking, secret
+  check, fail-closed allowlist, `tg:<chatId>` session key and **750 ms coalesce
+  window**
   (`TELEGRAM_COALESCE_MS` / `COALESCE_MS`): messages posted faster than the
   window read as one prompt, because Telegram splits a long paste into several
   updates. Commands are never coalesced; only prompts wait. Secrets come from
@@ -59,6 +60,27 @@ live in `.internal/HANDOVER_SUMMARY.md` (untracked; this repository is public).
   `parseSkillsCommand`, `skillLine` and the list/why replies are what a
   surface prints, and a prompt that matches nothing picks nothing — a real
   answer, not a failure.
+- **Seven plugins sit on every pipeline, and every one is a pure decision.**
+  `PLUGINS` in `packages/avante-engine-sdk/src/plugins/index.js` names them in
+  pipeline order: `reasoning-effort-router` (effort from the task, a manual
+  pick wins, core work or a failed gate escalates to high), `rea` (bounded
+  trace: steps, checkpoints, token budget), `context-compressor` (at 65% of the
+  window, fold the tail and keep `kind: memory|delta` rows),
+  `system-prompt-rewriter` (one prompt per model family and surface,
+  boilerplate stripped, invariants deduped), `tool-call-leak-guard` (a raw
+  call is removed whole, never posted), `degeneration-guard` (loop, cut stream,
+  repeated gate failure — with a named handoff), and `dsh-awake` (the
+  platform's keep-awake call, released on exit). `createPluginHost` runs the
+  side effect and switches any one of the seven off; the plugin only decides.
+- **The roster is data, and a locked gate names no paid lane.**
+  `registry/models.json` and `src/policy.js` (`DEFAULT_POLICY`, `MODES`,
+  `pickLane`) give Auto (Opus Ensemble: a free lead lane by task, a second free
+  lane that checks the draft, and the rescue lane after two failures), Auto
+  (Budget / Free-Only: free lanes only, never an escalation) and Manual
+  (`<model_id>`, the roster not consulted). `allowPaid` is the balance gate:
+  with it false — Paid Mode unset, no key, a null cap or a failed credit
+  check — every paid lane is out of the answer rather than pretending it is
+  free.
 - **The lane table is balance-gated and empirically held.** The site's
   `lib/llm/balance.js` answers "is there money, may the engine spend it":
   Paid Mode is on only when `AVANTE_PAID_LANES_ENABLED=true`, the key reports

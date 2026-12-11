@@ -1,7 +1,7 @@
 {
   "name": "@avante/embedded",
   "format": 1,
-  "revision": "78306da",
+  "revision": "7e0cec0",
   "source": "packages/avante-engine-sdk/src",
   "documents": [
     "AVA_MEMORY.md",
@@ -9,11 +9,11 @@
     "ROADMAP_LEDGER.md"
   ],
   "files": {
-    "docs/AVA_MEMORY.md": "eb9c3fdc2a8def734665a31008776faba685e9d66c97e0ff5d262cf6bc95605d",
-    "docs/ENGINE_CONTRACT.md": "e06616989099b06d3ec996c92eaefd0c1c89461bf17a9cd15d38aeee19159676",
-    "docs/ROADMAP_LEDGER.md": "a4c7d019be73e3b70baef63f33a33a2716dfdecdec3d37167b638f012b0699fa",
+    "docs/AVA_MEMORY.md": "44be0ec52feb94a715633e2d0d4915e4580edee8e857c849518d476263613898",
+    "docs/ENGINE_CONTRACT.md": "365d998d3264a4b7ac1d4000d3711c6c8f59c8d5f1b0da6a0b2846d6d88d05ba",
+    "docs/ROADMAP_LEDGER.md": "5d80b823ac9ae839f94fdcd66739299061f954149e447d5b338f91a88d4ec971",
     "package.json": "3d442d66ff93b75b5582a27fa808db53e8339ebf90a9f08900c2966ff9cd8838",
-    "src/ai-cli.js": "50ffd9d41a9ced88770c31cb033f455c396c45af485c38f45263ff78cb41a243",
+    "src/ai-cli.js": "f3f0a7f5a8dbfe6547c9f345dfd771d1ccfdba72cbbf974bb30a460ac83cb34d",
     "src/app.js": "0f399a594181daa97177702ea78076966ce36d1ed3ba6b2a5fd50550a401d07d",
     "src/assets.js": "32429a41965d1771a72850b4f3bd13367bebfdc2635ebb664a56c91a409a59d4",
     "src/async-io.js": "bf9b91d94b149a0e7c9b6eb84688ac36e4eeed0f7af214dbeff9e50f7703f65a",

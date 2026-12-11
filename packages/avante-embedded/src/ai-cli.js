@@ -982,12 +982,12 @@ export const TELEGRAM_COMMANDS = [
   { id: "status", summary: "Active worker sessions, cron jobs and the repo sync SHAs." },
   { id: "improve", summary: "Propose a verified change (/improve <target> <instruction>)." },
   { id: "absorb", summary: "Plan an absorption (/absorb <repo|agent|app> <source>)." },
+  { id: "sync", summary: "The sync matrix: every wired repo, its role and the push order." },
+  { id: "skills", summary: "The skill router: what a prompt auto-loads, by intent." },
+  { id: "plugins", summary: "The seven runtime middleware plugins, with what each one decides." },
+  { id: "awake", summary: "The keep-awake watchdog: /awake on, off or status." },
   { id: "clear", summary: "Reset this chat's session context." },
   { id: "reset", summary: "The same reset, by its plain-English name." },
-  { id: "sync", summary: "The engine pin and the consumers' pins, and which one is behind." },
-  { id: "skills", summary: "The skills the router may pick, with cost and scope." },
-  { id: "plugins", summary: "The seven runtime plugins, on or off (/plugins <id> switches one)." },
-  { id: "awake", summary: "Hold the machine awake for a long run (/awake on|off|status)." },
 ];
 
 /** The environment name the chat allowlist is read from. Never a committed list. */
