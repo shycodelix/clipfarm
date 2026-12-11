@@ -24,6 +24,7 @@ pub mod pipeline;
 pub mod project;
 pub mod refine;
 pub mod share;
+pub mod style_profile;
 pub mod tools;
 pub mod transcribe;
 pub mod trends;
@@ -45,6 +46,7 @@ pub use model::{
     Source, SourceKind, Transcript, Word, MAX_CLIP_SECONDS,
 };
 pub use project::{data_dir, load_project, new_project, save_project};
+pub use style_profile::{builtin_profile_named, builtin_profiles, edl, StyleProfile};
 pub use tools::{
     check_runtime_dependencies, Capabilities, Inventory, Preflight, ToolSource, Tools,
 };

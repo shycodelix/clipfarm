@@ -72,6 +72,15 @@ custom profile is a saved file:
 - **Split-Screen Reaction** — `cutEveryS` 4, `ceilingS` 60, `blurred-backdrop`
   or `split-facecam` presets on every shot, 3-word captions center.
 
+## Where the decks live
+
+The four decks are `crates/clipfarm-core/src/style_profile.rs`, as `StyleProfile`
+values with the numbers above, and `builtin_profiles()` returns them in that
+order. The EDL sidecar is `style_profile::edl`: a CMX 3600 list of the plan's
+shots, trimmed to the deck's `ceiling_s`, with `timecode()` counting frames at
+the given rate. `docs/edit-plan-v1.schema.json` stays the contract; the Rust type
+is the one implementation of it.
+
 ## Not in scope of this file
 
 The analyser that fills a profile *from* a reference clip (measuring the
