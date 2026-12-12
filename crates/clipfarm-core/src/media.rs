@@ -150,7 +150,9 @@ pub fn thumbnail(tools: &Tools, input: &Path, at: f64, out: &Path) -> Result<Pat
 /// window with the most edge energy (faces, text, motion) and returns the crop
 /// center as a 0..1 fraction. No model download required.
 pub fn focus_center(tools: &Tools, input: &Path, at: f64) -> Result<f64> {
-    Ok(focus_and_frame(tools, input, at)?.map(|(centre, _)| centre).unwrap_or(0.5))
+    Ok(focus_and_frame(tools, input, at)?
+        .map(|(centre, _)| centre)
+        .unwrap_or(0.5))
 }
 
 /// [`focus_center`] plus the decoded gray frame itself, so the reframe
