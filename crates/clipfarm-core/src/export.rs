@@ -270,10 +270,7 @@ fn export_rendered(
         };
         let ass = directory.join("captions.ass");
         std::fs::write(&ass, captions::to_ass(&lines, clip.start))?;
-        filters.push(format!(
-            "subtitles=filename='{}'",
-            escape_filter_path(&ass)
-        ));
+        filters.push(format!("subtitles=filename='{}'", escape_filter_path(&ass)));
         subtitle_file = Some(directory);
         burned_captions = true;
     }
@@ -307,16 +304,10 @@ fn export_rendered(
     args.push("-af".into());
     args.push(audio_filter);
     args.extend(
-        [
-            "-c:v",
-            encoder.as_str(),
-            "-pix_fmt",
-            "yuv420p",
-        ]
-        .into_iter()
-        .map(String::from),
+        ["-c:v", encoder.as_str(), "-pix_fmt", "yuv420p"]
+            .into_iter()
+            .map(String::from),
     );
-
 
     match encoder.as_str() {
         "h264_videotoolbox" | "h264_nvenc" | "h264_qsv" | "h264_amf" => {
@@ -331,16 +322,9 @@ fn export_rendered(
         }
     }
     args.extend(
-        [
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-        ]
-        .into_iter()
-        .map(String::from),
+        ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+            .into_iter()
+            .map(String::from),
     );
     args.push(options.output.display().to_string());
 
@@ -368,7 +352,11 @@ fn export_rendered(
             human_bytes(bytes)
         )
     } else {
-        format!("loudness → {:.0} LUFS. {}", loudness_target, human_bytes(bytes))
+        format!(
+            "loudness → {:.0} LUFS. {}",
+            loudness_target,
+            human_bytes(bytes)
+        )
     };
     Ok(ExportOutcome {
         clip_id: clip.id,

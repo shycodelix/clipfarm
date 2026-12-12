@@ -24,7 +24,11 @@ pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f64 {
     }
     let (lighter, darker) = {
         let (la, lb) = (luminance(a), luminance(b));
-        if la >= lb { (la, lb) } else { (lb, la) }
+        if la >= lb {
+            (la, lb)
+        } else {
+            (lb, la)
+        }
     };
     (lighter + 0.05) / (darker + 0.05)
 }
@@ -55,7 +59,10 @@ pub fn check_clip(
     let mut failures: Vec<String> = Vec::new();
 
     if clip.duration() > 60.0 + 1e-6 {
-        failures.push(format!("clip is {:.1}s, over the 60s ceiling", clip.duration()));
+        failures.push(format!(
+            "clip is {:.1}s, over the 60s ceiling",
+            clip.duration()
+        ));
     }
     if clip.duration() < 2.0 {
         failures.push(format!("clip is only {:.1}s", clip.duration()));
@@ -109,7 +116,9 @@ pub fn check_clip(
     }
     if let Some(peak) = peak_dbfs {
         if peak > -1.0 {
-            failures.push(format!("audio clips: peak {peak:.1} dBFS is above -1.0 dBFS"));
+            failures.push(format!(
+                "audio clips: peak {peak:.1} dBFS is above -1.0 dBFS"
+            ));
         }
     }
 
@@ -141,11 +150,19 @@ pub fn measure_loudness(tools: &Tools, input: &Path) -> Result<(f64, f64)> {
     let output = Command::new(&tools.ffmpeg)
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(input)
-        .args(["-vn", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
+        .args([
+            "-vn",
+            "-af",
+            "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json",
+            "-f",
+            "null",
+            "-",
+        ])
         .output()
         .with_context(|| format!("Could not run {}", tools.ffmpeg.display()))?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    parse_loudnorm(&stderr).ok_or_else(|| anyhow!("loudnorm produced no measurement for {}", input.display()))
+    parse_loudnorm(&stderr)
+        .ok_or_else(|| anyhow!("loudnorm produced no measurement for {}", input.display()))
 }
 
 pub fn parse_loudnorm(stderr: &str) -> Option<(f64, f64)> {
@@ -173,7 +190,15 @@ pub fn measure_frame_mean(tools: &Tools, input: &Path, at_seconds: f64) -> Optio
         .arg(format!("{:.3}", at_seconds.max(0.0)))
         .arg("-i")
         .arg(input)
-        .args(["-frames:v", "1", "-vf", "scale=32:18,format=rgb24", "-f", "rawvideo", "-"])
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=32:18,format=rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
         .output()
         .ok()?;
     if !output.status.success() || output.stdout.len() < 3 {
@@ -203,7 +228,10 @@ pub fn word_survival(expected: &[String], kept: &[String]) -> f64 {
         return 1.0;
     }
     let kept_set: std::collections::HashSet<&String> = kept.iter().collect();
-    let present = expected.iter().filter(|word| kept_set.contains(word)).count();
+    let present = expected
+        .iter()
+        .filter(|word| kept_set.contains(word))
+        .count();
     present as f64 / expected.len() as f64
 }
 
@@ -222,7 +250,8 @@ mod tests {
 
     #[test]
     fn loudnorm_json_is_parsed() {
-        let text = "noise\n[Parsed_loudnorm] {\n\"input_i\" : \"-14.2\",\n\"input_tp\" : \"-1.8\"\n}\n";
+        let text =
+            "noise\n[Parsed_loudnorm] {\n\"input_i\" : \"-14.2\",\n\"input_tp\" : \"-1.8\"\n}\n";
         assert_eq!(parse_loudnorm(text), Some((-14.2, -1.8)));
     }
 

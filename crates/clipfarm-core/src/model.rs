@@ -242,9 +242,7 @@ impl Aspect {
             "9:16" | "vertical" | "portrait" => Ok(Aspect::Portrait916),
             "16:9" | "landscape" | "horizontal" => Ok(Aspect::Landscape169),
             "1:1" | "square" => Ok(Aspect::Square11),
-            other => Err(anyhow!(
-                "Unknown aspect `{other}`. Use 9:16, 16:9 or 1:1."
-            )),
+            other => Err(anyhow!("Unknown aspect `{other}`. Use 9:16, 16:9 or 1:1.")),
         }
     }
 
@@ -252,7 +250,13 @@ impl Aspect {
     /// `focus` (0..1 fractions). Never larger than the source, never scaled:
     /// this is the zero-downscale rule as an algorithm, not a promise. Sizes
     /// are trimmed to even numbers for H.264 yuv420p.
-    pub fn crop_rect(self, width: u32, height: u32, focus_x: f64, focus_y: f64) -> (u32, u32, u32, u32) {
+    pub fn crop_rect(
+        self,
+        width: u32,
+        height: u32,
+        focus_x: f64,
+        focus_y: f64,
+    ) -> (u32, u32, u32, u32) {
         let ratio = self.ratio();
         let source_ratio = width as f64 / height.max(1) as f64;
         let (crop_w, crop_h) = if source_ratio > ratio {

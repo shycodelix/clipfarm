@@ -61,7 +61,13 @@ pub fn brands_dir() -> PathBuf {
 fn preset_path(name: &str) -> Result<PathBuf> {
     let safe: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if safe.trim_matches('_').is_empty() {
         return Err(anyhow!("brand name `{name}` has no usable characters"));

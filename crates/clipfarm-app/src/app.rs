@@ -927,10 +927,7 @@ impl ClipfarmApp {
                             true,
                         );
                     } else {
-                        self.toast(
-                            format!("QA FAIL: {}", failures.join("; ")),
-                            false,
-                        );
+                        self.toast(format!("QA FAIL: {}", failures.join("; ")), false);
                     }
                     finished = true;
                 }
@@ -1673,15 +1670,22 @@ impl ClipfarmApp {
                     ui,
                     p.card_alt,
                     p.amber,
-                    &format!("● {} · {} · running in the background", job.label, job.stage),
+                    &format!(
+                        "● {} · {} · running in the background",
+                        job.label, job.stage
+                    ),
                 );
                 if let Some(model) = &job.model {
                     ui.label(RichText::new(model.clone()).size(10.5).color(p.faint));
                 }
                 ui.label(
-                    RichText::new(format!("{:.0}% · {}s", job.fraction * 100.0, job.started.elapsed().as_secs()))
-                        .size(10.5)
-                        .color(p.muted),
+                    RichText::new(format!(
+                        "{:.0}% · {}s",
+                        job.fraction * 100.0,
+                        job.started.elapsed().as_secs()
+                    ))
+                    .size(10.5)
+                    .color(p.muted),
                 );
             });
         } else if let Some(project) = &self.project {
@@ -1699,14 +1703,18 @@ impl ClipfarmApp {
                         let summary: Vec<String> = project
                             .stages
                             .iter()
-                            .map(|stage| format!("{} {:.1}s", stage.stage, stage.duration_ms as f64 / 1000.0))
+                            .map(|stage| {
+                                format!("{} {:.1}s", stage.stage, stage.duration_ms as f64 / 1000.0)
+                            })
                             .collect();
-                        ui.label(
-                            RichText::new(summary.join(" · ")).size(10.5).color(p.faint),
-                        );
+                        ui.label(RichText::new(summary.join(" · ")).size(10.5).color(p.faint));
                     }
                     if let Some(next) = project.next_stage() {
-                        ui.label(RichText::new(format!("next: {next}")).size(10.5).color(p.muted));
+                        ui.label(
+                            RichText::new(format!("next: {next}"))
+                                .size(10.5)
+                                .color(p.muted),
+                        );
                     }
                 });
             }

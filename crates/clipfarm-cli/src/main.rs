@@ -691,7 +691,12 @@ fn run() -> Result<()> {
                     let at = clip_snapshot.start + (clip_snapshot.duration() * 0.25).min(2.5);
                     clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
                 });
-                let attempts = clip_snapshot.qa.as_ref().map(|qa| qa.qa_attempts).unwrap_or(0) + 1;
+                let attempts = clip_snapshot
+                    .qa
+                    .as_ref()
+                    .map(|qa| qa.qa_attempts)
+                    .unwrap_or(0)
+                    + 1;
                 let report = clipfarm_core::qa::check_clip(
                     &project,
                     &clip_snapshot,
@@ -707,7 +712,9 @@ fn run() -> Result<()> {
                 println!(
                     "  QA {} · {} LUFS · peak {:.1} dBFS · contrast {:.1}:1 · words {}/{}",
                     if passed { "PASS" } else { "FAIL" },
-                    loudness.map(|v| format!("{v:.1}")).unwrap_or_else(|| "?".into()),
+                    loudness
+                        .map(|v| format!("{v:.1}"))
+                        .unwrap_or_else(|| "?".into()),
                     peak.unwrap_or(f64::NAN),
                     qa.caption_contrast.unwrap_or(f64::NAN),
                     qa.words_kept,
@@ -743,12 +750,10 @@ fn run() -> Result<()> {
         } => {
             let tools = Tools::discover(&config)?;
             let mut project = project::load_project(&selector)?;
-            let note = pipeline::run_stage(
-                &tools,
-                &mut project,
-                &stage,
-                &mut |fraction, message| progress("stage", fraction, message),
-            )?;
+            let note =
+                pipeline::run_stage(&tools, &mut project, &stage, &mut |fraction, message| {
+                    progress("stage", fraction, message)
+                })?;
             if json {
                 println!(
                     "{}",
@@ -774,10 +779,9 @@ fn run() -> Result<()> {
             let project = project::load_project(&selector)?;
             let index = pipeline::find_clip_index(&project, &clip)?;
             let clip = &project.clips[index];
-            let latest = clip
-                .exports
-                .last()
-                .ok_or_else(|| anyhow::anyhow!("Clip {} has no export to measure yet.", index + 1))?;
+            let latest = clip.exports.last().ok_or_else(|| {
+                anyhow::anyhow!("Clip {} has no export to measure yet.", index + 1)
+            })?;
             let (loudness, peak) = clipfarm_core::qa::measure_loudness(&tools, &latest.path)
                 .map(|(lufs, tp)| (Some(lufs), Some(tp)))
                 .unwrap_or((None, None));
@@ -786,18 +790,24 @@ fn run() -> Result<()> {
                 clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
             });
             let attempts = clip.qa.as_ref().map(|qa| qa.qa_attempts).unwrap_or(0) + 1;
-            let report = clipfarm_core::qa::check_clip(&project, clip, loudness, peak, frame, attempts);
+            let report =
+                clipfarm_core::qa::check_clip(&project, clip, loudness, peak, frame, attempts);
             if json {
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                    "clip": index + 1,
-                    "path": latest.path,
-                    "qa": report,
-                }))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "clip": index + 1,
+                        "path": latest.path,
+                        "qa": report,
+                    }))?
+                );
             } else {
                 println!(
                     "\n  QA {} · {} LUFS · peak {:.1} dBFS · contrast {:.1}:1 · words {}/{}\n",
                     if report.passed { "PASS" } else { "FAIL" },
-                    loudness.map(|v| format!("{v:.1}")).unwrap_or_else(|| "?".into()),
+                    loudness
+                        .map(|v| format!("{v:.1}"))
+                        .unwrap_or_else(|| "?".into()),
                     peak.unwrap_or(f64::NAN),
                     report.caption_contrast.unwrap_or(f64::NAN),
                     report.words_kept,
@@ -829,7 +839,9 @@ fn run() -> Result<()> {
                 return Ok(());
             }
             let Some(name) = name else {
-                return Err(anyhow::anyhow!("`clipfarm brand <project> <name>` applies a preset."));
+                return Err(anyhow::anyhow!(
+                    "`clipfarm brand <project> <name>` applies a preset."
+                ));
             };
             let Some(preset) = clipfarm_core::brands::load_brand(&name) else {
                 return Err(anyhow::anyhow!(
@@ -845,7 +857,11 @@ fn run() -> Result<()> {
             }
             project.settings.brand = Some(preset.name.clone());
             project::save_project(&mut project)?;
-            println!("\n  brand {} applied to {} clips.\n", preset.name, project.clips.len());
+            println!(
+                "\n  brand {} applied to {} clips.\n",
+                preset.name,
+                project.clips.len()
+            );
             Ok(())
         }
         Command::Publish {
@@ -878,7 +894,11 @@ fn run() -> Result<()> {
                 );
                 return Ok(());
             }
-            println!("\n  {} · publish {}", target.label(), if enabled { "enabled" } else { "OFF by default" });
+            println!(
+                "\n  {} · publish {}",
+                target.label(),
+                if enabled { "enabled" } else { "OFF by default" }
+            );
             println!("  title:       {}", copy.title);
             println!("  caption:     {}", copy.caption);
             println!("  hashtags:    {}", copy.hashtag_line());
@@ -917,12 +937,10 @@ fn run() -> Result<()> {
                 target_clips: clips,
                 ..Default::default()
             };
-            let report = pipeline::analyze(
-                &tools,
-                &mut project,
-                &options,
-                &mut |fraction, message| progress("analyze", fraction, message),
-            )?;
+            let report =
+                pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
+                    progress("analyze", fraction, message)
+                })?;
             let out_dir = out
                 .as_deref()
                 .map(std::path::Path::new)
