@@ -4263,7 +4263,11 @@ impl ClipfarmApp {
         }
         // `/plugins <id>`: one row per desk plugin with its live state.
         for plugin in crate::plugins::PLUGINS.iter() {
-            let state = if self.plugins.enabled(plugin.id) { "on" } else { "off" };
+            let state = if self.plugins.enabled(plugin.id) {
+                "on"
+            } else {
+                "off"
+            };
             entries.push(PaletteEntry {
                 label: format!("/plugins {} · {}", plugin.id, state),
                 hint: plugin.summary.into(),
@@ -4335,7 +4339,11 @@ impl ClipfarmApp {
             }
             PaletteCommand::TogglePlugin(id) => match self.plugins.toggle(id) {
                 Ok(on) => self.toast(
-                    format!("plugin {id} is {} · {}", if on { "on" } else { "off" }, self.plugins.list().join(" · ")),
+                    format!(
+                        "plugin {id} is {} · {}",
+                        if on { "on" } else { "off" },
+                        self.plugins.list().join(" · ")
+                    ),
                     true,
                 ),
                 Err(error) => self.toast(error, false),
