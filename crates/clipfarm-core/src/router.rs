@@ -201,7 +201,11 @@ mod tests {
             balance_usd: 0.25,
         });
         let withheld = router.resolve(&request(3, true));
-        assert_eq!(withheld.lane, Lane::LocalFree, "at the reserve, paid stays off");
+        assert_eq!(
+            withheld.lane,
+            Lane::LocalFree,
+            "at the reserve, paid stays off"
+        );
         assert!(withheld.reason.contains("reserve"));
     }
 

@@ -78,7 +78,8 @@ impl Project {
     pub fn invalidate_from(&mut self, stage: &str) {
         if let Some(position) = STAGES.iter().position(|name| *name == stage) {
             let keep: Vec<&str> = STAGES[..position].to_vec();
-            self.stages.retain(|record| keep.contains(&record.stage.as_str()));
+            self.stages
+                .retain(|record| keep.contains(&record.stage.as_str()));
         }
     }
 }
@@ -109,7 +110,11 @@ mod tests {
         project.record_stage(record("audio", 20));
         assert_eq!(project.next_stage(), Some("transcribe"));
         project.record_stage(record("audio", 99));
-        assert_eq!(project.stages.len(), 2, "re-record replaces, never duplicates");
+        assert_eq!(
+            project.stages.len(),
+            2,
+            "re-record replaces, never duplicates"
+        );
         assert_eq!(project.stages[1].duration_ms, 99);
     }
 

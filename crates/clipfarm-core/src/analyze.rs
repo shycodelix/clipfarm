@@ -179,7 +179,10 @@ pub fn plan_clips(
             // nearest word or speech edge, never mid-word.
             let snapped_start = snap_edge(&project.transcript.words, speech, start, 0.24);
             let snapped_end = snap_edge(&project.transcript.words, speech, end, 0.24);
-            let (start, end) = (snapped_start.min(snapped_end - 2.0).max(0.0), snapped_end.max(snapped_start + 2.0));
+            let (start, end) = (
+                snapped_start.min(snapped_end - 2.0).max(0.0),
+                snapped_end.max(snapped_start + 2.0),
+            );
             let words = project.transcript.words_between(start, end);
             let meta = metadata::generate(&words, project.niche, project.platform, &profile);
             let captions = if words.is_empty() {
@@ -234,8 +237,7 @@ pub fn plan_clips(
             clip.end = clip.end.min(media_duration.max(0.0)).max(clip.start + 2.0);
             clip.enforce_cap();
             clip.reframe_reason = Some(
-                "energy-window focus centre; full-frame fallback when no subject is found"
-                    .into(),
+                "energy-window focus centre; full-frame fallback when no subject is found".into(),
             );
             clip
         })

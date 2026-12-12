@@ -138,14 +138,16 @@ pub fn analyze(
         project,
         "audio",
         audio_started,
-        Some(router
-            .resolve(&RouterRequest {
-                stage: "audio".into(),
-                effort: crate::jobs::effort_for("audio").into(),
-                qa_failures: 0,
-                online: true,
-            })
-            .to_record()),
+        Some(
+            router
+                .resolve(&RouterRequest {
+                    stage: "audio".into(),
+                    effort: crate::jobs::effort_for("audio").into(),
+                    qa_failures: 0,
+                    online: true,
+                })
+                .to_record(),
+        ),
         Some(format!("{} speech stretches", speech.len())),
     );
 
@@ -264,10 +266,13 @@ pub fn analyze(
 
     crate::cancel::check()?;
     save_project(project)?;
-    progress(1.0, &format!(
-        "clips are ready · {} · {} · high effort",
-        model_record.lane, model_record.model
-    ));
+    progress(
+        1.0,
+        &format!(
+            "clips are ready · {} · {} · high effort",
+            model_record.lane, model_record.model
+        ),
+    );
     Ok(AnalysisReport {
         clips: clip_count,
         speech_segments: speech.len(),
@@ -331,7 +336,10 @@ pub fn run_stage(
                 Some(format!("{} clips", project.clips.len())),
             );
             save_project(project)?;
-            Ok(format!("{stage} checkpointed for {} clips", project.clips.len()))
+            Ok(format!(
+                "{stage} checkpointed for {} clips",
+                project.clips.len()
+            ))
         }
         other => Err(anyhow!(
             "Unknown stage `{other}`. Stages: {}",

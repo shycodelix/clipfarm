@@ -221,10 +221,13 @@ mod tests {
     #[test]
     fn safe_area_rejects_a_line_that_runs_under_chrome() {
         assert!(fits_safe_area("short line", 1080.0, 48.0));
-        assert!(!fits_safe_area("a very long caption line indeed yes", 1080.0, 48.0));
+        assert!(!fits_safe_area(
+            "a very long caption line indeed yes",
+            1080.0,
+            48.0
+        ));
     }
 }
-
 
 /// Word-synced caption layout for the burned render: at most `max_words`
 /// (3–5) words per line, the current word highlighted. This is our own
@@ -285,7 +288,10 @@ pub fn to_ass(captions: &[Caption], offset: f64) -> String {
 }
 
 fn ass_escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('{', "(").replace('}', ")").replace('\n', " ")
+    text.replace('\\', "\\\\")
+        .replace('{', "(")
+        .replace('}', ")")
+        .replace('\n', " ")
 }
 
 pub fn ass_time(seconds: f64) -> String {
@@ -350,6 +356,10 @@ mod pop_tests {
     #[test]
     fn safe_area_rejects_a_line_that_runs_under_chrome() {
         assert!(fits_safe_area("short line", 1080.0, 48.0));
-        assert!(!fits_safe_area(&"a very long caption line indeed yes", 1080.0, 48.0));
+        assert!(!fits_safe_area(
+            &"a very long caption line indeed yes",
+            1080.0,
+            48.0
+        ));
     }
 }
