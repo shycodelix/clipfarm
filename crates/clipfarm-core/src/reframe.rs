@@ -223,7 +223,12 @@ fn lerp_chain(points: &[(f64, f64)], max_x: f64) -> String {
         if from + 2 >= points.len() {
             seg
         } else {
-            format!("if(lt(t,{:.3}),{}, {})", t1, seg, build(points, max_x, from + 1))
+            format!(
+                "if(lt(t,{:.3}),{}, {})",
+                t1,
+                seg,
+                build(points, max_x, from + 1)
+            )
         }
     }
     build(points, max_x, 0)
@@ -270,10 +275,7 @@ mod tests {
         assert_eq!(tracked_crop_x(&still, 0), None);
 
         let moving = CameraTrack {
-            keyframes: BTreeMap::from([
-                ("0.0".to_string(), 0.2),
-                ("5.0".to_string(), 0.8),
-            ]),
+            keyframes: BTreeMap::from([("0.0".to_string(), 0.2), ("5.0".to_string(), 0.8)]),
             reason: "x".into(),
             fell_back: false,
         };
