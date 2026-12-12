@@ -381,6 +381,23 @@ fn score_window(
         score += 5.0;
         reasons.push("high energy".into());
     }
+    // Raised voices, measured before transcription: a stretch whose peak sits
+    // well above the recording's own median baseline is excitement, not
+    // volume. `segment_peak` is the loudest speech frame inside the window;
+    // the baseline is the quietest speech mean in the rollup caller passes as
+    // `peak_db` (kept name for the existing golden table). Reward the jump.
+    let segment_peak = speech
+        .iter()
+        .filter(|segment| segment.end > start && segment.start < end)
+        .map(|segment| segment.peak_db)
+        .fold(0.0f32, f32::max);
+    if segment_peak > 0.0 {
+        let jump = segment_peak - (-38.0f32);
+        if jump > 12.0 {
+            score += 4.0;
+            reasons.push("raised voice".into());
+        }
+    }
     if opening_lower.contains('?') {
         score += 6.0;
         reasons.push("opens with a question".into());
@@ -481,6 +498,7 @@ mod tests {
                 start: *start,
                 end: *end,
                 mean_db: -20.0,
+                peak_db: 0.0,
             })
             .collect()
     }

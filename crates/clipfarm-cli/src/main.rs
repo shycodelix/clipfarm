@@ -428,9 +428,31 @@ impl From<QualityArg> for clipfarm_core::export::Quality {
 }
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("\n  ✗ {error:#}");
-        std::process::exit(1);
+    // Windows gives the main thread a 1 MB stack; the CLI's `run` match over
+    // ~25 subcommands, plus the recursive directory walks in `prune`, overflow
+    // it there (observed on the Windows runner: "thread 'main' has overflowed
+    // its stack" from `observe`/`share`). Run on a worker thread with a deep
+    // stack instead, and propagate its exit code.
+    let worker = std::thread::Builder::new()
+        .name("clipfarm-main".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run);
+    match worker {
+        Ok(handle) => match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                eprintln!("\n  ✗ {error:#}");
+                std::process::exit(1);
+            }
+            Err(_) => {
+                eprintln!("\n  ✗ clipfarm panicked");
+                std::process::exit(1);
+            }
+        },
+        Err(error) => {
+            eprintln!("\n  ✗ could not start the main thread: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -931,7 +953,11 @@ fn run() -> Result<()> {
                 None,
                 niche,
                 platform,
-                &mut |fraction, message| progress("ingest", fraction, message),
+                &mut |fraction, message| {
+                    if !json {
+                        progress("ingest", fraction, message)
+                    }
+                },
             )?;
             let options = clipfarm_core::analyze::AnalyzeOptions {
                 target_clips: clips,
@@ -939,7 +965,9 @@ fn run() -> Result<()> {
             };
             let report =
                 pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
-                    progress("analyze", fraction, message)
+                    if !json {
+                        progress("analyze", fraction, message)
+                    }
                 })?;
             let default_out_dir = project::export_dir(&project);
             let out_dir = out
@@ -957,7 +985,11 @@ fn run() -> Result<()> {
                     ExportKind::Rendered,
                     QualityArg::Balanced.into(),
                     Some(out_dir),
-                    &mut |fraction, message| progress("export", fraction, message),
+                    &mut |fraction, message| {
+                        if !json {
+                            progress("export", fraction, message)
+                        }
+                    },
                 )?
             };
             let mut clip_reports: Vec<serde_json::Value> = Vec::new();
@@ -1046,7 +1078,11 @@ fn run() -> Result<()> {
                 kind,
                 quality.into(),
                 out_dir,
-                &mut |fraction, message| progress("export", fraction, message),
+                &mut |fraction, message| {
+                    if !json {
+                        progress("export", fraction, message)
+                    }
+                },
             )?;
             if json {
                 let outcomes: Vec<serde_json::Value> = report
@@ -2453,6 +2489,13 @@ fn banner() {
 }
 
 fn progress(stage: &str, fraction: f32, message: &str) {
+    // Progress is narration for a human at a terminal. When stdout is piped —
+    // a script reading `--json`, the acceptance job teeing the report — a
+    // `\r` bar pollutes the JSON and the reader fails to parse it. Keep
+    // stdout clean for machine output; the bar only shows interactively.
+    if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return;
+    }
     let width = 24;
     let filled = ((fraction.clamp(0.0, 1.0) * width as f32).round() as usize).min(width);
     let bar = format!("{}{}", "█".repeat(filled), "░".repeat(width - filled));
