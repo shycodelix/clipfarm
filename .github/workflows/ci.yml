@@ -513,3 +513,106 @@ jobs:
             target/whisper-acceptance/clips/*.mp4
             target/whisper-acceptance/clips/*.srt
           if-no-files-found: warn
+
+
+  # The Windows build, proven on every push — not only at release time.
+  # Builds the release CLI + app for x86_64-pc-windows-msvc, stages the
+  # bundled runtime binaries exactly as release.yml does, proves the
+  # resolver finds them, then packages the NSIS installer with
+  # cargo-packager and smoke-tests install + doctor + uninstall. The
+  # installer is uploaded as a workflow artifact only: publishing a
+  # release stays release.yml's job (tag or manual dispatch).
+  windows-build:
+    name: Windows release build + NSIS installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries (Windows)
+        run: cargo build --release --target x86_64-pc-windows-msvc -p clipfarm-cli -p clipfarm-app
+      - name: Install cargo-packager and NSIS
+        run: |
+          cargo install cargo-packager --locked
+          choco install nsis --yes --no-progress
+      - name: Stage bundled runtime binaries (Windows, strict)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/fetch-binaries.mjs \
+            --target x86_64-pc-windows-msvc \
+            --dest "target/x86_64-pc-windows-msvc/release" \
+            --profile core \
+            --strict
+      - name: Prove the app resolves the bundled tools (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BINARIES_DIR="target/x86_64-pc-windows-msvc/release"
+          "$BINARIES_DIR/clipfarm.exe" doctor --json | tee "$BINARIES_DIR/doctor.json"
+          grep -q '"ready": true' "$BINARIES_DIR/doctor.json"
+          grep -q '"source": "bundled"' "$BINARIES_DIR/doctor.json"
+          grep -q '"libass": true' "$BINARIES_DIR/doctor.json"
+      - name: Package the NSIS installer (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BINARIES_DIR="target/x86_64-pc-windows-msvc/release"
+          cat > Packager.toml <<'PACKAGER_EOF'
+          name = "clipfarm"
+          product-name = "clipfarm"
+          identifier = "app.clipfarm.desktop"
+          version = "0.0.0-dev"
+          out-dir = "dist"
+          formats = ["nsis"]
+          icons = ["build/icon.png"]
+          publisher = "clipfarm"
+          description = "Long video in. Shorts out. A local-first Rust clipping studio."
+          license-file = "LICENSE"
+          category = "Video"
+          binaries = [
+            { path = "clipfarm-app", main = true },
+            { path = "clipfarm" },
+            { path = "ffmpeg-x86_64-pc-windows-msvc" },
+            { path = "ffprobe-x86_64-pc-windows-msvc" },
+            { path = "yt-dlp-x86_64-pc-windows-msvc" },
+          ]
+          resources = [
+            { src = "licenses/FFMPEG-LICENSE.md", target = "licenses/FFMPEG-LICENSE.md" },
+            { src = "licenses/THIRD-PARTY.md", target = "licenses/THIRD-PARTY.md" },
+            { src = "target/x86_64-pc-windows-msvc/release/clipfarm-binaries.json", target = "licenses/clipfarm-binaries.json" },
+          ]
+          [nsis]
+          install-mode = "currentUser"
+          PACKAGER_EOF
+          cargo packager --release --target x86_64-pc-windows-msvc -c Packager.toml
+          ls -lh dist/
+      - name: Smoke-test the Windows installer (install, doctor, uninstall)
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not produced' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'clipfarm smoke'
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=`"$installDir`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $cli = Join-Path $installDir 'clipfarm.exe'
+          if (-not (Test-Path $cli)) { throw 'Installed CLI is missing' }
+          $reportText = & $cli doctor --json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI doctor failed' }
+          $report = $reportText | ConvertFrom-Json
+          if (-not $report.ready) { throw 'Installed CLI did not resolve its bundled runtime tools' }
+          $uninstaller = Get-ChildItem $installDir -Filter '*uninstall*.exe' | Select-Object -First 1
+          if (-not $uninstaller) { throw 'Installed uninstaller is missing' }
+          $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $installDir)) { throw 'Silent uninstall failed' }
+          Write-Host "Windows NSIS smoke ok: $($installer.Name)"
+      - name: Upload the Windows installer (CI artifact only, not a release)
+        uses: actions/upload-artifact@v6
+        with:
+          name: clipfarm-windows-nsis-${{ github.sha }}
+          path: dist/*.exe
+          if-no-files-found: error
