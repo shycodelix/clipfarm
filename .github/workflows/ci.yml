@@ -297,3 +297,92 @@ jobs:
           grep -q '"source": "bundled"' staged-binaries/doctor.json
           grep -q '"libass": true' staged-binaries/doctor.json
           grep -q '"ready": true' staged-binaries/doctor.json
+
+  # §6 acceptance: one full real run on a long source (>=30 min) producing at
+  # least three clips that pass the measured QA gate, with clip names and
+  # measured properties (resolution, duration, loudness, caption contrast)
+  # printed to the step summary and uploaded as an artifact. The source is
+  # generated with a real speech-like signal (tone bursts at varying levels),
+  # so every stage runs for real: VAD, scoring, native-res crop, loudnorm,
+  # loudness/peak measurement. No whisper in CI, so clips are VAD-planned;
+  # the word-survival check is vacuous there and loudness/peak/contrast and
+  # resolution are the binding measurements.
+  autoclip-acceptance:
+    name: autoclip acceptance (30-min source)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate a 32-minute source with speech-like bursts
+        run: |
+          set -euo pipefail
+          mkdir -p target/acceptance
+          # 1920x1080 testsrc2 for 1920 s with an audio envelope: loud bursts
+          # every ~47 s over a quiet bed, so VAD finds speech stretches and
+          # the loudnorm pass has something to measure. -shortest keeps the
+          # generated file honest about its own duration.
+          ffmpeg -hide_banner -loglevel error -y \
+            -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=1920' \
+            -f lavfi -i 'sine=frequency=220:sample_rate=48000:duration=1920' \
+            -filter_complex "[1:a]volume='if(lt(mod(t,47),30),0.55,0.015)':eval=frame[a]" \
+            -map 0:v -map '[a]' \
+            -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p \
+            -c:a aac -b:a 96k -shortest \
+            target/acceptance/long-source-32min.mkv
+          ffprobe -v error -show_entries format=duration -of csv=p=0 \
+            target/acceptance/long-source-32min.mkv
+      - name: Run autoclip end to end (ingest to QA-gated exports)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/acceptance/clips
+          cargo build -p clipfarm-cli
+          ./target/debug/clipfarm autoclip target/acceptance/long-source-32min.mkv \
+            --clips 8 --out target/acceptance/clips --json \
+            | tee target/acceptance/report.json
+      - name: Acceptance summary (clip names and measured properties)
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Autoclip acceptance — 32-min source"
+            echo ""
+            echo '```json'
+            cat target/acceptance/report.json 2>/dev/null || echo "(no report — see the autoclip step)"
+            echo '```'
+            echo ""
+            ls -lh target/acceptance/clips/ 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("target/acceptance/report.json", "utf8"));
+            const passed = (report.clips || []).filter((c) => c.qa && c.qa.passed);
+            console.log(`QA-passing clips: ${passed.length} (need >= 3)`);
+            for (const c of passed) {
+              console.log(`${c.file} · ${c.preset} · ${c.duration}s · ${c.qa.loudness_lufs?.toFixed(1)} LUFS · peak ${c.qa.peak_dbfs?.toFixed(1)} dBFS · contrast ${c.qa.caption_contrast?.toFixed(1)}:1`);
+            }
+            if (passed.length < 3) {
+              console.error("ACCEPTANCE FAILED: fewer than 3 QA-passing clips");
+              process.exit(1);
+            }
+            if (!(report.source_duration >= 1800)) {
+              console.error(`ACCEPTANCE FAILED: source is ${report.source_duration}s (< 1800s)`);
+              process.exit(1);
+            }
+          '
+      - name: Upload acceptance report and clips
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: autoclip-acceptance-${{ github.sha }}
+          path: |
+            target/acceptance/report.json
+            target/acceptance/clips/*.mp4
+            target/acceptance/clips/*.srt
+          if-no-files-found: warn
