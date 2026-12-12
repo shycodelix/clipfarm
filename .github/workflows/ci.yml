@@ -250,7 +250,7 @@ jobs:
             --tolerance=50 --json || echo "The comparison printed no result."
       - name: Upload profile results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: synthetic-media-profile-${{ github.sha }}
           path: |
