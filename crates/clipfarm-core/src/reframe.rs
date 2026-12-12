@@ -72,7 +72,7 @@ pub fn smooth_centres(samples: &[(f64, f64)], cuts: &[bool]) -> Vec<f64> {
         let centre = centre.clamp(0.0, 1.0);
         current = Some(match current {
             None => centre,
-            Some(prev) if cuts.get(index).copied().unwrap_or(false) => centre,
+            Some(_) if cuts.get(index).copied().unwrap_or(false) => centre,
             Some(prev) => prev + (centre - prev) * alpha,
         });
         out.push(current.unwrap_or(0.5));

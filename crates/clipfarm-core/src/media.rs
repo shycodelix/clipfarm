@@ -189,8 +189,7 @@ pub fn focus_and_frame(tools: &Tools, input: &Path, at: f64) -> Result<Option<(f
 fn energy_centre(pixels: &[u8], width: usize) -> f64 {
     let mut column_energy = vec![0f64; width];
     let mut prev_row: &[u8] = &[];
-    let (rows, _rem) = pixels.as_chunks::<usize>(width);
-    for row in rows {
+    for row in pixels.chunks(width) {
         if !prev_row.is_empty() {
             for x in 1..width {
                 let dx = (row[x] as f64 - row[x - 1] as f64).abs();
