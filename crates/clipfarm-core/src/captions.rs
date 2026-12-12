@@ -182,4 +182,174 @@ mod tests {
         assert!(srt.contains("00:00:00,000 --> 00:00:01,250"));
         assert!(srt.contains("hello"));
     }
+
+    #[test]
+    fn pop_lines_never_exceed_five_words() {
+        let words: Vec<Word> = (0..12)
+            .map(|i| Word {
+                text: "x".into(),
+                start: i as f64 * 0.3,
+                end: i as f64 * 0.3 + 0.2,
+                probability: 1.0,
+            })
+            .collect();
+        let lines = pop_lines(&words, 5);
+        assert!(lines.iter().all(|line| line.words.len() <= 5));
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn ass_carries_karaoke_timing_per_word() {
+        let word = |text: &str, start: f64, end: f64| Word {
+            text: text.into(),
+            start,
+            end,
+            probability: 1.0,
+        };
+        let captions = vec![Caption {
+            start: 10.0,
+            end: 11.0,
+            text: "one two".into(),
+            words: vec![word("one", 10.0, 10.4), word("two", 10.5, 11.0)],
+        }];
+        let ass = to_ass(&captions, 10.0);
+        assert!(ass.contains("{\\kf0} one"), "{ass}");
+        assert!(ass.contains("0:00:00.00"));
+        assert!(ass.contains("Style: Pop"));
+    }
+
+    #[test]
+    fn safe_area_rejects_a_line_that_runs_under_chrome() {
+        assert!(fits_safe_area("short line", 1080.0, 48.0));
+        assert!(!fits_safe_area("a very long caption line indeed yes", 1080.0, 48.0));
+    }
+}
+
+
+/// Word-synced caption layout for the burned render: at most `max_words`
+/// (3–5) words per line, the current word highlighted. This is our own
+/// renderer feeding libass ASS karaoke — no Remotion.
+pub fn pop_lines(words: &[Word], max_words: usize) -> Vec<Caption> {
+    let cap = max_words.clamp(1, 5);
+    let mut out = Vec::new();
+    for chunk in words.chunks(cap) {
+        if chunk.is_empty() {
+            continue;
+        }
+        out.push(Caption {
+            start: chunk[0].start,
+            end: chunk[chunk.len() - 1].end,
+            text: chunk
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            words: chunk.to_vec(),
+        });
+    }
+    out
+}
+
+/// ASS with karaoke timing (`{\kf}` per word, centiseconds) for one clip.
+/// `offset` is the clip start; times become relative. Word text is escaped
+/// for ASS (`\`, `{`, `}`).
+pub fn to_ass(captions: &[Caption], offset: f64) -> String {
+    let mut out = String::from(
+        "[Script Info]\nTitle: clipfarm captions\nScriptType: v4.00+\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n\
+         [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+         Style: Pop,Helvetica,20,&H00FFFFFF,&H0000E5FF,&H99000000,&H66000000,-1,0,0,0,100,100,0,0,1,2,0,2,24,24,110,1\n\n\
+         [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+    );
+    for caption in captions {
+        let start = (caption.start - offset).max(0.0);
+        let end = (caption.end - offset).max(start + 0.2);
+        let mut text = String::new();
+        let mut previous_end = start;
+        for word in &caption.words {
+            let word_start = (word.start - offset).max(previous_end).max(start);
+            let centis = ((word_start - previous_end) * 100.0).round().max(0.0) as i64;
+            text.push_str(&format!("{{\\kf{centis}}} {}", ass_escape(&word.text)));
+            previous_end = (word.end - offset).max(word_start);
+        }
+        if caption.words.is_empty() {
+            text = ass_escape(&caption.text);
+        }
+        out.push_str(&format!(
+            "Dialogue: 0,{},{},Pop,,0,0,0,,{}\n",
+            ass_time(start),
+            ass_time(end),
+            text.trim()
+        ));
+    }
+    out
+}
+
+fn ass_escape(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('{', "(").replace('}', ")").replace('\n', " ")
+}
+
+pub fn ass_time(seconds: f64) -> String {
+    let total_cs = (seconds.max(0.0) * 100.0).round() as u64;
+    let cs = total_cs % 100;
+    let total_s = total_cs / 100;
+    let s = total_s % 60;
+    let m = (total_s / 60) % 60;
+    let h = total_s / 3600;
+    format!("{h}:{m:02}:{s:02}.{cs:02}")
+}
+
+/// Safe-area fractions for 9:16 (platform chrome): top, bottom, left, right.
+pub const SAFE_916: (f64, f64, f64, f64) = (0.12, 0.24, 0.05, 0.14);
+
+/// Does a caption line fit the safe box of a `width`×`height` frame at
+/// `font_size` px, using a conservative 0.62em average glyph advance?
+pub fn fits_safe_area(text: &str, width: f64, font_size: f64) -> bool {
+    let (_, _, left, right) = SAFE_916;
+    let box_width = width * (1.0 - left - right);
+    let estimated = text.chars().count() as f64 * font_size * 0.62;
+    estimated <= box_width
+}
+
+#[cfg(test)]
+mod pop_tests {
+    use super::*;
+
+    fn w(text: &str, start: f64, end: f64) -> Word {
+        Word {
+            text: text.into(),
+            start,
+            end,
+            probability: 1.0,
+        }
+    }
+
+    #[test]
+    fn pop_lines_never_exceed_five_words() {
+        let words: Vec<Word> = (0..12)
+            .map(|i| w("x", i as f64 * 0.3, i as f64 * 0.3 + 0.2))
+            .collect();
+        let lines = pop_lines(&words, 5);
+        assert!(lines.iter().all(|line| line.words.len() <= 5));
+        assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn ass_carries_karaoke_timing_per_word() {
+        let captions = vec![Caption {
+            start: 10.0,
+            end: 11.0,
+            text: "one two".into(),
+            words: vec![w("one", 10.0, 10.4), w("two", 10.5, 11.0)],
+        }];
+        let ass = to_ass(&captions, 10.0);
+        assert!(ass.contains("{\\kf0} one"), "{ass}");
+        assert!(ass.contains("0:00:00.00,0:00:01.00") || ass.contains("0:00:00.00"));
+        assert!(ass.contains("Style: Pop"));
+    }
+
+    #[test]
+    fn safe_area_rejects_a_line_that_runs_under_chrome() {
+        assert!(fits_safe_area("short line", 1080.0, 48.0));
+        assert!(!fits_safe_area(&"a very long caption line indeed yes", 1080.0, 48.0));
+    }
 }

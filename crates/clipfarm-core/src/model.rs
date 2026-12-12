@@ -59,6 +59,17 @@ impl Platform {
         "9:16"
     }
 
+    /// The export aspect this platform is framed for.
+    pub fn export_aspect(self) -> Aspect {
+        Aspect::Portrait916
+    }
+
+    pub fn loudness_target_lufs(self) -> f64 {
+        match self {
+            Platform::YoutubeShorts | Platform::TikTok | Platform::InstagramReels => -14.0,
+        }
+    }
+
     pub fn target_seconds(self) -> (f64, f64) {
         match self {
             Platform::YoutubeShorts => (20.0, 58.0),
@@ -195,6 +206,115 @@ impl Niche {
     }
 }
 
+/// Output frame shapes clipfarm renders. The crop is always taken at the
+/// source's native resolution: a 4K source exports 4K pixels, a 720p source
+/// is never stretched to 1080p.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Aspect {
+    #[default]
+    Portrait916,
+    Landscape169,
+    Square11,
+}
+
+impl Aspect {
+    pub const ALL: [Aspect; 3] = [Aspect::Portrait916, Aspect::Landscape169, Aspect::Square11];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Aspect::Portrait916 => "9:16",
+            Aspect::Landscape169 => "16:9",
+            Aspect::Square11 => "1:1",
+        }
+    }
+
+    pub fn ratio(self) -> f64 {
+        match self {
+            Aspect::Portrait916 => 9.0 / 16.0,
+            Aspect::Landscape169 => 16.0 / 9.0,
+            Aspect::Square11 => 1.0,
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim() {
+            "9:16" | "vertical" | "portrait" => Ok(Aspect::Portrait916),
+            "16:9" | "landscape" | "horizontal" => Ok(Aspect::Landscape169),
+            "1:1" | "square" => Ok(Aspect::Square11),
+            other => Err(anyhow!(
+                "Unknown aspect `{other}`. Use 9:16, 16:9 or 1:1."
+            )),
+        }
+    }
+
+    /// Largest rect of this aspect inside a `width`×`height` source, slid by
+    /// `focus` (0..1 fractions). Never larger than the source, never scaled:
+    /// this is the zero-downscale rule as an algorithm, not a promise. Sizes
+    /// are trimmed to even numbers for H.264 yuv420p.
+    pub fn crop_rect(self, width: u32, height: u32, focus_x: f64, focus_y: f64) -> (u32, u32, u32, u32) {
+        let ratio = self.ratio();
+        let source_ratio = width as f64 / height.max(1) as f64;
+        let (crop_w, crop_h) = if source_ratio > ratio {
+            ((height as f64 * ratio).floor(), height as f64)
+        } else {
+            (width as f64, (width as f64 / ratio).floor())
+        };
+        let crop_w = (crop_w as u32).max(2) & !1;
+        let crop_h = (crop_h as u32).max(2) & !1;
+        let max_x = width.saturating_sub(crop_w);
+        let max_y = height.saturating_sub(crop_h);
+        let x = ((max_x as f64 * focus_x.clamp(0.0, 1.0)).round() as u32) & !1;
+        let y = ((max_y as f64 * focus_y.clamp(0.0, 1.0)).round() as u32) & !1;
+        (x.min(max_x) & !1, y.min(max_y) & !1, crop_w, crop_h)
+    }
+}
+
+/// The resolved model lane a stage ran on, recorded in the job file and shown
+/// in the UI. `heuristic` is the deterministic local scorer — still a model
+/// decision with a name and an effort, never an anonymous default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelRecord {
+    pub lane: String,
+    pub model: String,
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl ModelRecord {
+    pub fn heuristic(effort: &str) -> Self {
+        Self {
+            lane: "local-free".into(),
+            model: "clipfarm-heuristic".into(),
+            effort: effort.into(),
+            reason: Some("deterministic scorer; no network".into()),
+        }
+    }
+}
+
+/// The measured verdict on one rendered clip. A clip that fails QA is not
+/// handed over as finished; the failures name exactly what was measured.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct QaReport {
+    pub passed: bool,
+    pub failures: Vec<String>,
+    #[serde(default)]
+    pub words_expected: usize,
+    #[serde(default)]
+    pub words_kept: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_lufs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_dbfs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_contrast: Option<f64>,
+    #[serde(default)]
+    pub qa_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
@@ -292,7 +412,18 @@ impl CaptionStyle {
         }
     }
 
-    /// libass force_style string for burned-in captions.
+    /// (foreground, highlight, outline) as ASS `&HAABBGGRR` colours, drawn by
+    /// our own renderer — no Remotion.
+    pub fn ass_colors(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            CaptionStyle::Clean => ("&H00FFFFFF", "&H0000E5FF", "&H66000000"),
+            CaptionStyle::Bold => ("&H00FFFFFF", "&H0000E5FF", "&H99000000"),
+            CaptionStyle::Karaoke => ("&H0000E5FF", "&H0000E5FF", "&HAA000000"),
+        }
+    }
+
+    /// libass force_style string for burned-in captions. Placement is kept
+    /// inside the 9:16 safe zone (bottom 24% / right 14% are platform chrome).
     pub fn force_style(self) -> &'static str {
         match self {
             CaptionStyle::Clean => {
@@ -318,6 +449,26 @@ pub struct ClipSettings {
     /// Center of the subject as a 0..1 fraction of the source width. Used to place
     /// the 9:16 window. 0.5 is dead center.
     pub focus_x: f64,
+    /// Output aspect. `None` is the legacy vertical flag's meaning, kept so
+    /// saved projects from before aspects existed still load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect: Option<Aspect>,
+    /// Brand preset name applied to this clip, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    /// Loudness target in LUFS for the render; `None` means the platform's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loudness_lufs: Option<f64>,
+}
+
+impl ClipSettings {
+    pub fn aspect(&self) -> Aspect {
+        self.aspect.unwrap_or(if self.vertical {
+            Aspect::Portrait916
+        } else {
+            Aspect::Landscape169
+        })
+    }
 }
 
 impl Default for ClipSettings {
@@ -329,6 +480,9 @@ impl Default for ClipSettings {
             pad_start: 0.08,
             pad_end: 0.14,
             focus_x: 0.5,
+            aspect: None,
+            brand: None,
+            loudness_lufs: None,
         }
     }
 }
@@ -400,6 +554,15 @@ pub struct Clip {
     pub thumbnail: Option<PathBuf>,
     #[serde(default)]
     pub exports: Vec<ExportRecord>,
+    /// Which model lane picked this moment, and at what effort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRecord>,
+    /// The last QA verdict, when this clip has been rendered and measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa: Option<QaReport>,
+    /// Why the reframe landed where it did (face, energy, centre fallback…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reframe_reason: Option<String>,
 }
 
 impl Clip {
@@ -455,6 +618,20 @@ pub struct ProjectSettings {
     pub vertical: bool,
     /// Local-only LLM assistance; disabled by default so nothing leaves the box.
     pub llm_enabled: bool,
+    /// Dead-air floor in seconds: silences longer than this are removed
+    /// inside a clip. 0 disables tightening.
+    #[serde(default = "default_silence_floor")]
+    pub silence_floor_seconds: f64,
+    /// Active brand preset name, layered over the caption style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    /// Publish is off by default and stays off until the user enables it.
+    #[serde(default)]
+    pub publish_enabled: bool,
+}
+
+fn default_silence_floor() -> f64 {
+    0.6
 }
 
 impl Default for ProjectSettings {
@@ -465,6 +642,9 @@ impl Default for ProjectSettings {
             captions_enabled: true,
             vertical: true,
             llm_enabled: false,
+            silence_floor_seconds: default_silence_floor(),
+            brand: None,
+            publish_enabled: false,
         }
     }
 }
@@ -483,6 +663,13 @@ pub struct Project {
     pub transcript: Transcript,
     pub clips: Vec<Clip>,
     pub settings: ProjectSettings,
+    /// Resumable stage checkpoints (`ingest`, `audio`, `transcribe`, …) with
+    /// durations, so a crash resumes at the stage it stopped on.
+    #[serde(default)]
+    pub stages: Vec<crate::jobs::StageRecord>,
+    /// Resolved model lane for the last scoring run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_record: Option<ModelRecord>,
 }
 
 impl Project {

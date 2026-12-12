@@ -129,6 +129,8 @@ jobs:
         env:
           REV: ${{ steps.resolved.outputs.revision }}
           OLD: ${{ steps.pin.outputs.old }}
+          RUN_URL: ${{ steps.resolved.outputs.run_url }}
+          RUN_STARTED: ${{ steps.resolved.outputs.run_started_at }}
         run: |
           echo "## Avante Engine relock" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$OLD" ] && [ "$OLD" != "$REV" ]; then
@@ -137,4 +139,7 @@ jobs:
             echo "- Moved: none (already at ${REV:0:7})" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "- Resolved: \`${REV:-none}\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$RUN_URL" ]; then
+            echo "- Justifying run: [engine CI]($RUN_URL), started \`${RUN_STARTED:-unknown}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "- Cargo.toml: \`$(node -e 'const t=require("fs").readFileSync("Cargo.toml","utf8");const m=/avante-engine[^\n]*rev = "([0-9a-f]{40})"/.exec(t);process.stdout.write(m?m[1]:"none")')\`" >> "$GITHUB_STEP_SUMMARY"

@@ -30,6 +30,9 @@ fn clip(title: &str, caption: &str, hashtags: &[&str]) -> Clip {
         status: ClipStatus::Kept,
         thumbnail: None,
         exports: Vec::new(),
+        model: None,
+        qa: None,
+        reframe_reason: None,
     }
 }
 

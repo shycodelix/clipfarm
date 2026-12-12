@@ -13,6 +13,14 @@ pub struct AnalyzeOptions {
     pub target_clips: usize,
     pub max_seconds: f64,
     pub min_seconds: f64,
+    /// Moments per hour of source: the plan keeps 3–8 per hour unless the
+    /// caller asked for an explicit target.
+    #[serde(default = "default_clips_per_hour")]
+    pub clips_per_hour: usize,
+}
+
+fn default_clips_per_hour() -> usize {
+    5
 }
 
 impl Default for AnalyzeOptions {
@@ -21,6 +29,7 @@ impl Default for AnalyzeOptions {
             target_clips: 6,
             max_seconds: MAX_CLIP_SECONDS,
             min_seconds: 12.0,
+            clips_per_hour: default_clips_per_hour(),
         }
     }
 }
@@ -31,8 +40,64 @@ impl AnalyzeOptions {
             target_clips: project.settings.target_clips.clamp(1, 40),
             max_seconds: project.settings.max_clip_seconds.min(MAX_CLIP_SECONDS),
             min_seconds: 10.0,
+            clips_per_hour: default_clips_per_hour(),
         }
     }
+
+    /// How many moments a source of `duration_seconds` should yield:
+    /// 3–8 per hour, at least the explicit target for short sources.
+    pub fn target_for_duration(&self, duration_seconds: f64) -> usize {
+        let per_hour = (self.clips_per_hour as f64).clamp(3.0, 8.0);
+        let scaled = (duration_seconds / 3600.0 * per_hour).ceil() as usize;
+        scaled.max(self.target_clips).clamp(1, 40)
+    }
+}
+
+/// Silence boundaries inside a clip: gaps between consecutive transcript
+/// words longer than `floor_seconds`. Cutting removes the middle of each
+/// such gap, never a word — the dead-air floor the user sets.
+pub fn silence_cuts(words: &[crate::model::Word], floor_seconds: f64) -> Vec<(f64, f64)> {
+    if floor_seconds <= 0.0 {
+        return Vec::new();
+    }
+    let mut cuts = Vec::new();
+    for pair in words.windows(2) {
+        let gap_start = pair[0].end;
+        let gap_end = pair[1].start;
+        if gap_end - gap_start > floor_seconds {
+            // Keep a breath of `floor` padding split across the gap ends.
+            let keep = (floor_seconds * 0.25).min((gap_end - gap_start) / 2.0);
+            cuts.push((gap_start + keep, gap_end - keep));
+        }
+    }
+    cuts
+}
+
+/// Snap a clip edge to the nearest word/silence boundary within `slack`.
+/// Returns the edge unchanged when nothing is close enough to snap to.
+pub fn snap_edge(
+    words: &[crate::model::Word],
+    speech: &[SpeechSegment],
+    edge: f64,
+    slack: f64,
+) -> f64 {
+    let mut best: Option<f64> = None;
+    let mut consider = |candidate: f64| {
+        if (candidate - edge).abs() <= slack
+            && best.is_none_or(|current: f64| (candidate - edge).abs() < (current - edge).abs())
+        {
+            best = Some(candidate);
+        }
+    };
+    for word in words {
+        consider(word.start);
+        consider(word.end);
+    }
+    for segment in speech {
+        consider(segment.start);
+        consider(segment.end);
+    }
+    best.unwrap_or(edge)
 }
 
 #[derive(Debug, Clone)]
@@ -103,13 +168,18 @@ pub fn plan_clips(
     let used_transcript = !project.transcript.words.is_empty();
     let mut ranked = candidates;
     ranked.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-    ranked.truncate(options.target_clips.clamp(1, 40));
+    ranked.truncate(options.target_for_duration(media_duration));
 
     progress(0.86, "writing titles");
     let mut clips: Vec<Clip> = ranked
         .into_iter()
         .enumerate()
         .map(|(index, (start, end, score, reasons, hook))| {
+            // Sentence/silence boundaries only: snap both edges to the
+            // nearest word or speech edge, never mid-word.
+            let snapped_start = snap_edge(&project.transcript.words, speech, start, 0.24);
+            let snapped_end = snap_edge(&project.transcript.words, speech, end, 0.24);
+            let (start, end) = (snapped_start.min(snapped_end - 2.0).max(0.0), snapped_end.max(snapped_start + 2.0));
             let words = project.transcript.words_between(start, end);
             let meta = metadata::generate(&words, project.niche, project.platform, &profile);
             let captions = if words.is_empty() {
@@ -157,9 +227,16 @@ pub fn plan_clips(
                 status: ClipStatus::Kept,
                 thumbnail: None,
                 exports: Vec::new(),
+                model: None,
+                qa: None,
+                reframe_reason: None,
             };
             clip.end = clip.end.min(media_duration.max(0.0)).max(clip.start + 2.0);
             clip.enforce_cap();
+            clip.reframe_reason = Some(
+                "energy-window focus centre; full-frame fallback when no subject is found"
+                    .into(),
+            );
             clip
         })
         .collect();
@@ -390,6 +467,8 @@ mod tests {
             transcript: Transcript::default(),
             clips: Vec::new(),
             settings: Default::default(),
+            stages: Vec::new(),
+            model_record: None,
         }
     }
 

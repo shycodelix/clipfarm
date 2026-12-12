@@ -26,6 +26,15 @@ use crate::palette;
 use crate::theme::{self, Palette};
 use clipfarm_core::filter::{ClipFilter, ClipSort};
 
+fn project_qa_loudness(project: &Option<Project>, clip_id: Uuid) -> f64 {
+    project
+        .as_ref()
+        .and_then(|project| project.clips.iter().find(|clip| clip.id == clip_id))
+        .and_then(|clip| clip.qa.as_ref())
+        .and_then(|qa| qa.loudness_lufs)
+        .unwrap_or(f64::NAN)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Farm,
@@ -100,6 +109,8 @@ struct Job {
     started: Instant,
     /// Preview renders open in the system player and are not recorded as exports.
     preview: bool,
+    /// Resolved model lane for this job, shown in the job bar.
+    model: Option<String>,
 }
 
 #[derive(Clone)]
@@ -118,6 +129,8 @@ enum JobEvent {
         fraction: f32,
         message: String,
     },
+    /// A finished render plus its measured QA verdict.
+    ExportedQa(Box<(ExportOutcome, clipfarm_core::model::QaReport)>),
     Harvest {
         project: Box<Project>,
         warnings: Vec<String>,
@@ -488,6 +501,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let event = match clipfarm_core::trends::refresh_from_url(&url) {
@@ -543,6 +557,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         self.warnings.clear();
         self.thumbnails.clear();
@@ -572,6 +587,7 @@ impl ClipfarmApp {
                     target_clips: request.target_clips,
                     max_seconds: request.max_seconds,
                     min_seconds: 10.0,
+                    clips_per_hour: 5,
                 };
                 let report =
                     pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
@@ -629,6 +645,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<(Project, Vec<String>)> {
@@ -637,6 +654,7 @@ impl ClipfarmApp {
                     target_clips,
                     max_seconds,
                     min_seconds: 10.0,
+                    clips_per_hour: 5,
                 };
                 let report =
                     pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
@@ -684,6 +702,8 @@ impl ClipfarmApp {
             kind: ExportKind::Rendered,
             output,
             quality: Quality::Small,
+            aspect: None,
+            qa_gate: false,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         cancel::reset();
@@ -695,6 +715,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: true,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<ExportOutcome> {
@@ -741,6 +762,8 @@ impl ClipfarmApp {
             kind,
             output,
             quality,
+            aspect: None,
+            qa_gate: kind == ExportKind::Rendered,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         cancel::reset();
@@ -760,26 +783,46 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<ExportOutcome> {
+            let with_qa = options.qa_gate;
+            let result = (|| -> anyhow::Result<Box<JobEvent>> {
                 let tools = Tools::discover(&config)?;
-                clipfarm_core::export_clip(
-                    &tools,
-                    &project_snapshot,
-                    &clip,
-                    &options,
-                    &mut |fraction, message| {
-                        let _ = tx.send(JobEvent::Progress {
-                            stage: "export".into(),
-                            fraction,
-                            message: message.to_string(),
-                        });
-                    },
-                )
+                if with_qa {
+                    let (outcome, report) = clipfarm_core::export::export_with_qa(
+                        &tools,
+                        &project_snapshot,
+                        &clip,
+                        &options,
+                        &mut |fraction, message| {
+                            let _ = tx.send(JobEvent::Progress {
+                                stage: "export".into(),
+                                fraction,
+                                message: message.to_string(),
+                            });
+                        },
+                    )?;
+                    Ok(Box::new(JobEvent::ExportedQa(Box::new((outcome, report)))))
+                } else {
+                    let outcome = clipfarm_core::export_clip(
+                        &tools,
+                        &project_snapshot,
+                        &clip,
+                        &options,
+                        &mut |fraction, message| {
+                            let _ = tx.send(JobEvent::Progress {
+                                stage: "export".into(),
+                                fraction,
+                                message: message.to_string(),
+                            });
+                        },
+                    )?;
+                    Ok(Box::new(JobEvent::Exported(Box::new(outcome))))
+                }
             })();
             let event = match result {
-                Ok(outcome) => JobEvent::Exported(Box::new(outcome)),
+                Ok(event) => *event,
                 Err(error) => JobEvent::Failed(format!("{error:#}")),
             };
             let _ = tx.send(event);
@@ -853,6 +896,41 @@ impl ClipfarmApp {
                         vertical: None,
                         encoder_bucket: None,
                     });
+                    finished = true;
+                }
+                JobEvent::ExportedQa(pair) => {
+                    let (outcome, report) = *pair;
+                    let passed = report.passed;
+                    let failures = report.failures.clone();
+                    if let Some(project) = self.project.as_mut() {
+                        if let Some(clip) = project
+                            .clips
+                            .iter_mut()
+                            .find(|clip| clip.id == outcome.clip_id)
+                        {
+                            clipfarm_core::export::record_export(clip, &outcome);
+                            clip.qa = Some(report);
+                        }
+                        if let Err(error) = project::save_project(project) {
+                            self.toast(format!("Exported, but could not save: {error}"), false);
+                        }
+                    }
+                    self.refresh_projects();
+                    if passed {
+                        self.toast(
+                            format!(
+                                "QA pass · {:.1} LUFS · {} words kept",
+                                project_qa_loudness(&self.project, outcome.clip_id),
+                                outcome.path.display()
+                            ),
+                            true,
+                        );
+                    } else {
+                        self.toast(
+                            format!("QA FAIL: {}", failures.join("; ")),
+                            false,
+                        );
+                    }
                     finished = true;
                 }
                 JobEvent::Exported(outcome) => {
@@ -1588,6 +1666,50 @@ impl ClipfarmApp {
                 }
             });
         });
+        if let Some(job) = &self.job {
+            ui.horizontal(|ui| {
+                theme::chip(
+                    ui,
+                    p.card_alt,
+                    p.amber,
+                    &format!("● {} · {} · running in the background", job.label, job.stage),
+                );
+                if let Some(model) = &job.model {
+                    ui.label(RichText::new(model.clone()).size(10.5).color(p.faint));
+                }
+                ui.label(
+                    RichText::new(format!("{:.0}% · {}s", job.fraction * 100.0, job.started.elapsed().as_secs()))
+                        .size(10.5)
+                        .color(p.muted),
+                );
+            });
+        } else if let Some(project) = &self.project {
+            if let Some(model) = &project.model_record {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "model {} · {} · {} effort",
+                            model.lane, model.model, model.effort
+                        ))
+                        .size(10.5)
+                        .color(p.faint),
+                    );
+                    if !project.stages.is_empty() {
+                        let summary: Vec<String> = project
+                            .stages
+                            .iter()
+                            .map(|stage| format!("{} {:.1}s", stage.stage, stage.duration_ms as f64 / 1000.0))
+                            .collect();
+                        ui.label(
+                            RichText::new(summary.join(" · ")).size(10.5).color(p.faint),
+                        );
+                    }
+                    if let Some(next) = project.next_stage() {
+                        ui.label(RichText::new(format!("next: {next}")).size(10.5).color(p.muted));
+                    }
+                });
+            }
+        }
         ui.add_space(10.0);
     }
 
@@ -2077,6 +2199,11 @@ impl ClipfarmApp {
         let mut end_typing = false;
         let mut toggle_captions: Option<bool> = None;
         let mut toggle_vertical: Option<bool> = None;
+        let mut caption_word_edit: Option<(usize, String)> = None;
+        let mut caption_word_hide: Option<usize> = None;
+        let mut aspect_pick: Option<clipfarm_core::model::Aspect> = None;
+        let mut brand_pick: Option<String> = None;
+        let mut publish_toggle: Option<bool> = None;
         let mut do_undo = false;
         let mut do_redo = false;
         let mut do_reanalyze = false;
@@ -2686,6 +2813,144 @@ impl ClipfarmApp {
                                             .color(p.mint),
                                     );
                                 }
+                                // Caption word editor: click a word's ✎ to fix
+                                // a mis-hearing, ✕ to hide it from the captions.
+                                // Words feed the pop renderer, so the fix lands
+                                // in the burn and the SRT alike.
+                                ui.add_space(10.0);
+                                theme::kicker(ui, p, "Caption words");
+                                let caption_words: Vec<String> = clip
+                                    .captions
+                                    .iter()
+                                    .flat_map(|caption| {
+                                        caption.words.iter().map(|word| word.text.clone())
+                                    })
+                                    .collect();
+                                if caption_words.is_empty() {
+                                    ui.label(
+                                        RichText::new("No word captions on this clip.")
+                                            .size(11.0)
+                                            .color(p.faint),
+                                    );
+                                } else {
+                                    for (word_index, word_text) in caption_words.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(word_text).size(11.5).color(p.muted));
+                                            let mut edited = word_text.clone();
+                                            let response = ui.add(
+                                                egui::TextEdit::singleline(&mut edited)
+                                                    .desired_width(110.0)
+                                                    .hint_text("fix word"),
+                                            );
+                                            if response.lost_focus() && edited != *word_text && !edited.trim().is_empty() {
+                                                caption_word_edit = Some((word_index, edited));
+                                            }
+                                            if ui.button("✕").clicked() {
+                                                caption_word_hide = Some(word_index);
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.add_space(10.0);
+                                theme::kicker(ui, p, "Aspect");
+                                let current_aspect = clip.settings.aspect();
+                                ui.horizontal_wrapped(|ui| {
+                                    for aspect in clipfarm_core::model::Aspect::ALL {
+                                        let selected = aspect == current_aspect;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(aspect.label()).size(11.5).color(
+                                                        if selected { p.accent_ink } else { p.muted },
+                                                    ),
+                                                )
+                                                .fill(if selected { p.accent } else { p.card_alt }),
+                                            )
+                                            .clicked()
+                                            && !selected
+                                        {
+                                            aspect_pick = Some(aspect);
+                                        }
+                                    }
+                                });
+                                let brands = clipfarm_core::brands::list_brands();
+                                if !brands.is_empty() {
+                                    ui.add_space(8.0);
+                                    theme::kicker(ui, p, "Brand preset");
+                                    ui.horizontal_wrapped(|ui| {
+                                        for brand in &brands {
+                                            if theme::quiet(ui, p, &brand.name).clicked() {
+                                                brand_pick = Some(brand.name.clone());
+                                            }
+                                        }
+                                    });
+                                }
+                                if let Some(model) = &clip.model {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "picked by {} · {} · {} effort",
+                                            model.lane, model.model, model.effort
+                                        ))
+                                        .size(10.5)
+                                        .color(p.faint),
+                                    );
+                                }
+                                if let Some(reason) = &clip.reframe_reason {
+                                    ui.label(
+                                        RichText::new(format!("reframe: {reason}"))
+                                            .size(10.5)
+                                            .color(p.faint),
+                                    );
+                                }
+                                if let Some(qa) = &clip.qa {
+                                    ui.add_space(6.0);
+                                    let (lufs, peak, contrast) = (
+                                        qa.loudness_lufs.unwrap_or(f64::NAN),
+                                        qa.peak_dbfs.unwrap_or(f64::NAN),
+                                        qa.caption_contrast.unwrap_or(f64::NAN),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "QA {} · {lufs:.1} LUFS · peak {peak:.1} dBFS · contrast {contrast:.1}:1 · words {}/{}",
+                                            if qa.passed { "PASS" } else { "FAIL" },
+                                            qa.words_kept,
+                                            qa.words_expected,
+                                        ))
+                                        .size(11.0)
+                                        .color(if qa.passed { p.mint } else { p.amber }),
+                                    );
+                                    for failure in &qa.failures {
+                                        ui.label(
+                                            RichText::new(format!("✗ {failure}"))
+                                                .size(10.5)
+                                                .color(p.amber),
+                                        );
+                                    }
+                                }
+                                ui.add_space(10.0);
+                                theme::kicker(ui, p, "Publish (off by default)");
+                                let mut publish_on = self
+                                    .project
+                                    .as_ref()
+                                    .map(|project| project.settings.publish_enabled)
+                                    .unwrap_or(false);
+                                if ui
+                                    .checkbox(
+                                        &mut publish_on,
+                                        RichText::new("allow publishing after approval").size(12.0),
+                                    )
+                                    .changed()
+                                {
+                                    publish_toggle = Some(publish_on);
+                                }
+                                ui.label(
+                                    RichText::new(
+                                        "Exact title, caption and hashtags are shown for approval first; nothing posts from here without it.",
+                                    )
+                                    .size(10.5)
+                                    .color(p.faint),
+                                );
                                 ui.add_space(12.0);
                                 ui.separator();
                                 ui.add_space(8.0);
@@ -3025,6 +3290,74 @@ impl ClipfarmApp {
             self.redo();
         }
 
+        if let Some((word_index, text)) = caption_word_edit {
+            self.push_undo("caption word");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    let mut flat: Vec<_> = clip
+                        .captions
+                        .iter_mut()
+                        .flat_map(|caption| caption.words.iter_mut())
+                        .collect();
+                    if let Some(word) = flat.get_mut(word_index) {
+                        word.text = text;
+                    }
+                    let words: Vec<_> = clip
+                        .captions
+                        .iter()
+                        .flat_map(|caption| caption.words.iter().cloned())
+                        .collect();
+                    clip.captions = clipfarm_core::captions::pop_lines(&words, 4);
+                }
+            }
+            self.save();
+        }
+        if let Some(word_index) = caption_word_hide {
+            self.push_undo("hide caption word");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    let mut words: Vec<_> = clip
+                        .captions
+                        .iter()
+                        .flat_map(|caption| caption.words.iter().cloned())
+                        .collect();
+                    if word_index < words.len() {
+                        words.remove(word_index);
+                    }
+                    clip.captions = clipfarm_core::captions::pop_lines(&words, 4);
+                }
+            }
+            self.save();
+        }
+        if let Some(aspect) = aspect_pick {
+            self.push_undo("aspect");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    clip.settings.aspect = Some(aspect);
+                    clip.settings.vertical = aspect == clipfarm_core::model::Aspect::Portrait916;
+                }
+            }
+            self.save();
+        }
+        if let Some(name) = brand_pick {
+            self.push_undo("brand preset");
+            if let Some(preset) = clipfarm_core::brands::load_brand(&name) {
+                if let Some(project) = self.project.as_mut() {
+                    if let Some(clip) = project.clips.get_mut(self.selected) {
+                        preset.apply(&mut clip.settings);
+                    }
+                    project.settings.brand = Some(name);
+                }
+            }
+            self.save();
+        }
+        if let Some(enabled) = publish_toggle {
+            self.push_undo("publish");
+            if let Some(project) = self.project.as_mut() {
+                project.settings.publish_enabled = enabled;
+            }
+            self.save();
+        }
         if dirty {
             self.save();
         }
@@ -3757,6 +4090,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = clipfarm_core::models::download(&mut |fraction, message| {
@@ -4156,6 +4490,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<clipfarm_core::BatchReport> {
@@ -4255,6 +4590,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<PathBuf> {
@@ -4284,6 +4620,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = clipfarm_core::updates::update_yt_dlp(&mut |fraction, message| {
@@ -4346,6 +4683,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<Vec<PathBuf>> {
@@ -4464,6 +4802,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<clipfarm_core::BatchReport> {

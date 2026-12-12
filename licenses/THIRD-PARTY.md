@@ -12,6 +12,31 @@ into clipfarm's own executable. Each keeps its own licence terms.
 | whisper model weights (`ggml-*.bin`) | no — downloaded by the user into `<data>/models` | as stated by the model publisher | <https://huggingface.co/ggerganov/whisper.cpp> |
 | Ollama | no — optional, machine-wide service on loopback | MIT | <https://github.com/ollama/ollama> |
 | egui / eframe | linked into the app | MIT / Apache-2.0 | <https://github.com/emilk/egui> |
+| faster-whisper (optional transcriber) | no — user-installed | MIT | <https://github.com/SYSTRAN/faster-whisper> |
+| WhisperX (optional word alignment) | no — user-installed | BSD | <https://github.com/m-bain/whisperX> |
+| silero-vad (optional ONNX VAD) | no — user-installed model | MIT | <https://github.com/snakers4/silero-vad> |
+| ONNX Runtime (optional vision models) | no — not linked yet | MIT | <https://github.com/microsoft/onnxruntime> |
+
+## Adopted-source notices (code copied under MIT/Apache/BSD/Unlicense only)
+
+Every file adopted from another project carries its source URL, licence name
+and author below. Ideas from AGPL/noncommercial/paid-licence projects
+(reelsaw, neonclipping, supoclip, Remotion) were reimplemented, never copied —
+see [`../docs/RESEARCH.md`](../docs/RESEARCH.md).
+
+| Source URL | Licence | Author | What was taken |
+| --- | --- | --- | --- |
+| <https://github.com/ghost1412/shortsflow> | MIT | ghost1412 | MCP-ready job shape, per-clip note + fix pattern (ideas; Python not copied) |
+| <https://github.com/fralapo/clippyme> | MIT | fralapo | still-camera-in-shot rule, resumable jobs, contain fallback (ideas) |
+| <https://github.com/jameselle/clipper> | MIT | jameselle | QA contract: word survival, loudness, silence gates (`qa.rs`, ideas + thresholds) |
+| <https://github.com/mehbul/chopify> | MIT | Mehbul Islam | resumable checkpoints, layered brand presets, SRT-edit contract (ideas) |
+| <https://github.com/GrepCut/OpenClipper> | MIT | GrepCut | layout decision reasons retained, shot-cut tracker resets (ideas) |
+| <https://github.com/WyattBlue/auto-editor> | Unlicense | WyattBlue | keep/cut label + margin model for dead-air floor (ideas) |
+
+## licences.txt
+
+The same adopted-source table is mirrored in [`licenses.txt`](licenses.txt)
+for packagers that read a flat text file.
 
 ## Why whisper.cpp and Ollama are not in the installer
 

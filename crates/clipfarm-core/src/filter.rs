@@ -183,6 +183,9 @@ mod tests {
             } else {
                 Vec::new()
             },
+            model: None,
+            qa: None,
+            reframe_reason: None,
         }
     }
 

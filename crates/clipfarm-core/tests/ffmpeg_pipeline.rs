@@ -110,6 +110,7 @@ fn local_pipeline_probes_plans_and_exports() {
         target_clips: 4,
         max_seconds: 60.0,
         min_seconds: 4.0,
+        clips_per_hour: 5,
     };
     let report =
         pipeline::analyze(&tools, &mut project, &options, &mut |_, _| {}).expect("analyze");
@@ -150,8 +151,10 @@ fn local_pipeline_probes_plans_and_exports() {
     .expect("rendered export");
     assert!(rendered_path.is_file());
     let rendered_info = clipfarm_core::media::probe(&tools, &rendered_path).expect("probe render");
-    assert_eq!(rendered_info.width, 1080);
-    assert_eq!(rendered_info.height, 1920);
+    // Zero downscale: a 1280×720 sourceexports its native 9:16 crop
+    // (405×720 even-trimmed), never an invented 1080×1920.
+    assert_eq!(rendered_info.width, 404);
+    assert_eq!(rendered_info.height, 720);
     assert!(rendered_info.duration <= 60.5);
     assert_eq!(rendered.kind, ExportKind::Rendered);
 

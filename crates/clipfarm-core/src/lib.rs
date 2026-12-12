@@ -7,13 +7,16 @@
 //! requires a network is an explicitly configured, local-only Ollama endpoint.
 
 pub mod analyze;
+pub mod audio;
 pub mod binaries;
+pub mod brands;
 pub mod cancel;
 pub mod captions;
 pub mod config;
 pub mod export;
 pub mod filter;
 pub mod ingest;
+pub mod jobs;
 pub mod llm;
 pub mod media;
 pub mod metadata;
@@ -22,7 +25,9 @@ pub mod models;
 pub mod observe;
 pub mod pipeline;
 pub mod project;
+pub mod qa;
 pub mod refine;
+pub mod router;
 pub mod share;
 pub mod tools;
 pub mod transcribe;
@@ -41,8 +46,8 @@ pub use export::{
     ExportOutcome, Quality,
 };
 pub use model::{
-    Caption, CaptionStyle, Clip, ClipSettings, ExportKind, MediaInfo, Niche, Platform, Project,
-    Source, SourceKind, Transcript, Word, MAX_CLIP_SECONDS,
+    Aspect, Caption, CaptionStyle, Clip, ClipSettings, ExportKind, MediaInfo, ModelRecord, Niche,
+    Platform, Project, QaReport, Source, SourceKind, Transcript, Word, MAX_CLIP_SECONDS,
 };
 pub use project::{data_dir, load_project, new_project, save_project};
 pub use tools::{

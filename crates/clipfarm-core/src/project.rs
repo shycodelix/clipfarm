@@ -53,6 +53,8 @@ pub fn new_project(
         transcript: Transcript::default(),
         clips: Vec::new(),
         settings: ProjectSettings::default(),
+        stages: Vec::new(),
+        model_record: None,
     }
 }
 

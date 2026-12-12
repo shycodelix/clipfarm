@@ -347,6 +347,8 @@ mod tests {
             transcript: Transcript::default(),
             clips: vec![],
             settings: Default::default(),
+            stages: vec![],
+            model_record: None,
         };
         let clip = Clip {
             id: Uuid::new_v4(),
@@ -363,6 +365,9 @@ mod tests {
             status: crate::model::ClipStatus::Kept,
             thumbnail: None,
             exports: vec![],
+            model: None,
+            qa: None,
+            reframe_reason: None,
         };
         (project, clip)
     }

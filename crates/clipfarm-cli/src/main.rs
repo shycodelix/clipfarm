@@ -167,13 +167,64 @@ enum Command {
         /// Bypass edits: trim only, stream copy, no captions or reframing.
         #[arg(long)]
         raw: bool,
-        /// Rendered 9:16 short with captions (default).
+        /// Rendered short with captions (default).
         #[arg(long)]
         rendered: bool,
         #[arg(long, value_enum, default_value_t = QualityArg::Balanced)]
         quality: QualityArg,
+        /// Output aspect for a rendered export: 9:16, 16:9 or 1:1.
+        #[arg(long, value_name = "ASPECT")]
+        aspect: Option<String>,
         #[arg(long)]
         out: Option<String>,
+    },
+    /// Run one pipeline stage of a project alone (audio|transcribe|score|…).
+    Stage {
+        project: String,
+        stage: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure QA for an exported clip (loudness, peak, words, contrast).
+    Qa {
+        project: String,
+        clip: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show or apply a brand preset (caption style, loudness, aspect).
+    Brand {
+        project: Option<String>,
+        /// Preset name to apply; omit with --list to list presets.
+        name: Option<String>,
+        #[arg(long)]
+        list: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the exact post copy for approval. Publish stays off unless the
+    /// project enabled it; this command never posts.
+    Publish {
+        project: String,
+        clip: String,
+        #[arg(long)]
+        approve: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the long-video acceptance job: ingest → clips → QA report (JSON).
+    Autoclip {
+        input: String,
+        #[arg(long, default_value = "generic")]
+        niche: String,
+        #[arg(long, default_value = "tiktok")]
+        platform: String,
+        #[arg(long, default_value_t = 6)]
+        clips: usize,
+        #[arg(long, value_name = "DIR")]
+        out: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Show bundled trend profiles or refresh them from a user-selected HTTPS feed.
     Trends {
@@ -576,6 +627,7 @@ fn run() -> Result<()> {
             raw,
             rendered: _,
             quality,
+            aspect,
             out,
         } => {
             let tools = Tools::discover(&config)?;
@@ -589,10 +641,16 @@ fn run() -> Result<()> {
             let output = out.map(std::path::PathBuf::from).unwrap_or_else(|| {
                 pipeline::export_path(&project, &project.clips[index], index, kind)
             });
+            let aspect = aspect
+                .as_deref()
+                .map(clipfarm_core::model::Aspect::parse)
+                .transpose()?;
             let options = ExportOptions {
                 kind,
                 output: output.clone(),
                 quality: quality.into(),
+                aspect,
+                qa_gate: kind == ExportKind::Rendered,
             };
             let clip_snapshot = project.clips[index].clone();
             let outcome = clipfarm_core::export_clip(
@@ -602,6 +660,40 @@ fn run() -> Result<()> {
                 &options,
                 &mut |fraction, message| progress("export", fraction, message),
             )?;
+            if kind == ExportKind::Rendered {
+                let (loudness, peak) = clipfarm_core::qa::measure_loudness(&tools, &output)
+                    .map(|(lufs, tp)| (Some(lufs), Some(tp)))
+                    .unwrap_or((None, None));
+                let frame = project.source.as_ref().and_then(|source| {
+                    let at = clip_snapshot.start + (clip_snapshot.duration() * 0.25).min(2.5);
+                    clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
+                });
+                let attempts = clip_snapshot.qa.as_ref().map(|qa| qa.qa_attempts).unwrap_or(0) + 1;
+                let report = clipfarm_core::qa::check_clip(
+                    &project,
+                    &clip_snapshot,
+                    loudness,
+                    peak,
+                    frame,
+                    attempts,
+                );
+                let passed = report.passed;
+                let failures = report.failures.clone();
+                project.clips[index].qa = Some(report);
+                let qa = project.clips[index].qa.as_ref().expect("just set");
+                println!(
+                    "  QA {} · {} LUFS · peak {:.1} dBFS · contrast {:.1}:1 · words {}/{}",
+                    if passed { "PASS" } else { "FAIL" },
+                    loudness.map(|v| format!("{v:.1}")).unwrap_or_else(|| "?".into()),
+                    peak.unwrap_or(f64::NAN),
+                    qa.caption_contrast.unwrap_or(f64::NAN),
+                    qa.words_kept,
+                    qa.words_expected,
+                );
+                for failure in &failures {
+                    println!("    ✗ {failure}");
+                }
+            }
             if let Some(srt) = clipfarm_core::sidecar_subtitles(&clip_snapshot, &output)? {
                 println!("  subtitles {}", srt.display());
             }
@@ -619,6 +711,261 @@ fn run() -> Result<()> {
                 outcome.path.display()
             );
             println!("    {}\n", outcome.note);
+            Ok(())
+        }
+        Command::Stage {
+            project: selector,
+            stage,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let mut project = project::load_project(&selector)?;
+            let note = pipeline::run_stage(
+                &tools,
+                &mut project,
+                &stage,
+                &mut |fraction, message| progress("stage", fraction, message),
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "project": project.id,
+                        "stage": stage,
+                        "note": note,
+                        "stages": project.stages,
+                        "next": project.next_stage(),
+                    }))?
+                );
+            } else {
+                println!("\n  stage {stage} · {note}\n");
+            }
+            Ok(())
+        }
+        Command::Qa {
+            project: selector,
+            clip,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let project = project::load_project(&selector)?;
+            let index = pipeline::find_clip_index(&project, &clip)?;
+            let clip = &project.clips[index];
+            let latest = clip
+                .exports
+                .last()
+                .ok_or_else(|| anyhow::anyhow!("Clip {} has no export to measure yet.", index + 1))?;
+            let (loudness, peak) = clipfarm_core::qa::measure_loudness(&tools, &latest.path)
+                .map(|(lufs, tp)| (Some(lufs), Some(tp)))
+                .unwrap_or((None, None));
+            let frame = project.source.as_ref().and_then(|source| {
+                let at = clip.start + (clip.duration() * 0.25).min(2.5);
+                clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
+            });
+            let attempts = clip.qa.as_ref().map(|qa| qa.qa_attempts).unwrap_or(0) + 1;
+            let report = clipfarm_core::qa::check_clip(&project, clip, loudness, peak, frame, attempts);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "clip": index + 1,
+                    "path": latest.path,
+                    "qa": report,
+                }))?);
+            } else {
+                println!(
+                    "\n  QA {} · {} LUFS · peak {:.1} dBFS · contrast {:.1}:1 · words {}/{}\n",
+                    if report.passed { "PASS" } else { "FAIL" },
+                    loudness.map(|v| format!("{v:.1}")).unwrap_or_else(|| "?".into()),
+                    peak.unwrap_or(f64::NAN),
+                    report.caption_contrast.unwrap_or(f64::NAN),
+                    report.words_kept,
+                    report.words_expected,
+                );
+                for failure in &report.failures {
+                    println!("    ✗ {failure}");
+                }
+            }
+            Ok(())
+        }
+        Command::Brand {
+            project,
+            name,
+            list,
+            json,
+        } => {
+            let brands = clipfarm_core::brands::list_brands();
+            if list || name.is_none() && project.is_none() {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&brands)?);
+                } else if brands.is_empty() {
+                    println!("\n  No brand presets yet. Save one as <data>/brands/<name>.json.\n");
+                } else {
+                    for brand in &brands {
+                        println!("  {} · {}", brand.name, brand.caption_style.label());
+                    }
+                }
+                return Ok(());
+            }
+            let Some(name) = name else {
+                return Err(anyhow::anyhow!("`clipfarm brand <project> <name>` applies a preset."));
+            };
+            let Some(preset) = clipfarm_core::brands::load_brand(&name) else {
+                return Err(anyhow::anyhow!(
+                    "No brand preset `{name}`. Run `clipfarm brand --list`."
+                ));
+            };
+            let Some(selector) = project else {
+                return Err(anyhow::anyhow!("Give a project to apply the preset to."));
+            };
+            let mut project = project::load_project(&selector)?;
+            for clip in &mut project.clips {
+                preset.apply(&mut clip.settings);
+            }
+            project.settings.brand = Some(preset.name.clone());
+            project::save_project(&mut project)?;
+            println!("\n  brand {} applied to {} clips.\n", preset.name, project.clips.len());
+            Ok(())
+        }
+        Command::Publish {
+            project: selector,
+            clip,
+            approve,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let mut project = project::load_project(&selector)?;
+            let index = pipeline::find_clip_index(&project, &clip)?;
+            let target = project.platform;
+            let copy = {
+                let clip = &project.clips[index];
+                clipfarm_core::share::compose(target, &clip.title, &clip.caption, &clip.hashtags)
+            };
+            let enabled = project.settings.publish_enabled;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "platform": target.slug(),
+                        "enabled": enabled,
+                        "approved": approve,
+                        "title": copy.title,
+                        "caption": copy.caption,
+                        "hashtags": copy.hashtags,
+                        "copy": copy.text(),
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("\n  {} · publish {}", target.label(), if enabled { "enabled" } else { "OFF by default" });
+            println!("  title:       {}", copy.title);
+            println!("  caption:     {}", copy.caption);
+            println!("  hashtags:    {}", copy.hashtag_line());
+            if !enabled {
+                println!("\n  Publishing is off for this project. Nothing was posted.\n  Enable it, review this exact copy, then re-run with --approve.\n");
+                return Ok(());
+            }
+            if !approve {
+                println!("\n  Review the copy above, then re-run with --approve to post.\n");
+                return Ok(());
+            }
+            let _ = &tools;
+            println!("\n  Approved copy accepted. No platform uploader is bundled in this build, so nothing left the machine.\n");
+            Ok(())
+        }
+        Command::Autoclip {
+            input,
+            niche,
+            platform,
+            clips,
+            out,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let niche = Niche::parse(&niche)?;
+            let platform = Platform::parse(&platform)?;
+            let mut project = pipeline::create_project(
+                &tools,
+                &input,
+                None,
+                niche,
+                platform,
+                &mut |fraction, message| progress("ingest", fraction, message),
+            )?;
+            let options = clipfarm_core::analyze::AnalyzeOptions {
+                target_clips: clips,
+                ..Default::default()
+            };
+            let report = pipeline::analyze(
+                &tools,
+                &mut project,
+                &options,
+                &mut |fraction, message| progress("analyze", fraction, message),
+            )?;
+            let out_dir = out
+                .as_deref()
+                .map(std::path::Path::new)
+                .unwrap_or_else(|| &project::export_dir(&project));
+            let indices: Vec<usize> = (0..project.clips.len()).collect();
+            let batch = if indices.is_empty() {
+                clipfarm_core::export::BatchReport::default()
+            } else {
+                clipfarm_core::export_batch_in(
+                    &tools,
+                    &mut project,
+                    &indices,
+                    ExportKind::Rendered,
+                    QualityArg::Balanced.into(),
+                    Some(out_dir),
+                    &mut |fraction, message| progress("export", fraction, message),
+                )?
+            };
+            let mut clip_reports: Vec<serde_json::Value> = Vec::new();
+            for (index, outcome) in batch.outcomes.iter().enumerate() {
+                let clip = &project.clips[indices[index]];
+                let (loudness, peak) = clipfarm_core::qa::measure_loudness(&tools, &outcome.path)
+                    .map(|(lufs, tp)| (Some(lufs), Some(tp)))
+                    .unwrap_or((None, None));
+                let frame = project.source.as_ref().and_then(|source| {
+                    let at = clip.start + (clip.duration() * 0.25).min(2.5);
+                    clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
+                });
+                let qa = clipfarm_core::qa::check_clip(&project, clip, loudness, peak, frame, 1);
+                clip_reports.push(serde_json::json!({
+                    "index": indices[index] + 1,
+                    "file": outcome.path,
+                    "preset": outcome.preset,
+                    "bytes": outcome.bytes,
+                    "duration": outcome.duration,
+                    "qa": qa,
+                }));
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "project": project.id,
+                        "name": project.name,
+                        "source_duration": project.media.as_ref().map(|m| m.duration),
+                        "clips_planned": report.clips,
+                        "transcribed": report.transcribed,
+                        "stage_durations_ms": report.stage_durations_ms,
+                        "model": project.model_record,
+                        "exported": batch.exported(),
+                        "failed": batch.failed(),
+                        "cancelled": batch.cancelled,
+                        "clips": clip_reports,
+                    }))?
+                );
+            } else {
+                println!(
+                    "\n  autoclip · {} clips planned · {} exported · {} failed\n",
+                    report.clips,
+                    batch.exported(),
+                    batch.failed()
+                );
+                for entry in &clip_reports {
+                    println!("  {entry}");
+                }
+            }
             Ok(())
         }
         Command::ExportAll {
@@ -937,6 +1284,7 @@ fn analyze_project(
         target_clips: clips.clamp(1, 40),
         max_seconds: max_seconds.clamp(4.0, MAX_CLIP_SECONDS),
         min_seconds: 10.0,
+        clips_per_hour: 5,
     };
     let report = pipeline::analyze(tools, project, &options, &mut |fraction, message| {
         progress("analyze", fraction, message)

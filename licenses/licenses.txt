@@ -1,0 +1,36 @@
+clipfarm third-party notices
+==============================
+
+Bundled / linked components keep their own licences; see licenses/THIRD-PARTY.md
+and licenses/FFMPEG-LICENSE.md for the full text and terms.
+
+FFmpeg / ffprobe — GPL-2.0-or-later (builds include libx264 GPL-2.0, libass ISC)
+  https://ffmpeg.org/download.html
+yt-dlp — Unlicense (MIT/ISC components inside)
+  https://github.com/yt-dlp/yt-dlp
+whisper.cpp — MIT (optional, runtime-detected, not shipped)
+  https://github.com/ggml-org/whisper.cpp
+Ollama — MIT (optional loopback service, not shipped)
+  https://github.com/ollama/ollama
+egui / eframe — MIT / Apache-2.0 (linked)
+  https://github.com/emilk/egui
+faster-whisper — MIT (optional transcriber, user-installed)
+  https://github.com/SYSTRAN/faster-whisper
+WhisperX — BSD (optional, user-installed)
+  https://github.com/m-bain/whisperX
+silero-vad — MIT (optional ONNX VAD model, user-installed)
+  https://github.com/snakers4/silero-vad
+ONNX Runtime — MIT (optional, not linked yet)
+  https://github.com/microsoft/onnxruntime
+
+Adopted source (MIT/Apache/BSD/Unlicense only; each entry: URL, licence, author):
+  https://github.com/ghost1412/shortsflow — MIT — ghost1412 — MCP job shape (ideas)
+  https://github.com/fralapo/clippyme — MIT — fralapo — resumable jobs, contain fallback (ideas)
+  https://github.com/jameselle/clipper — MIT — jameselle — QA word-survival/loudness gates
+  https://github.com/mehbul/chopify — MIT — Mehbul Islam — checkpoints, brand presets (ideas)
+  https://github.com/GrepCut/OpenClipper — MIT — GrepCut — layout decision reasons (ideas)
+  https://github.com/WyattBlue/auto-editor — Unlicense — WyattBlue — label/margin dead-air model
+
+Study only, no code adopted (see docs/RESEARCH.md):
+  reelsaw / neonclipping — AGPL-3.0; supoclip — noncommercial custom licence;
+  Remotion — paid company licence. Reimplemented from ideas, never copied.
