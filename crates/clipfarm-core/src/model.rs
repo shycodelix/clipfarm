@@ -567,6 +567,10 @@ pub struct Clip {
     /// Why the reframe landed where it did (face, energy, centre fallback…).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reframe_reason: Option<String>,
+    /// The smoothed subject track the render follows, when one was measured.
+    /// `None` means the static `settings.focus_x` centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_track: Option<crate::reframe::CameraTrack>,
 }
 
 impl Clip {

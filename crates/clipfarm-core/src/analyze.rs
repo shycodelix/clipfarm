@@ -233,11 +233,12 @@ pub fn plan_clips(
                 model: None,
                 qa: None,
                 reframe_reason: None,
+                camera_track: None,
             };
             clip.end = clip.end.min(media_duration.max(0.0)).max(clip.start + 2.0);
             clip.enforce_cap();
             clip.reframe_reason = Some(
-                "energy-window focus centre; full-frame fallback when no subject is found".into(),
+                "awaiting subject track (measured in the reframe stage); centred full-frame fallback until then".into(),
             );
             clip
         })

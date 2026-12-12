@@ -238,9 +238,25 @@ pub fn analyze(
         Some(model_record.clone()),
         Some(format!("{clip_count} moments picked")),
     );
-    // Cut, reframe, captions and loudness are decided at render time from
-    // project settings; the checkpoints record that decision point.
-    for stage in ["cut", "reframe", "captions", "loudness"] {
+    // Reframe is measured per clip here (the tracking pass), so the
+    // checkpoint records real work, not a placeholder. Cut, captions and
+    // loudness are still decided at render time from project settings.
+    let reframe_started = Instant::now();
+    for clip in &mut project.clips {
+        crate::cancel::check()?;
+        let aspect = clip.settings.aspect();
+        let track = crate::reframe::track_clip(tools, &source, clip.start, clip.end, aspect);
+        clip.reframe_reason = Some(track.reason.clone());
+        clip.camera_track = Some(track);
+    }
+    record(
+        project,
+        "reframe",
+        reframe_started,
+        Some(ModelRecord::heuristic(crate::jobs::effort_for("reframe"))),
+        Some(format!("{clip_count} camera tracks measured")),
+    );
+    for stage in ["cut", "captions", "loudness"] {
         if !project.stage_done(stage) {
             record(
                 project,

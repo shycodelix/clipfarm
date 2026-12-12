@@ -303,6 +303,7 @@ mod tests {
             model: None,
             qa: None,
             reframe_reason: None,
+            camera_track: None,
         };
         clip.captions[0].text = caption_words.join(" ");
         (project, clip)

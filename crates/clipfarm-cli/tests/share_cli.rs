@@ -33,6 +33,7 @@ fn clip(title: &str, caption: &str, hashtags: &[&str]) -> Clip {
         model: None,
         qa: None,
         reframe_reason: None,
+        camera_track: None,
     }
 }
 

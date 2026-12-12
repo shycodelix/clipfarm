@@ -368,6 +368,7 @@ mod tests {
             model: None,
             qa: None,
             reframe_reason: None,
+            camera_track: None,
         };
         (project, clip)
     }

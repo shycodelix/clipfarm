@@ -248,7 +248,24 @@ fn export_rendered(
 
     let mut filters: Vec<String> = Vec::new();
     if !source_already_aspect {
-        filters.push(format!("crop={crop_w}:{crop_h}:{crop_x}:{crop_y}"));
+        // Tracked camera when the clip carries one: the crop x follows the
+        // smoothed subject path (still within a shot, reset at cuts), and
+        // the window keeps the full native height/width — so a talking
+        // head is never cropped at the chin. No track (or an all-centre
+        // fallback track) keeps today's static crop.
+        let max_x = media.width.max(2).saturating_sub(crop_w);
+        let tracked = clip
+            .camera_track
+            .as_ref()
+            .and_then(|track| crate::reframe::tracked_crop_x(track, max_x));
+        match tracked {
+            Some(x_expr) => {
+                filters.push(format!("crop={crop_w}:{crop_h}:'{x_expr}':{crop_y}"));
+            }
+            None => {
+                filters.push(format!("crop={crop_w}:{crop_h}:{crop_x}:{crop_y}"));
+            }
+        }
     }
 
     let mut subtitle_file: Option<PathBuf> = None;
