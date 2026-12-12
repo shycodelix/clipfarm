@@ -107,37 +107,45 @@ head. The binding measurements are resolution, duration, loudness, peak.
   fixes `63fedb6`, merge `4f26252`, ANIMATES/heartbeat `6673c89`, merge
   `9bcb25f`, test fix `4905d47`, merge `281a030`). CI 8 passed / 4 skipped
   (skips are dispatch-only jobs), including shallow, engine, windows.
-- Pins: clipfarm is still at `83a9b508` (Cargo.toml, Cargo.lock,
-  avante.manifest.json agree); avanteesports still at `ad8ebaf`. Both are
-  behind avante master `281a030`. The engine's `notify-consumers` job ran
-  green on `281a030` and dispatched; each consumer's own relock/sync
-  workflow moves its pin. Re-pin deliberately once those land, and confirm
-  the three agree — do not hand-edit one file of the three.
+- Pins: clipfarm at `281a030` (Cargo.toml, Cargo.lock, avante.manifest.json
+  agree; `avante:verify` green in CI). avanteesports' check requires the pin
+  to be exactly at avante's tip, so it sits at `484ca97` (the tip when moved);
+  its scheduled engine-pin workflow owns keeping it there. avante master
+  keeps moving under both — clipfarm's relock resolves the newest green
+  revision nightly, esports pins the tip nightly.
 
 ## 4. go next
 
-- [ ] Re-pin clipfarm and avanteesports to avante `281a030` (or newer) via
-      their relock workflows; verify Cargo.toml / Cargo.lock /
-      avante.manifest.json name one commit, and `engine.lock.json` on esports.
-- [ ] URL ingest: drop the `height<=1080` yt-dlp cap so the master is the
-      source's full resolution (part 2.1). Needs a decision on download size.
+- [x] Re-pinned: clipfarm → `281a030` (all three files, verified in CI);
+      avanteesports → `484ca97` (current tip at move time). Both consumers'
+      scheduled workflows keep them current from here.
+- [x] URL ingest: yt-dlp height cap dropped (`bv*+ba/b`, full-resolution
+      master, pinned by a test so a cap cannot silently return).
+- [x] Subject-tracked reframe: per-clip camera track sampled at 1 fps,
+      EMA-smoothed, reset at scene cuts, full native height/width window
+      (never a chin-crop), centred full-frame fallback with the reason
+      recorded. Still energy-window focus, not a face detector — see below.
 - [ ] Face / active-speaker tracking for reframe (YuNet-class ONNX model,
-      MIT-licensed weights checked first) with keyframed, smoothed camera
-      path and the energy-window fallback retained. Today: energy-window
-      centre only, reason recorded honestly.
+      MIT-licensed weights checked first). The track type is
+      detector-agnostic, so a detector drops in without touching export.
+      **Needs Andrew:** which model + weights clipfarm may bundle.
 - [ ] silero-vad / PySceneDetect as optional user-installed stages behind
       the same stage checkpoints; licences already recorded as candidates in
       RESEARCH.md, nothing vendored.
-- [ ] A real-speech acceptance run with whisper configured, so word-survival
-      QA binds (today's CI run is VAD-only and says so).
+- [x] Whisper acceptance job: espeak-ng spoken source + whisper.cpp built
+      from source (pinned v1.9.6) + base.en weights; the gate fails unless
+      a QA-passing clip has transcript words bound (`words_expected > 0`).
+      (Job added; its first green/red run is the proof — see CI.)
 - [ ] Publish uploaders (YouTube/TikTok) behind `publish_enabled` + the
       existing approval copy; off by default, as now.
-- [ ] Windows release build from a tag (`release.yml`: NSIS installer +
-      bundled ffmpeg/ffprobe/yt-dlp, resolver proof step). No native build
-      has been claimed from this session — CI artifacts only.
-- [ ] Andrew by name: the yt-dlp height-cap decision; which ONNX face model
-      ( licence + weights ) clipfarm may bundle; and whether the paid router
-      lane should ever be registered (today `register_paid` has no caller).
+- [x] Windows release build proven on every push: CI builds the release
+      binaries, stages bundled tools strictly, packages NSIS and
+      smoke-tests install + doctor + uninstall. Publishing a release
+      (tag → GitHub Release) is still `release.yml`'s job, unchanged.
+- [ ] Andrew by name: which ONNX face model (licence + weights) clipfarm may
+      bundle; and whether the paid router lane should ever be registered
+      (today `register_paid` has no caller). The yt-dlp height-cap decision
+      is taken (full resolution) — flag if download sizes say otherwise.
 
 Everything above is Linux/Windows CI-verified for what CI ran; nothing here
 claims a local or native build that a runner did not produce.
