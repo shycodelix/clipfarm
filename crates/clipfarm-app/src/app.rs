@@ -100,6 +100,8 @@ enum PaletteCommand {
     PrunePreviews,
     RefreshProjects,
     ClearRecents,
+    /// Toggle one of the seven desk plugins (`/plugins <id>`).
+    TogglePlugin(&'static str),
 }
 
 struct Job {
@@ -276,6 +278,8 @@ pub struct ClipfarmApp {
     /// A title/caption field is focused and its step is already on the stack, so
     /// one typing burst is one undo step rather than one per keystroke.
     typing_undo: bool,
+    /// The seven desk plugins (`/plugins`): on by default, one switch each.
+    plugins: crate::plugins::PluginHost,
 }
 
 impl ClipfarmApp {
@@ -356,6 +360,7 @@ impl ClipfarmApp {
             rendered_thumbs: HashSet::new(),
             palette_return_focus: None,
             palette_focus_requested: false,
+            plugins: crate::plugins::PluginHost::new(),
         };
         app.refresh_projects();
         let broken = project::unreadable_projects();
@@ -4256,6 +4261,15 @@ impl ClipfarmApp {
                 command: PaletteCommand::ClearRecents,
             });
         }
+        // `/plugins <id>`: one row per desk plugin with its live state.
+        for plugin in crate::plugins::PLUGINS.iter() {
+            let state = if self.plugins.enabled(plugin.id) { "on" } else { "off" };
+            entries.push(PaletteEntry {
+                label: format!("/plugins {} · {}", plugin.id, state),
+                hint: plugin.summary.into(),
+                command: PaletteCommand::TogglePlugin(plugin.id),
+            });
+        }
         entries.push(PaletteEntry {
             label: "Prune previews".into(),
             hint: "reclaim space, keep projects".into(),
@@ -4319,6 +4333,13 @@ impl ClipfarmApp {
                 let _ = self.config.save();
                 self.toast("Cleared the recent commands.", true);
             }
+            PaletteCommand::TogglePlugin(id) => match self.plugins.toggle(id) {
+                Ok(on) => self.toast(
+                    format!("plugin {id} is {} · {}", if on { "on" } else { "off" }, self.plugins.list().join(" · ")),
+                    true,
+                ),
+                Err(error) => self.toast(error, false),
+            },
         }
     }
 

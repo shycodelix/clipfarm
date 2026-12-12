@@ -871,7 +871,7 @@ fn run() -> Result<()> {
             json,
         } => {
             let tools = Tools::discover(&config)?;
-            let mut project = project::load_project(&selector)?;
+            let project = project::load_project(&selector)?;
             let index = pipeline::find_clip_index(&project, &clip)?;
             let target = project.platform;
             let copy = {
@@ -941,10 +941,11 @@ fn run() -> Result<()> {
                 pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
                     progress("analyze", fraction, message)
                 })?;
+            let default_out_dir = project::export_dir(&project);
             let out_dir = out
                 .as_deref()
                 .map(std::path::Path::new)
-                .unwrap_or_else(|| &project::export_dir(&project));
+                .unwrap_or(&default_out_dir);
             let indices: Vec<usize> = (0..project.clips.len()).collect();
             let batch = if indices.is_empty() {
                 clipfarm_core::export::BatchReport::default()

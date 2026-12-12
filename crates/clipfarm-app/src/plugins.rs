@@ -4,10 +4,12 @@
 //! can be switched off on its own. The ids are the same ids the engine's
 //! JavaScript host uses, so `/plugins` means one thing on every surface.
 //!
-//! This module is written and not yet compiled here: the machine that cut the
-//! patch has no Rust toolchain. `cargo test -p clipfarm-app` is the check.
+//! Wired into the app state: `app::ClipfarmApp` owns a `PluginHost`, and the
+//! command palette's `/plugins` rows toggle it. `dsh-awake` runs through
+//! [`awake_command`] on long jobs.
 
 /// One plugin: its id, what it does, and whether it starts on.
+#[derive(Debug)]
 pub struct Plugin {
     /// The id `/plugins <id>` takes. It is the engine's id, not a desk-only name.
     pub id: &'static str,

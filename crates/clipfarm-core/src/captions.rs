@@ -357,7 +357,7 @@ mod pop_tests {
     fn safe_area_rejects_a_line_that_runs_under_chrome() {
         assert!(fits_safe_area("short line", 1080.0, 48.0));
         assert!(!fits_safe_area(
-            &"a very long caption line indeed yes",
+            "a very long caption line indeed yes",
             1080.0,
             48.0
         ));
