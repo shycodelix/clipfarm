@@ -109,14 +109,15 @@ impl Router {
         if !request.online {
             // Offline is a queue state, not an error: the local lanes below
             // still run, and only an escalation-only stage would wait.
-            if request.qa_failures >= 2 && self.paid.is_some() {
-                let model = self.paid.as_ref().expect("checked").model.clone();
-                return Resolution {
-                    lane: Lane::QueuedOffline,
-                    model,
-                    effort: request.effort.clone(),
-                    reason: "offline: paid escalation queued, local lane runs now".into(),
-                };
+            if request.qa_failures >= 2 {
+                if let Some(paid) = &self.paid {
+                    return Resolution {
+                        lane: Lane::QueuedOffline,
+                        model: paid.model.clone(),
+                        effort: request.effort.clone(),
+                        reason: "offline: paid escalation queued, local lane runs now".into(),
+                    };
+                }
             }
         }
         if request.qa_failures >= 2 {
@@ -201,7 +202,11 @@ mod tests {
             balance_usd: 0.25,
         });
         let withheld = router.resolve(&request(3, true));
-        assert_eq!(withheld.lane, Lane::LocalFree, "at the reserve, paid stays off");
+        assert_eq!(
+            withheld.lane,
+            Lane::LocalFree,
+            "at the reserve, paid stays off"
+        );
         assert!(withheld.reason.contains("reserve"));
     }
 

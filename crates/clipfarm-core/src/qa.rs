@@ -284,16 +284,30 @@ mod tests {
         let (project, clip) = clip_with(&["one", "two", "three", "four"], &["one"]);
         let report = check_clip(&project, &clip, None, None, None, 1);
         assert!(!report.passed);
-        assert!(report.failures.iter().any(|f| f.contains("dropped words")), "{:?}", report.failures);
+        assert!(
+            report.failures.iter().any(|f| f.contains("dropped words")),
+            "{:?}",
+            report.failures
+        );
     }
 
     #[test]
     fn a_faithful_clip_passes_with_measurements() {
         let (project, clip) = clip_with(&["one", "two", "three"], &["one", "two", "three"]);
-        let report = check_clip(&project, &clip, Some(-14.1), Some(-2.0), Some([10, 10, 10]), 1);
+        let report = check_clip(
+            &project,
+            &clip,
+            Some(-14.1),
+            Some(-2.0),
+            Some([10, 10, 10]),
+            1,
+        );
         assert!(report.passed, "{:?}", report.failures);
         assert_eq!(report.words_expected, 3);
-        assert_eq!(report.caption_contrast.map(|c| (c * 10.0) as i32), Some(193));
+        assert_eq!(
+            report.caption_contrast.map(|c| (c * 10.0) as i32),
+            Some(193)
+        );
     }
 
     #[test]

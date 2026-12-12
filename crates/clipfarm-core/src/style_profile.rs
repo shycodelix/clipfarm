@@ -283,6 +283,9 @@ mod tests {
             status: ClipStatus::Planned,
             thumbnail: None,
             exports: Vec::new(),
+            model: None,
+            qa: None,
+            reframe_reason: None,
         }
     }
 
