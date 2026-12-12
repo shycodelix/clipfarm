@@ -232,12 +232,28 @@ mod tests {
 /// Word-synced caption layout for the burned render: at most `max_words`
 /// (3–5) words per line, the current word highlighted. This is our own
 /// renderer feeding libass ASS karaoke — no Remotion.
+///
+/// Mirrors `@avante/captions` `popLines` at the golden defaults: a line is
+/// also broken before it would leave the 9:16 safe box at 1080×1920 /
+/// 48px, so a legal five-word line wraps instead of running under chrome.
 pub fn pop_lines(words: &[Word], max_words: usize) -> Vec<Caption> {
+    pop_lines_in(words, max_words, Some(1080.0), Some(48.0))
+}
+
+/// [`pop_lines`] with an explicit safe box; `None` width/font size opts
+/// out of the safe-area break and chunks by word count alone.
+pub fn pop_lines_in(
+    words: &[Word],
+    max_words: usize,
+    width: Option<f64>,
+    font_size: Option<f64>,
+) -> Vec<Caption> {
     let cap = max_words.clamp(1, 5);
     let mut out = Vec::new();
-    for chunk in words.chunks(cap) {
+    let mut chunk: Vec<Word> = Vec::new();
+    let mut flush = |chunk: &mut Vec<Word>, out: &mut Vec<Caption>| {
         if chunk.is_empty() {
-            continue;
+            return;
         }
         out.push(Caption {
             start: chunk[0].start,
@@ -247,9 +263,33 @@ pub fn pop_lines(words: &[Word], max_words: usize) -> Vec<Caption> {
                 .map(|word| word.text.as_str())
                 .collect::<Vec<_>>()
                 .join(" "),
-            words: chunk.to_vec(),
+            words: chunk.clone(),
         });
+        chunk.clear();
+    };
+    for word in words {
+        if !chunk.is_empty() {
+            let candidate = format!(
+                "{} {}",
+                chunk
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                word.text
+            );
+            let too_many = chunk.len() >= cap;
+            let too_wide = match (width, font_size) {
+                (Some(w), Some(fs)) => !fits_safe_area(&candidate, w, fs),
+                _ => false,
+            };
+            if too_many || too_wide {
+                flush(&mut chunk, &mut out);
+            }
+        }
+        chunk.push(word.clone());
     }
+    flush(&mut chunk, &mut out);
     out
 }
 
@@ -337,6 +377,26 @@ mod pop_tests {
         let lines = pop_lines(&words, 5);
         assert!(lines.iter().all(|line| line.words.len() <= 5));
         assert_eq!(lines.len(), 3);
+    }
+
+    #[test]
+    fn pop_lines_break_before_the_safe_box() {
+        // Mirror of @avante/captions popLines: a five-word line that would
+        // leave the safe box wraps early, even under the word cap.
+        let words: Vec<Word> = ["extraordinarily", "unbelievably", "long", "caption", "words"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| w(t, i as f64 * 0.4, i as f64 * 0.4 + 0.3))
+            .collect();
+        let lines = pop_lines(&words, 5);
+        assert!(
+            lines.iter().all(|l| fits_safe_area(&l.text, 1080.0, 48.0)),
+            "{lines:?}"
+        );
+        assert!(lines.len() > 1, "the long line must wrap: {lines:?}");
+        // Opting out of the safe box chunks by word count alone.
+        let raw = pop_lines_in(&words, 5, None, None);
+        assert_eq!(raw.len(), 1);
     }
 
     #[test]
