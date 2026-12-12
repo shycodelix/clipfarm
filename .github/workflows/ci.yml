@@ -386,3 +386,130 @@ jobs:
             target/acceptance/clips/*.mp4
             target/acceptance/clips/*.srt
           if-no-files-found: warn
+
+
+  # Word-survival QA, binding: the same pipeline on a shorter source with
+  # real (synthesised) speech and whisper.cpp configured, so transcript
+  # words exist and check_clip's >=90% word-survival rule actually binds.
+  # Speech is generated with espeak-ng (deterministic English TTS the
+  # base.en model transcribes well); whisper.cpp is built from source at a
+  # pinned tag because upstream ships no release binaries (see
+  # scripts/binaries.manifest.json), and the base.en weights are the ones
+  # clipfarm's own model downloader uses. The acceptance condition is
+  # stricter than the 32-min job: >=1 exported clip QA-passes *with*
+  # words_expected > 0.
+  autoclip-whisper-acceptance:
+    name: autoclip acceptance with whisper (word QA binds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg, TTS and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg espeak-ng cmake build-essential git
+      - uses: Swatinem/rust-cache@v2
+      - name: Build whisper.cpp (pinned tag, no release binaries upstream)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp "$RUNNER_TEMP/whisper.cpp"
+          cmake -S "$RUNNER_TEMP/whisper.cpp" -B "$RUNNER_TEMP/whisper.cpp/build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
+          cmake --build "$RUNNER_TEMP/whisper.cpp/build" --target whisper-cli -j"$(nproc)"
+          mkdir -p target/whisper/models
+          curl -fL -o target/whisper/models/ggml-base.en.bin \
+            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+          ls -lh "$RUNNER_TEMP/whisper.cpp/build/bin/whisper-cli" target/whisper/models/ggml-base.en.bin
+      - name: Generate a spoken source (espeak-ng sentences over testsrc2)
+        run: |
+          set -euo pipefail
+          mkdir -p target/whisper-acceptance
+          # ~3 minutes of varied spoken sentences: enough for several
+          # 20-60s moments with real words, short enough that base.en
+          # transcription stays fast on a CI runner.
+          python3 - <<'PY'
+          sentences = [
+              "Why does nobody talk about the shelf life of a good idea?",
+              "The truth is that most clips fail in the first two seconds.",
+              "Actually the hook is everything, the payoff is the reward.",
+              "Let me tell you a story about a market that moved overnight.",
+              "Nobody expected the quiet room to become the loudest moment.",
+              "Here is how the cut works, sentence by sentence, calmly.",
+              "The audience stays when the ending answers the opening.",
+              "Money follows attention, and attention follows a clear promise.",
+              "Never open on a half finished thought, always land the line.",
+              "This is the part where the room goes completely silent.",
+              "How do you know a moment is worth keeping for strangers?",
+              "Because it stands alone without any of the surrounding noise.",
+          ]
+          with open("target/whisper-acceptance/script.txt", "w") as f:
+              for s in sentences:
+                  f.write(s + "\n\n")
+          PY
+          espeak-ng -v en -s 150 -f target/whisper-acceptance/script.txt \
+            -w target/whisper-acceptance/speech.wav
+          ffprobe -v error -show_entries format=duration -of csv=p=0 \
+            target/whisper-acceptance/speech.wav
+          SPEECH_DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 target/whisper-acceptance/speech.wav)
+          ffmpeg -hide_banner -loglevel error -y \
+            -f lavfi -i 'testsrc2=size=1920x1080:rate=30' \
+            -i target/whisper-acceptance/speech.wav \
+            -map 0:v -map 1:a -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p \
+            -c:a aac -b:a 128k -shortest \
+            target/whisper-acceptance/spoken-source.mkv
+          ffprobe -v error -show_entries format=duration -of csv=p=0 \
+            target/whisper-acceptance/spoken-source.mkv
+      - name: Run autoclip with whisper configured
+        shell: bash
+        env:
+          CLIPFARM_WHISPER: ${{ runner.temp }}/whisper.cpp/build/bin/whisper-cli
+          CLIPFARM_WHISPER_MODEL: ${{ github.workspace }}/target/whisper/models/ggml-base.en.bin
+        run: |
+          set -euo pipefail
+          mkdir -p target/whisper-acceptance/clips
+          cargo build -p clipfarm-cli
+          ./target/debug/clipfarm doctor --json | tee target/whisper-acceptance/doctor.json
+          grep -q '"whisper.cpp"' target/whisper-acceptance/doctor.json
+          ./target/debug/clipfarm autoclip target/whisper-acceptance/spoken-source.mkv \
+            --clips 6 --out target/whisper-acceptance/clips --json \
+            | tee target/whisper-acceptance/report.json
+      - name: Word-survival summary (must bind: words_expected > 0)
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Whisper acceptance — word QA binds"
+            echo ""
+            echo '```json'
+            cat target/whisper-acceptance/report.json 2>/dev/null || echo "(no report — see the autoclip step)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("target/whisper-acceptance/report.json", "utf8"));
+            if (!report.transcribed) {
+              console.error("WHISPER ACCEPTANCE FAILED: report says transcribed=false — whisper never ran");
+              process.exit(1);
+            }
+            const passed = (report.clips || []).filter((c) => c.qa && c.qa.passed);
+            const binding = passed.filter((c) => (c.qa.words_expected || 0) > 0);
+            console.log(`QA-passing clips: ${passed.length}; with words bound: ${binding.length}`);
+            for (const c of binding) {
+              console.log(`${c.file} · ${c.preset} · ${c.duration}s · words ${c.qa.words_kept}/${c.qa.words_expected} · ${c.qa.loudness_lufs?.toFixed(1)} LUFS · peak ${c.qa.peak_dbfs?.toFixed(1)} dBFS · contrast ${c.qa.caption_contrast?.toFixed(1)}:1`);
+            }
+            if (binding.length < 1) {
+              console.error("WHISPER ACCEPTANCE FAILED: no QA-passing clip had transcript words bound");
+              process.exit(1);
+            }
+          '
+      - name: Upload whisper acceptance report and clips
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: autoclip-whisper-acceptance-${{ github.sha }}
+          path: |
+            target/whisper-acceptance/report.json
+            target/whisper-acceptance/doctor.json
+            target/whisper-acceptance/clips/*.mp4
+            target/whisper-acceptance/clips/*.srt
+          if-no-files-found: warn
