@@ -89,6 +89,7 @@ enum PaletteCommand {
     FrameStrip,
     CopyPost,
     WriteSidecar,
+    WriteEdl,
     KeepFiltered,
     RejectFiltered,
     StyleFiltered,
@@ -4179,6 +4180,11 @@ impl ClipfarmApp {
                 command: PaletteCommand::CopyPost,
             });
             entries.push(PaletteEntry {
+                label: "Write the cut list as an EDL".into(),
+                hint: "CMX 3600, every clip, for an outside editor".into(),
+                command: PaletteCommand::WriteEdl,
+            });
+            entries.push(PaletteEntry {
                 label: "Write the post copy beside the last export".into(),
                 hint: "a .txt sidecar, like share --write".into(),
                 command: PaletteCommand::WriteSidecar,
@@ -4289,6 +4295,7 @@ impl ClipfarmApp {
             PaletteCommand::FrameStrip => self.start_frame_strip(),
             PaletteCommand::CopyPost => self.copy_selected_post(ctx),
             PaletteCommand::WriteSidecar => self.write_selected_sidecar(),
+            PaletteCommand::WriteEdl => self.write_cutlist(),
             PaletteCommand::KeepFiltered => self.apply_bulk(ClipStatus::Kept),
             PaletteCommand::RejectFiltered => self.apply_bulk(ClipStatus::Rejected),
             PaletteCommand::StyleFiltered => self.style_filtered(),
@@ -4974,6 +4981,38 @@ impl ClipfarmApp {
 
     /// Write the selected clip's post copy as a `.txt` beside its most recent
     /// export — the same file `clipfarm share --write` produces.
+    /// Write the plan's cut list as a CMX 3600 EDL beside the project.
+    ///
+    /// Same file the CLI writes with `clipfarm edl`, from the same function, so
+    /// the desk and the terminal cannot disagree about the cut. The desk uses
+    /// the default deck (High-Retention Zoom); the CLI is where a different deck
+    /// or a custom profile is chosen.
+    fn write_cutlist(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        if project.clips.is_empty() {
+            self.toast("Nothing to cut yet: analyze a video first.", false);
+            return;
+        }
+        let profile = clipfarm_core::style_profile::StyleProfile::default();
+        let text = clipfarm_core::edl(&project.clips, &profile, &project.name, 30.0);
+        let target = clipfarm_core::project::project_path(project.id)
+            .with_file_name(format!("{}-cutlist.edl", project.name.replace(' ', "-")));
+        match std::fs::write(&target, text) {
+            Ok(()) => self.toast(
+                format!(
+                    "Cut list written: {} clip(s), {}. The deck is {}.",
+                    project.clips.len(),
+                    target.display(),
+                    profile.name
+                ),
+                true,
+            ),
+            Err(error) => self.toast(format!("Could not write the cut list: {error}"), false),
+        }
+    }
+
     fn write_selected_sidecar(&mut self) {
         let Some(project) = self.project.as_ref() else {
             return;

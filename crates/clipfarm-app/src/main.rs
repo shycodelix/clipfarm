@@ -5,6 +5,7 @@
 
 mod app;
 mod palette;
+mod plugins;
 mod shortcuts;
 mod theme;
 

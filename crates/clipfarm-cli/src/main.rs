@@ -96,6 +96,22 @@ enum Command {
         #[arg(long, value_enum, default_value_t = ClipSortArg::Plan)]
         sort: ClipSortArg,
     },
+    /// Write a CMX 3600 edit list: the cut list an outside editor imports.
+    Edl {
+        project: String,
+        /// Style deck to cut against: a built-in name or a saved profile file.
+        #[arg(long, default_value = "High-Retention Zoom")]
+        style: String,
+        /// Where to write it. Default is `cutlist.edl` beside the project.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Print the list instead of writing a file.
+        #[arg(long)]
+        print: bool,
+        /// Frame rate the timecodes count in.
+        #[arg(long, default_value_t = 30.0)]
+        fps: f64,
+    },
     /// Totals for a harvest: clips, statuses, exports and caption coverage.
     Stats {
         project: String,
@@ -551,6 +567,13 @@ fn run() -> Result<()> {
             print_clips_filtered(&project, search.as_deref(), unexported, only_status, sort);
             Ok(())
         }
+        Command::Edl {
+            project,
+            style,
+            out,
+            print,
+            fps,
+        } => write_edl(&project, &style, out, print, fps),
         Command::Stats {
             project,
             json,
@@ -1536,6 +1559,61 @@ fn print_clips_filtered(
 }
 
 /// Totals for a harvest: statuses, exports, caption coverage and bytes.
+/// `clipfarm edl` — the cut list, as a file a person can hand to an editor.
+///
+/// The style deck is read from the four built-ins by name, or from a JSON file
+/// saved as a custom profile. Nothing is guessed: an unknown name prints the
+/// four names it knows and stops.
+fn write_edl(
+    selector: &str,
+    style: &str,
+    out: Option<PathBuf>,
+    print: bool,
+    fps: f64,
+) -> Result<()> {
+    use clipfarm_core::style_profile::{builtin_profile_named, builtin_profiles, StyleProfile};
+    let project = project::load_project(selector)?;
+    let profile = if let Some(profile) = builtin_profile_named(style) {
+        profile
+    } else {
+        let path = PathBuf::from(style);
+        if path.is_file() {
+            let text = std::fs::read_to_string(&path)?;
+            serde_json::from_str::<StyleProfile>(&text)?
+        } else {
+            let names: Vec<String> = builtin_profiles()
+                .into_iter()
+                .map(|deck| deck.name)
+                .collect();
+            anyhow::bail!(
+                "No style deck called `{style}`. Built in: {}. Or give a path to a profile JSON.",
+                names.join(", ")
+            );
+        }
+    };
+
+    let text = clipfarm_core::edl(&project.clips, &profile, &project.name, fps);
+    if print {
+        print!("{text}");
+        return Ok(());
+    }
+    let target = match out {
+        Some(path) => path,
+        None => project::project_path(project.id)
+            .parent()
+            .map(|dir| dir.join(format!("{}-cutlist.edl", project.name.replace(' ', "-"))))
+            .unwrap_or_else(|| PathBuf::from("cutlist.edl")),
+    };
+    std::fs::write(&target, &text)?;
+    println!(
+        "Edit list: {} clip(s), deck `{}`, {}",
+        project.clips.len(),
+        profile.name,
+        target.display()
+    );
+    Ok(())
+}
+
 fn stats(selector: &str, json: bool, trend: bool) -> Result<()> {
     let project = project::load_project(selector)?;
     let clips = project.clips.len();
