@@ -383,11 +383,17 @@ mod pop_tests {
     fn pop_lines_break_before_the_safe_box() {
         // Mirror of @avante/captions popLines: a five-word line that would
         // leave the safe box wraps early, even under the word cap.
-        let words: Vec<Word> = ["extraordinarily", "unbelievably", "long", "caption", "words"]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| w(t, i as f64 * 0.4, i as f64 * 0.4 + 0.3))
-            .collect();
+        let words: Vec<Word> = [
+            "extraordinarily",
+            "unbelievably",
+            "long",
+            "caption",
+            "words",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| w(t, i as f64 * 0.4, i as f64 * 0.4 + 0.3))
+        .collect();
         let lines = pop_lines(&words, 5);
         assert!(
             lines.iter().all(|l| fits_safe_area(&l.text, 1080.0, 48.0)),
