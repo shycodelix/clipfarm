@@ -74,6 +74,8 @@ custom profile is a saved file:
 
 ## Where the decks live
 
+The three presets are checked in as JSON under `docs/presets/` (High-Retention Zoom, Gaming Highlights, Minimal Editorial), matching `docs/edit-plan-v1.schema.json` and the values below. Split-Screen Reaction is the fourth built-in in Rust.
+
 The four decks are `crates/clipfarm-core/src/style_profile.rs`, as `StyleProfile`
 values with the numbers above, and `builtin_profiles()` returns them in that
 order. The EDL sidecar is `style_profile::edl`: a CMX 3600 list of the plan's

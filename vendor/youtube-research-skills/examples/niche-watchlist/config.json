@@ -1,0 +1,19 @@
+{
+  "niches": [
+    {
+      "name": "business-advice",
+      "search": {
+        "query": [
+          "business advice for entrepreneurs"
+        ],
+        "language": [
+          "en"
+        ],
+        "publishedAtFrom": "month",
+        "sortBy": "foundAt",
+        "sortOrder": "desc",
+        "size": 20
+      }
+    }
+  ]
+}

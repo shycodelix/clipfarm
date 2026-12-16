@@ -22,7 +22,7 @@ regex = "1"
 # ureq 3 moved timeouts to the config builder; see core/llm.rs for the calls.
 ureq = { version = "3", features = ["json"] }
 egui = "0.31"
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tempfile = "3"
 

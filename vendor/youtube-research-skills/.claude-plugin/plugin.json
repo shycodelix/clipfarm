@@ -1,0 +1,27 @@
+{
+  "name": "youtube-research",
+  "displayName": "YouTube Research (TubeLab)",
+  "version": "0.19.0",
+  "description": "Skills and six agents that turn Claude into a YouTube research agency: niche scout, validator, trend analyst, script analyst, packaging team and monetization team, powered by the TubeLab MCP.",
+  "author": {
+    "name": "TubeLab",
+    "url": "https://tubelab.net"
+  },
+  "homepage": "https://github.com/TubeLabHQ/youtube-research-skills",
+  "repository": "https://github.com/TubeLabHQ/youtube-research-skills",
+  "license": "MIT",
+  "keywords": [
+    "youtube",
+    "research",
+    "niche",
+    "niche-bending",
+    "outliers",
+    "thumbnails",
+    "sponsorships",
+    "tubelab",
+    "mcp"
+  ],
+  "privacyPolicyUrl": "https://tubelab.net/legal/privacy-policy",
+  "termsOfServiceUrl": "https://tubelab.net/legal/terms-of-service",
+  "documentationUrl": "https://tubelab.net/docs/api/mcp-server"
+}
