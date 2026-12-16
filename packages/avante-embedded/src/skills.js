@@ -16,14 +16,32 @@
    - two skills in one `group` are two answers to one question, so only the
      better one runs;
    - among the rest, the strongest match wins, then the cheapest, then the
-     narrower scope. A scoped skill beats a general one on a tie.
+     narrower scope. A scoped skill beats a general one on a tie;
+   - plain words like "use the review skill" pick that one skill for every
+     entry point, and every registered skill names its repo, licence and path.
    --------------------------------------------------------------------------- */
+
+import { isPermissiveAbsorbLicence } from "./absorb-ledger.js";
 
 /** Cheapest first. A pick never prefers a heavy skill over a cheap one on a tie. */
 export const COST_ORDER = { cheap: 0, normal: 1, heavy: 2 };
 
 /** How long a skill that failed twice is skipped, in milliseconds. */
 export const FLAKY_MS = 24 * 60 * 60 * 1000;
+
+/** One request gets at most this many skills, even if a caller asks for more. */
+export const MAX_SKILLS_PER_REQUEST = 2;
+
+/** The four agent entry points; all four read the same skill list. */
+export const SKILL_ENTRY_POINTS = Object.freeze(["telegram", "desktop", "cli", "engine"]);
+
+/** The router surface each entry point uses for automatic picks. */
+export const ENTRY_POINT_SURFACES = Object.freeze({
+  telegram: "chat",
+  desktop: "chat",
+  cli: "command",
+  engine: "heartbeat",
+});
 
 /** How many words of a skill's `when` may contribute to a match. */
 const WHEN_WORDS = 12;
@@ -90,8 +108,77 @@ export function validateRegistry(doc) {
     if (skill.group !== undefined && (typeof skill.group !== "string" || !skill.group.trim())) {
       throw new Error(`${where} has an empty group; use a name or leave it out`);
     }
+    if (typeof skill.repo !== "string" || !skill.repo.trim()) throw new Error(`${where} has no repo`);
+    if (typeof skill.licence !== "string" || !skill.licence.trim()) throw new Error(`${where} has no licence`);
+    if (typeof skill.path !== "string" || !skill.path.trim()) throw new Error(`${where} has no path`);
+    if (skill.path.startsWith("/") || skill.path.includes("..")) throw new Error(`${where} has an unsafe path`);
+    if (skill.aliases !== undefined) {
+      if (!Array.isArray(skill.aliases) || skill.aliases.some((alias) => typeof alias !== "string" || !alias.trim())) {
+        throw new Error(`${where} aliases must be a list of names`);
+      }
+    }
+    if (skill.source === "vendored") {
+      if (!isPermissiveAbsorbLicence(skill.licence)) throw new Error(`${where} vendored licence ${skill.licence} is not permissive`);
+      if (!skill.path.startsWith("vendor/")) throw new Error(`${where} vendored path must stay under vendor/`);
+    }
   }
   return doc;
+}
+
+const normalizeName = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/**
+ * Plain words that name one skill: "use the review skill", "load tdd skill".
+ * Matches the skill name, an alias, or a short keyword phrase; null when the
+ * words do not name a skill.
+ */
+export function explicitSkillPick(registry, text) {
+  const source = String(text || "");
+  const match = source.match(/\b(?:use|load|run|apply|switch\s+to|pick)\s+(?:the\s+)?(.+?)\s+skill\b/i);
+  if (!match) return null;
+  const wanted = normalizeName(match[1]);
+  if (!wanted) return null;
+  const skills = Array.isArray(registry?.skills) ? registry.skills : [];
+  const exact = skills.filter((skill) => [skill.name, ...(skill.aliases || [])].some((name) => normalizeName(name) === wanted));
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return exact.slice().sort((a, b) => a.name.localeCompare(b.name))[0];
+  const partial = skills.filter((skill) => {
+    const names = [skill.name, ...(skill.aliases || [])].map(normalizeName);
+    const keywords = (skill.keywords || []).map(normalizeName);
+    return names.some((name) => name.includes(wanted)) || keywords.includes(wanted);
+  });
+  if (partial.length === 1) return partial[0];
+  if (partial.length > 1) return partial.slice().sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name))[0];
+  return null;
+}
+
+/** The same list for every entry point. Telegram, desktop, CLI and loops agree. */
+export function skillListFor(registry, entryPoint = "cli") {
+  if (!SKILL_ENTRY_POINTS.includes(entryPoint)) throw new Error(`unknown skill entry point ${entryPoint}`);
+  validateRegistry(registry);
+  return registry.skills.map((skill) => ({ ...skill }));
+}
+
+export const telegramSkillList = (registry) => skillListFor(registry, "telegram");
+export const desktopSkillList = (registry) => skillListFor(registry, "desktop");
+export const cliSkillList = (registry) => skillListFor(registry, "cli");
+export const engineSkillList = (registry) => skillListFor(registry, "engine");
+
+/** Resolve the router surface for an entry point. */
+export function surfaceForEntryPoint(entryPoint) {
+  if (!SKILL_ENTRY_POINTS.includes(entryPoint)) throw new Error(`unknown skill entry point ${entryPoint}`);
+  return ENTRY_POINT_SURFACES[entryPoint];
+}
+
+/** One skill row by name, for loading its Markdown as-is. */
+export function resolveSkill(registry, name) {
+  validateRegistry(registry);
+  return registry.skills.find((skill) => skill.name === name) || null;
+}
+
+/** Wrap loaded Markdown without changing a word of it. */
+export function skillPromptBlock(skill, markdown) {
+  return `Skill ${skill.name} (repo ${skill.repo}, licence ${skill.licence}, path ${skill.path}):\n${String(markdown ?? "")}`;
 }
 
 /** True when the skill is out of the rotation right now. */
@@ -132,7 +219,7 @@ export function skipReason(skill, { repo, surface, state, now = Date.now() }) {
 
 /** How strongly one skill matches a request. Below MIN_SCORE means it does not. */
 export function scoreSkill(skill, text) {
-  const haystack = String(text || "").toLowerCase();
+  const haystack = String(text || "").toLowerCase().replace(/\s+/g, " ");
   const tokens = new Set(words(haystack));
   let score = 0;
   const hits = [];
@@ -167,6 +254,20 @@ export function pickSkills({
   now = Date.now(),
 }) {
   validateRegistry(registry);
+  const askedLimit = Number.isFinite(Number(limit)) ? Math.max(0, Math.trunc(Number(limit))) : MAX_SKILLS_PER_REQUEST;
+  const capLimit = Math.min(MAX_SKILLS_PER_REQUEST, askedLimit);
+  if (capLimit === 0) return [];
+  const explicit = explicitSkillPick(registry, text);
+  if (explicit && !skipReason(explicit, { repo, surface, state, now })) {
+    return [{
+      name: explicit.name,
+      cost: explicit.cost,
+      scope: explicit.scope,
+      score: 99,
+      why: "explicit request",
+      explicit: true,
+    }];
+  }
   const scored = [];
   for (const skill of registry.skills) {
     const skipped = skipReason(skill, { repo, surface, state, now });
@@ -186,10 +287,11 @@ export function pickSkills({
     return a.skill.name.localeCompare(b.skill.name);
   });
 
+  const cap = capLimit;
   const usedGroups = new Set();
   const picked = [];
   for (const candidate of scored) {
-    if (picked.length >= Math.max(0, limit)) break;
+    if (picked.length >= cap) break;
     const group = candidate.skill.group;
     if (group && usedGroups.has(group)) continue;
     if (group) usedGroups.add(group);
@@ -202,6 +304,11 @@ export function pickSkills({
     score,
     why: hits.slice(0, 6).join(", "),
   }));
+}
+
+/** Pick skills for one of the four entry points, on that entry point's surface. */
+export function pickSkillsForEntryPoint({ entryPoint = "cli", ...options } = {}) {
+  return pickSkills({ ...options, surface: surfaceForEntryPoint(entryPoint) });
 }
 
 /** The line a reply carries: `skills: rust-anything, ponytail`. */

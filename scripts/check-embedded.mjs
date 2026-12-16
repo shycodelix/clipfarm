@@ -42,7 +42,8 @@ if (!faults.length) {
     else if (sdk.createDataModel().size !== 6) faults.push("the copy's data model has the wrong roots");
     if (typeof sdk.createPluginHost !== "function") faults.push("the copy does not export createPluginHost");
     else if (sdk.createPluginHost().list().length !== 7) faults.push("the copy does not load all seven plugins");
-    if (typeof sdk.pickLane !== "function") faults.push("the copy does not export pickLane");
+    const policy = await import(pathToFileURL(join(PKG, "src", "policy.js")).href);
+    if (typeof policy.pickLane !== "function") faults.push("the copy does not export pickLane from policy");
   }
 }
 

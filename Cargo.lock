@@ -192,7 +192,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "avante-engine"
 version = "0.4.0"
-source = "git+https://github.com/shycodelix/avante?rev=ebbe2e97605a91b7746a5d6253cf8a97c6fbc15c#ebbe2e97605a91b7746a5d6253cf8a97c6fbc15c"
+source = "git+https://github.com/shycodelix/avante?rev=91392b6a50ffbc438f1a86a1ed3a996fd34f1f30#91392b6a50ffbc438f1a86a1ed3a996fd34f1f30"
 
 [[package]]
 name = "base64"

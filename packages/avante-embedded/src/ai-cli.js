@@ -19,6 +19,15 @@
  * @typedef {{ ok: true, args: Record<string, string | number | boolean> } | { ok: false, errors: string[] }} Validation
  */
 
+import { appendTurns, parseThread, turnsOf } from "./thread.js";
+import { projectBlock } from "./projects.js";
+import { rulesBlock } from "./rules-file.js";
+import { lessonBlock } from "./lessons.js";
+import { parseResearchCommand } from "./youtube-research.js";
+import { parsePentestCommand } from "./pentest-builder.js";
+
+export { parsePentestCommand, parseResearchCommand };
+
 /** @type {CommandSchema[]} */
 export const COMMANDS = [
   {
@@ -489,22 +498,31 @@ export function modelReport({ answered = null, money = null, paidMode = null } =
 /* ---------- the session ---------- */
 
 /**
- * The agent session: the row history, the chosen model, the permission mode.
+ * The agent session: the turn journal, the chosen model, the permission mode.
+ *
+ * The turns live in `thread.js`'s journal, in full: this used to keep the newest
+ * 200 rows and drop the rest, so a long chat lost its start. Nothing is dropped
+ * now. A fold in the journal keeps the prompt small; the file stays whole.
  *
  * `store` is anything with `getItem`/`setItem` (`localStorage` in a browser,
  * a `Map` shim in a test). No store means a memory-only session, which is what
- * a private window should get.
+ * a private window should get. An old stored `{rows}` blob is read once as the
+ * first turns, so a session in a browser does not restart either.
  */
-export function createAgentSession({ store = null, key = "avante.agent.v1", limit = 200 } = {}) {
-  let rows = [];
+export function createAgentSession({ store = null, key = "avante.agent.v1", day = "" } = {}) {
+  let journal = "";
   let model = null;
   let permission = "ask";
   let ads = true;
   let turn = 0;
 
   const session = {
+    /** Every turn, oldest first. The journal is the only copy, so a read is a read. */
     get rows() {
-      return rows;
+      return turnsOf(parseThread(journal));
+    },
+    get journal() {
+      return journal;
     },
     get model() {
       return model;
@@ -518,10 +536,10 @@ export function createAgentSession({ store = null, key = "avante.agent.v1", limi
     get turn() {
       return turn;
     },
-    /** Append rows, keeping the newest `limit`. A session is a window, not a log file. */
+    /** Append turns to the journal: one line each, no window, no rewrite. */
     append(next) {
       const list = Array.isArray(next) ? next : [next];
-      rows = [...rows, ...list].slice(-limit);
+      journal = appendTurns(journal, list, { day: day || new Date().toISOString().slice(0, 10) });
       return session;
     },
     setModel(id) {
@@ -542,8 +560,9 @@ export function createAgentSession({ store = null, key = "avante.agent.v1", limi
       session.save();
       return turn;
     },
+    /** A new journal, because a cleared session is a new thread. */
     clear() {
-      rows = [];
+      journal = "";
       turn = 0;
       session.save();
       return session;
@@ -551,7 +570,7 @@ export function createAgentSession({ store = null, key = "avante.agent.v1", limi
     save() {
       if (!store) return session;
       try {
-        store.setItem(key, JSON.stringify({ rows: rows.slice(-limit), model, permission, ads, turn }));
+        store.setItem(key, JSON.stringify({ journal, model, permission, ads, turn }));
       } catch {
         /* a full or refused store is not a reason to lose the turn */
       }
@@ -563,7 +582,9 @@ export function createAgentSession({ store = null, key = "avante.agent.v1", limi
         const raw = store.getItem(key);
         if (!raw) return session;
         const saved = JSON.parse(raw);
-        if (Array.isArray(saved.rows)) rows = saved.rows.slice(-limit);
+        if (typeof saved.journal === "string") journal = saved.journal;
+        // The old shape held a window of rows. Read it once, as the first turns.
+        else if (Array.isArray(saved.rows)) journal = appendTurns("", saved.rows, { day: day || "before" });
         if (typeof saved.model === "string") model = saved.model;
         if (typeof saved.permission === "string") permission = permissionMode(saved.permission).id;
         if (typeof saved.ads === "boolean") ads = saved.ads;
@@ -592,9 +613,22 @@ export const SLASH_COMMANDS = [
   { id: "sessions", summary: "The rail: pinned, project, active, history and the Telegram chats, as the desktop agent draws them." },
   { id: "sync", summary: "Show the engine's pin and the consumers' pins, and say which one is behind." },
   { id: "skills", summary: "List the skills the router may pick, with cost and scope (/skills why for the last pick)." },
+  { id: "research", summary: "Run a YouTube research task through the TubeLab skills: /research <niche or channel>." },
+  { id: "pentest", summary: "Opt-in pentest command builder (off unless AVANTE_PENTEST_BUILDER=1): /pentest list|search|build." },
   { id: "absorb", summary: "Plan an absorption through the four stages (/absorb <repo|agent|app> <source>)." },
   { id: "plugins", summary: "List the seven runtime plugins, on or off, and switch one with /plugins <id>." },
   { id: "awake", summary: "Hold the machine awake for a long run: /awake on|off|status." },
+  { id: "edit", summary: "Edit a video with clipfarm and ffmpeg: /edit <file or link> [instruction]." },
+  { id: "clip", summary: "Cut one clip from a video: /clip <url or file> <what you want>." },
+  { id: "captions", summary: "Add burned-in captions and an SRT sidecar: /captions <file or link>." },
+  { id: "reframe", summary: "Reframe a video vertical 9:16 (or 16:9 / 1:1): /reframe <file or link>." },
+  { id: "status", summary: "The video job queue and the latest engine status." },
+  { id: "cancel", summary: "Cancel a queued or running video job: /cancel [job-id]." },
+  { id: "pin", summary: "Queue an idea for the night runner (/pin <text>)." },
+  { id: "night", summary: "Start the night runner: wake 07:30 Manila, one task folder, no push, no sends, no spend." },
+  { id: "report", summary: "The latest night runner report." },
+  { id: "replay", summary: "Replay the night runner's events." },
+  { id: "help", summary: "Every command, one line each, including the video-editing skill." },
   { id: "reset", summary: "Clear the session's context and every pin, back to the default." },
   { id: "clear", summary: "Wipe the scrollback, keeping the session's settings." },
 ];
@@ -945,6 +979,122 @@ export function judgeCandidates(candidates = []) {
 }
 
 
+/* ---------- parallel subagents (fan-out across independent jobs) ---------- */
+
+/**
+ * The dedup rule [`consolidate`] uses, factored out so the wave planner folds
+ * the same duplicates the linear planner does. Two tasks are the same work when
+ * they sit in the same repo under the same normalised title.
+ */
+function dedupeTasks(tasks = []) {
+  const seen = new Map();
+  const duplicates = [];
+  const kept = [];
+  for (const task of tasks) {
+    const key = `${task.repo}::${String(task.title).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()}`;
+    if (seen.has(key)) {
+      duplicates.push({ id: task.id, of: seen.get(key) });
+      continue;
+    }
+    seen.set(key, task.id);
+    kept.push({ ...task, blockedBy: [...(task.blockedBy || [])] });
+  }
+  return { kept, duplicates };
+}
+
+/**
+ * Where [`consolidate`] flattens the dependency graph into one order, this keeps
+ * the level boundary — the one thing an order throws away and a fan-out needs.
+ * A wave is every task whose blockers are all satisfied by an earlier wave, so
+ * the tasks inside a wave are independent of each other and a host can run them
+ * at once. This is the gap between "do these in a safe order" and "these can go
+ * at the same time", and it is the only honest input to a parallel dispatch.
+ *
+ * It is a plan, not a request — exactly like [`planEnsemble`]. The host runs a
+ * wave with `Promise.allSettled` (browser) or `tokio::join!` (native), then
+ * hands what settled to [`collectResults`]. A `concurrency` cap above 0 splits a
+ * wave wider than the cap into batches of at most that many, so a worker pool of
+ * two is never handed ten at once; `width` is the widest a wave gets regardless
+ * of the cap, i.e. the parallelism the work actually offers. A cycle is reported,
+ * never ordered: a fan-out that lies about independence is worse than none.
+ *
+ * @param {{ id: string, repo: string, title: string, blockedBy?: string[], kind?: string }[]} tasks
+ * @param {{ concurrency?: number }} [options]
+ */
+export function planWaves(tasks = [], { concurrency = 0 } = {}) {
+  const { kept, duplicates } = dedupeTasks(tasks);
+  const cap = Number.isFinite(concurrency) && concurrency > 0 ? Math.floor(concurrency) : 0;
+
+  const ids = new Set(kept.map((task) => task.id));
+  const byId = new Map(kept.map((task) => [task.id, task]));
+  const pending = new Map(kept.map((task) => [task.id, task.blockedBy.filter((id) => ids.has(id))]));
+
+  const waves = [];
+  let width = 0;
+  for (;;) {
+    const ready = [...pending.entries()].filter(([, blockers]) => blockers.length === 0).map(([id]) => id);
+    if (!ready.length) break;
+    ready.sort();
+    width = Math.max(width, ready.length);
+    const members = ready.map((id) => byId.get(id));
+    const batches = [];
+    const size = cap || members.length;
+    for (let at = 0; at < members.length; at += size) batches.push(members.slice(at, at + size));
+    waves.push({ index: waves.length + 1, tasks: members, batches });
+    for (const id of ready) pending.delete(id);
+    for (const blockers of pending.values()) {
+      for (const id of ready) {
+        const at = blockers.indexOf(id);
+        if (at >= 0) blockers.splice(at, 1);
+      }
+    }
+  }
+  const cycles = [...pending.keys()].sort();
+
+  return { waves, width, concurrency: cap, duplicates, cycles, tasks: kept };
+}
+
+/**
+ * The wave plan in the line the HUD and `/ava` print: a row per wave with how
+ * many run together, then the folded duplicates and anything a cycle left
+ * unrunnable. `×n` is the batch size the cap imposed, which is why a capped wave
+ * reads narrower than its task count.
+ */
+export function renderWaves(plan) {
+  const rows = [];
+  for (const wave of plan.waves) {
+    const widest = Math.max(...wave.batches.map((batch) => batch.length));
+    const label = wave.tasks.map((task) => `${task.kind ? `[${task.kind}] ` : ""}${task.title}  (${task.id})`).join(", ");
+    rows.push(`wave ${wave.index} ×${widest}: ${label}`);
+  }
+  if (plan.duplicates.length) rows.push(`duplicates folded: ${plan.duplicates.map((entry) => `${entry.id}→${entry.of}`).join(", ")}`);
+  if (plan.cycles.length) rows.push(`cannot run (a cycle): ${plan.cycles.join(", ")}`);
+  if (!plan.tasks.length) rows.push("Nothing to run: no independent work.");
+  return rows.join("\n");
+}
+
+/**
+ * Fold what a fan-out settled back into its jobs. An outcome is
+ * `{ id, ok, note?, elapsedMs? }` — the shape a host maps a settled promise or a
+ * joined task to — and each one moves its job through [`finishJob`], so a failure
+ * lands as a `gap` with its reason and never touches the jobs beside it. A job
+ * with no outcome is left exactly as it was: a wave that half-ran reports half
+ * done and the rest still queued, which is the honesty rule in list form.
+ * Returns the updated jobs, the done/gap tallies, and the `jobNote` strip.
+ */
+export function collectResults(jobs = [], outcomes = []) {
+  const byId = new Map(outcomes.map((outcome) => [outcome?.id, outcome]));
+  let next = jobs;
+  for (const job of jobs) {
+    const outcome = byId.get(job.id);
+    if (!outcome) continue;
+    next = finishJob(next, job.id, { ok: outcome.ok !== false, note: outcome.note || "", elapsedMs: Number(outcome.elapsedMs) || 0 });
+  }
+  const count = (status) => next.filter((job) => job.status === status).length;
+  return { jobs: next, done: count("done"), gaps: count("gap"), note: jobNote(next) };
+}
+
+
 /* ---------- the Telegram surface (@avanteenginebot) ---------- */
 
 /**
@@ -979,13 +1129,28 @@ export const TELEGRAM_COMMANDS = [
   // is worse than the old name, so `/buffy` still answers and says what it is.
   { id: "buffy", aliasOf: "ava", summary: "The old name for /ava. It still works." },
   { id: "model", summary: "List the lanes, or pin one with /model <lane>." },
-  { id: "status", summary: "Active worker sessions, cron jobs and the repo sync SHAs." },
+  { id: "status", summary: "Active worker sessions, video jobs, cron jobs and the repo sync SHAs." },
+  { id: "edit", summary: "Edit a video: /edit <file or link> [instruction] (skill: video-editing)." },
+  { id: "clip", summary: "Cut a clip from a video: /clip <url or file> <what you want>." },
+  { id: "captions", summary: "Add captions and subtitles to a video: /captions <file or link>." },
+  { id: "reframe", summary: "Reframe a video vertical 9:16 (or 16:9 / 1:1): /reframe <file or link>." },
+  { id: "cancel", summary: "Cancel a queued or running video job: /cancel [job-id]." },
+  { id: "help", summary: "Every command, one line each, including the video-editing skill." },
   { id: "improve", summary: "Propose a verified change (/improve <target> <instruction>)." },
   { id: "absorb", summary: "Plan an absorption (/absorb <repo|agent|app> <source>)." },
   { id: "sync", summary: "The sync matrix: every wired repo, its role and the push order." },
   { id: "skills", summary: "The skill router: what a prompt auto-loads, by intent." },
+  { id: "research", summary: "Run a YouTube research task through the TubeLab skills: /research <niche or channel>." },
+  { id: "pentest", summary: "Opt-in pentest command builder (off unless AVANTE_PENTEST_BUILDER=1): /pentest list|search|build." },
   { id: "plugins", summary: "The seven runtime middleware plugins, with what each one decides." },
   { id: "awake", summary: "The keep-awake watchdog: /awake on, off or status." },
+  { id: "feed", summary: "Feed Ava a message, link, document, repo or screenshot note (/feed <thing>)." },
+  { id: "learn", summary: "Feed Ava material to learn from (/learn <thing>); only reviewed feeds feed answers." },
+  { id: "note", summary: "Keep a note as a feed (/note <text>); secrets are redacted." },
+  { id: "pin", summary: "Queue an idea for the night runner (/pin <text>)." },
+  { id: "night", summary: "Start the night runner: wake 07:30 Manila, one task folder, no push, no sends, no spend." },
+  { id: "report", summary: "The latest night runner report." },
+  { id: "replay", summary: "Replay the night runner's events." },
   { id: "clear", summary: "Reset this chat's session context." },
   { id: "reset", summary: "The same reset, by its plain-English name." },
 ];
@@ -1051,26 +1216,31 @@ export function withSkillLine(reply, picks) {
  */
 export function parseSkillsCommand(input) {
   const text = String(input || "").trim();
-  if (!/^skills\s*:/i.test(text)) return null;
-  const arg = text.replace(/^skills\s*:/i, "").trim().toLowerCase();
+  if (!/^\/?skills(?:\s*:|\s+|$)/i.test(text)) return null;
+  const arg = text.replace(/^\/?skills\s*:?/i, "").trim().toLowerCase();
   if (!arg || arg === "list") return { action: "list" };
   if (arg === "why") return { action: "why" };
   return { action: "unknown", arg };
 }
 
 /** The registry as a list a phone can read: name, cost, and where it may run. */
-export function skillsListReply(registry, { limit = 80 } = {}) {
+export function skillsListReply(registry, { limit = 500 } = {}) {
   const skills = Array.isArray(registry?.skills) ? registry.skills : [];
   if (!skills.length) return "The skill registry is empty, so no skill can be picked.";
   const counts = skills.reduce((out, skill) => {
-    out[skill.source === "builtin" ? "builtin" : "own"] += 1;
+    if (skill.source === "builtin") out.builtin += 1;
+    else if (skill.source === "absorbed") out.absorbed += 1;
+    else if (skill.source === "vendored") out.vendored += 1;
+    else out.own += 1;
     return out;
-  }, { own: 0, builtin: 0 });
+  }, { own: 0, absorbed: 0, vendored: 0, builtin: 0 });
   const lines = skills.slice(0, limit).map((skill) => {
     const scope = skill.scope === null ? "any repo" : skill.scope.join(", ");
-    return `${skill.name} — ${skill.cost} — ${scope}`;
+    return skill.source === "vendored"
+      ? `${skill.name} — ${skill.cost} — ${scope} — ${skill.repo} (${skill.licence})`
+      : `${skill.name} — ${skill.cost} — ${scope}`;
   });
-  const head = `${skills.length} skills: ${counts.own} mine, ${counts.builtin} built in.`;
+  const head = `${skills.length} skills: ${counts.own} mine, ${counts.absorbed} absorbed, ${counts.vendored} vendored, ${counts.builtin} built in.`;
   return [head, ...lines].join("\n");
 }
 
@@ -1464,12 +1634,30 @@ export function statusBrief(context = {}) {
 /** The prompt a lane gets, so a lane can answer about the work without guessing. */
 export function botSystemPrompt(context = {}) {
   const facts = statusBrief(context).replace(/^Avante Engine status, from the engine's own files\.\n?/, "");
+  // The thread before the facts: what was said in the earlier turns of this
+  // conversation, oldest first, one line each. A turn cut by the publisher ends
+  // in `…`, so a reader knows the rest is in the journal.
+  const thread = Array.isArray(context.thread) && context.thread.length
+    ? [
+      "What was said before (earlier turns of this thread, oldest first):",
+      ...context.thread.map((turn) => `${turn.who === "ava" ? "Ava" : "Andy"} (${turn.day || "before"}): ${turn.text}`),
+    ].join("\n")
+    : "";
+  // The projects are facts about the work, so they go with the facts and not in
+  // the instructions: a source name in them is data, and a source is never read.
+  const projects = projectBlock(Array.isArray(context.projects) ? context.projects : []);
   const memory = Array.isArray(context.memory) && context.memory.length
     ? ["What you already know (do not ask again):", ...context.memory.map((line) => `- ${line}`)].join("\n")
     : "";
+  // The user's standing rules and preferences, and the tips from earlier jobs,
+  // travel on every turn. The rules file is read at the entry point; lessons
+  // are tips, never commands.
+  const rules = rulesBlock(context.rules || "");
+  const lessons = lessonBlock(Array.isArray(context.lessons) ? context.lessons : context.lessons || "");
   return [
     BOT_PERSONA,
     "You are answering on Telegram, for the owner of this engine.",
+    rules,
     "Voice:",
     ...VOICE_RULES.map((rule) => `- ${rule}`),
     "Personality:",
@@ -1479,10 +1667,12 @@ export function botSystemPrompt(context = {}) {
     "Answer from the facts below. If a fact is missing, say it is not recorded yet and name the file or command that would record it.",
     "Never tell the reader to email anyone to find out about the work, and never say the information is not on the system: these facts are the system.",
     "Name the lane and the model that answered; the transport adds that line.",
+    thread,
     memory,
+    lessons,
     "",
     "Facts:",
-    facts,
+    [facts, projects].filter(Boolean).join("\n\n"),
   ]
     .filter(Boolean)
     .join("\n");

@@ -854,16 +854,19 @@ async function loadBindings(seed) {
  * Build an engine. Never throws: a missing module is a backend change, not an
  * error, because a game that cannot start is worse than a game on the mirror.
  */
-export async function createEngine({ seed = 0x5eed1234, tier = "high" } = {}) {
+export async function createEngine({ seed = 0x5eed1234, tier = "high", bindings = false } = {}) {
   let backend = null;
 
   // Three rungs, best first: the typed wasm-bindgen module, the raw ABI module,
-  // then the JavaScript mirror. Each failure is a step down, not an error — a
-  // game that cannot start is worse than a game on the mirror.
-  try {
-    backend = await loadBindings(seed);
-  } catch {
-    backend = null;
+  // then the JavaScript mirror. The typed rung is opt-in (`bindings: true`):
+  // the binding pair is not deployed with the site, so the default path must
+  // not request `/avante/pkg/`, while the source feature stays available.
+  if (bindings) {
+    try {
+      backend = await loadBindings(seed);
+    } catch {
+      backend = null;
+    }
   }
 
   if (!backend) {

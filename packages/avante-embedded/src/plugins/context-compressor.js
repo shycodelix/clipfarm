@@ -1,41 +1,49 @@
 /* context-compressor — at 65% of the window, old turns, long logs and big file
    reads become one checkpoint plus the AVA_MEMORY.md / ROADMAP_LEDGER.md
-   deltas. Provider signatures stay intact and a summary is never re-summarised. */
+   deltas. Provider signatures stay intact and a summary is never re-summarised.
 
-export const COMPRESS_AT = 0.65;
-export const KEEP_TURNS = 4;
+   The fold itself is `compaction.js` — the one compaction path. This plugin
+   keeps the host's `usage`/`compress` hook shape and delegates, so a host that
+   disables this plugin disables the fold entirely rather than falling back to
+   a second, divergent one. */
+
+import { COMPACT_AT, KEEP_TURNS, shouldCompact, windowUsage, compact } from "../compaction.js";
+
+export { COMPACT_AT, KEEP_TURNS };
 
 export const contextCompressor = {
   id: "context-compressor",
   summary: "At 65% of the window, folds old turns into a checkpoint plus the memory deltas.",
   licence: "MIT",
-  create({ at = COMPRESS_AT, keep = KEEP_TURNS } = {}) {
+  create({ at = COMPACT_AT, keep = KEEP_TURNS } = {}) {
     return {
-      /** The share of the window in use, and whether it is time to fold. */
-      usage({ tokens = 0, window = 0 } = {}) {
+      /** The share of the window in use, and whether it is time to fold.
+       *  Measured over the whole state (system, turns, checkpoints, deltas),
+       *  not estimated from a turn count. */
+      usage({ tokens = 0, window = 0, state = null } = {}) {
+        if (state) {
+          return {
+            ratio: windowUsage(state, { window }),
+            compress: shouldCompact(state, { window, at }),
+          };
+        }
         if (!window) return { ratio: 0, compress: false };
         const ratio = tokens / window;
         return { ratio: Math.round(ratio * 1000) / 1000, compress: ratio >= at };
       },
       /**
-       * Fold the old turns. A turn that carries a provider signature is kept
-       * whole: re-signing it would break the conversation on the provider side.
-       * A checkpoint is marked `checkpoint: true`, so it is never summarised
-       * again (never re-summarise a summary).
+       * Fold the old turns through the one compaction path. A turn that
+       * carries a provider signature is kept whole; a checkpoint is carried
+       * forward unchanged, so it is never summarised again.
        */
-      compress({ turns = [], memory = "", ledger = "" } = {}) {
-        const list = Array.isArray(turns) ? turns : [];
-        const signed = list.filter((turn) => turn && turn.signature).length;
-        const head = list.slice(0, Math.max(0, list.length - keep));
-        const tail = list.slice(-keep);
-        const lines = head.map((turn) => `${turn.role || "turn"}: ${String(turn.text || "").slice(0, 200)}`);
-        const checkpoint = {
-          checkpoint: true,
-          text: [lines.join("\n"), memory && `memory: ${String(memory).slice(0, 400)}`, ledger && `ledger: ${String(ledger).slice(0, 400)}`]
-            .filter(Boolean)
-            .join("\n"),
+      compress({ turns = [], memory = "", ledger = "", checkpoints = [], system = "" } = {}) {
+        const next = compact({ turns, memory, ledger, checkpoints, system }, { keep });
+        return {
+          checkpoint: next.checkpoints[next.checkpoints.length - 1],
+          kept: next.turns,
+          signed: next.turns.filter((turn) => turn && turn.signature).length,
+          folded: next.folded,
         };
-        return { checkpoint, kept: tail, signed, folded: head.length };
       },
     };
   },

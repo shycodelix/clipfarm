@@ -125,6 +125,23 @@ These apply in chat, in a command and in an unattended pass. There is no second 
 11. **Plain words.** Short sentences, active voice.
 12. **Never blame him.** Say what broke and what happens next.
 
+## The ladder
+
+Three rungs, written down as data in `registry/authority.json` and read by
+`packages/avante-engine-sdk/src/authority.js`. Every action matches exactly one.
+
+- **Decides alone:** anything reversible inside the repo — a patch, a test, a
+  rename, a comment, a retry, a choice between two free open-source libraries,
+  a merge the gate passed, a fold to the next night.
+- **Decides, then tells Andy:** a refactor over 300 lines, a ledger row marked
+  blocked, a plan change, a deploy of a consumer it owns.
+- **Asks first:** money, secrets, deleting data it did not write, pushing to a
+  repo it did not build, anything that speaks to a person outside the repo.
+
+Every decision leaves one line in `docs/decisions.log` — time, rule, what it
+chose, why, how to undo it — through `node scripts/ava-decide.mjs`. An action
+no rule covers is a gap: it asks, then writes the rule.
+
 ## Hard constraints
 - A patch set may never touch `.github/workflows/`: a workflow's own token cannot push a workflow file. Buffy lands those with the GitHub app.
 - A pass reads the target repo's head and rebases before it pushes. Never `--force`, never `[skip ci]`.
@@ -181,5 +198,7 @@ Each line is a fault that cost real time. Read this before touching the same are
 - **A pass cannot push a consumer repo.** Its `GITHUB_TOKEN` belongs to `avante`; `shycodelix-site` answers `403 ... denied to github-actions[bot]` (run 48704459589). Consumer passes publish a patch set into this repo and prove `git apply --check` against the consumer's head. `scripts/lib/publish-patch.mjs` is the only implementation.
 - **A green gate hid a red tree four times.** The site's apply workflow ran `npm ci` and `npm test`, and the webhook held a duplicate module-level `const pluginHost` — a SyntaxError that no test loaded. `npm run build` failed on Vercel three times before the workflow was changed to build before it commits (`169833fe`). A gate that does not build is not a gate: a syntax error lives in the file the tests never import. Every pass now names the build in its gate, and a set that cannot be built where it is cut says so in its README.
 - **A queued landing is not a landing, and its absence can be the fault.** After the dispatch, `site main` was still red at `169833fe` with the duplicate at lines 204 and 402, and `esports` had `mono` (landed `f7f87c8`) but no `source-credit`. Read the head, grep the symbol, then say which of the two it is. The same fault appearing twice in a row is a dispatch problem, not a patch problem.
+- **A route's metadata read its params synchronously.** `generateMetadata({ params })` in a Next 16 dynamic route gets a promise, so `params.slug` was `undefined`, every case page fell back to the layout's metadata, and all sixteen shipped with no canonical and no share card of their own. The page body awaited `params`; the metadata did not. `check:export` named all sixteen at once — read the whole list before fixing the first line.
+- **A patch that carries a picture was cut at 1 MB.** `git diff --no-color` writes "Binary files differ" and no content, so nine share cards would have applied as an unchanged tree; and `execFileSync`'s default buffer stops at 1 MB, which the same set hit. `publish-patch.mjs` now passes `--binary` and a 256 MB buffer. A set with an image in it needs both.
 
 <!-- generated:memory-mirror:end -->
