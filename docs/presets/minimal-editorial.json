@@ -1,0 +1,12 @@
+{
+  "name": "Minimal Editorial",
+  "cutEveryS": 6.0,
+  "ceilingS": 75.0,
+  "hookFirst": false,
+  "hookCadenceS": 0.0,
+  "zoom": { "scale": 1.0 },
+  "captionWords": { "chunk": 3, "safeZone": "bottom-quarter" },
+  "musicDuckDb": 0.0,
+  "transition": "dissolve",
+  "overlays": []
+}

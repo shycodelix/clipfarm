@@ -1,0 +1,12 @@
+{
+  "name": "High-Retention Zoom",
+  "cutEveryS": 3.5,
+  "ceilingS": 52.0,
+  "hookFirst": true,
+  "hookCadenceS": 0.0,
+  "zoom": { "scale": 1.12 },
+  "captionWords": { "chunk": 2, "safeZone": "bottom-quarter" },
+  "musicDuckDb": 18.0,
+  "transition": "cut",
+  "overlays": []
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Gaming Highlights",
+  "cutEveryS": 2.5,
+  "ceilingS": 45.0,
+  "hookFirst": true,
+  "hookCadenceS": 6.0,
+  "zoom": { "scale": 1.12 },
+  "captionWords": { "chunk": 4, "safeZone": "bottom-quarter" },
+  "musicDuckDb": 18.0,
+  "transition": "hard-cut-zoom",
+  "overlays": ["keyword-callout"]
+}
