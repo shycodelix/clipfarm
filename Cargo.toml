@@ -19,6 +19,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 dirs = "6"
 regex = "1"
+# ureq 3 moved timeouts to the config builder; see core/llm.rs for the calls.
 ureq = { version = "3", features = ["json"] }
 egui = "0.31"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
