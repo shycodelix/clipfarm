@@ -43,15 +43,19 @@ pub fn download(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
 
     let partial = directory.join(format!("{DEFAULT_MODEL}.part"));
     progress(0.0, "asking Hugging Face for ggml-base.en.bin");
-    let response = ureq::get(MODEL_URL)
-        .timeout(Duration::from_secs(1800))
+    let mut response = ureq::get(MODEL_URL)
+        .config()
+        .timeout_global(Some(Duration::from_secs(1800)))
+        .build()
         .call()
         .map_err(|error| anyhow!("Could not download {DEFAULT_MODEL}: {error}"))?;
     let total: Option<u64> = response
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok());
 
-    let mut reader = response.into_reader();
+    let mut reader = response.body_mut().as_reader();
     let mut file = std::fs::File::create(&partial)
         .with_context(|| format!("Could not write {}", partial.display()))?;
     let mut buffer = [0u8; 64 * 1024];

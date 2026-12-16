@@ -414,17 +414,21 @@ pub fn refresh_from_url_with_timeout(url: &str, timeout_secs: u64) -> Result<usi
 fn fetch_and_store(url: &str, timeout_secs: u64) -> Result<usize> {
     let identity = feed_identity(url)?;
 
-    let response = ureq::AgentBuilder::new()
-        .https_only(true)
-        .timeout(Duration::from_secs(timeout_secs))
-        .timeout_connect(Duration::from_secs((timeout_secs / 4).clamp(2, 8)))
-        .build()
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .https_only(true)
+            .timeout_global(Some(Duration::from_secs(timeout_secs)))
+            .timeout_connect(Some(Duration::from_secs((timeout_secs / 4).clamp(2, 8))))
+            .build(),
+    );
+    let mut response = agent
         .get(url)
         .call()
         .context("Could not fetch the trend feed")?;
     let mut bytes = Vec::new();
     response
-        .into_reader()
+        .body_mut()
+        .as_reader()
         .take((MAX_PROFILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .context("Could not read the trend feed")?;
