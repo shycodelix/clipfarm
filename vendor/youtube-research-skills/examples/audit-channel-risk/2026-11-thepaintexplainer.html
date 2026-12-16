@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Channel Risk Audit: The Paint Explainer</title>
+<style>
+:root{--bg:#fff;--fg:#1c1c1c;--mut:#666;--line:#e3e3e3;--low:#0c8a4d;--med:#c26a00;--high:#d42a2a}
+@media(prefers-color-scheme:dark){:root{--bg:#0f0f0f;--fg:#f1f1f1;--mut:#9a9a9a;--line:#2b2b2b;--low:#3ddc97;--med:#ffa400;--high:#ff4e42}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:920px;margin:auto;padding:32px 16px 72px}
+a{color:inherit}
+h1{font-size:24px;margin:0}
+h2{font-size:19px;margin:44px 0 6px}
+h3{font-size:13px;margin:16px 0 0;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+.mut{color:var(--mut)}
+.center{text-align:center}
+.low{--c:var(--low)}.med{--c:var(--med)}.high{--c:var(--high)}
+.gauges{display:flex;justify-content:center;gap:40px;flex-wrap:wrap;margin:40px 0 24px;text-align:center}
+.gauge{position:relative;width:200px;font-weight:600}
+.gauge svg{display:block;width:132px;margin:0 auto 8px;transform:rotate(-90deg)}
+.gauge circle{fill:none;stroke:var(--line);stroke-width:8}
+.gauge .arc{stroke:var(--c);fill:color-mix(in srgb,var(--c) 12%,transparent)}
+.gauge b{position:absolute;top:0;left:0;width:100%;line-height:132px;font-size:44px;color:var(--c)}
+.legend{display:flex;justify-content:center;gap:20px;flex-wrap:wrap;font-size:13px}
+.legend i,.row i{flex:none;display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--c)}
+.big{font-size:19px;max-width:660px;margin:24px auto 8px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:0 44px}
+.row{border-bottom:1px solid var(--line)}
+div.row,.row>summary{display:flex;align-items:center;gap:12px;padding:13px 0}
+.row>summary{cursor:pointer;list-style:none}
+.row>summary::-webkit-details-marker{display:none}
+.row>summary::after{content:"+";color:var(--mut);width:12px;text-align:center}
+.row[open]>summary::after{content:"\2212"}
+.row span{flex:1}
+.row b{color:var(--c)}
+.row small{display:block;font-size:13px;color:var(--mut)}
+.proof{padding:0 24px 18px 22px}
+.proof p{margin:6px 0}
+.vids{display:flex;gap:14px;flex-wrap:wrap;margin:10px 0}
+.vids a{width:200px;font-size:13px;line-height:1.35;text-decoration:none}
+.vids img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;margin-bottom:6px;background:var(--line)}
+blockquote{margin:10px 0;padding-left:12px;border-left:3px solid var(--line);color:var(--mut)}
+ol{padding-left:22px}
+li{margin:12px 0}
+table{border-collapse:collapse;width:100%;margin-top:24px}
+td,th{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main>
+
+<h1>Channel Risk Audit: <a href="https://www.youtube.com/channel/UCnwUjPK7dXety-AJ4fNw_RQ">The Paint Explainer</a></h1>
+<p class="mut">15 Nov 2026 · checked against <a href="https://support.google.com/youtube/answer/1311392?hl=en">YouTube's channel monetization policies</a></p>
+
+<div class="gauges">
+  <div class="gauge high"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="54"/><circle class="arc" cx="60" cy="60" r="54" pathLength="100" stroke-dasharray="100 100"/></svg><b>100</b>Demonetization risk</div>
+  <div class="gauge med"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="54"/><circle class="arc" cx="60" cy="60" r="54" pathLength="100" stroke-dasharray="45 100"/></svg><b>45</b>Termination risk</div>
+</div>
+<div class="legend"><span class="low"><i></i> 0–29 low</span><span class="med"><i></i> 30–59 medium</span><span class="high"><i></i> 60–100 high</span></div>
+<p class="big center">78 of the last 120 videos use the same title shape, "The Most or Worst [things]", and 7 similar channels have lost AdSense or been terminated. The channel's own newest video says YouTube already demonetized it for generic or repetitive content.</p>
+<p class="mut center">Higher is riskier. The highest signal sets each score. A low score means no signal was found, not that the channel is safe.</p>
+
+<h2>Signals</h2>
+<div class="cols">
+  <div>
+    <h3>Demonetization</h3>
+    <div class="row high"><i></i><span>Similar channels terminated or demonetized<small>7 close of 80 checked</small></span><b>100</b></div>
+    <div class="row high"><i></i><span>Guidelines<small>1 of 5 sections failed</small></span><b>100</b></div>
+  </div>
+  <div>
+    <h3>Termination</h3>
+    <div class="row med"><i></i><span>Similar channels terminated<small>3 of the 7 close ones</small></span><b>45</b></div>
+  </div>
+</div>
+
+<h2>Guidelines check</h2>
+
+<details class="row high">
+  <summary><i></i><span>Generic or Repetitive Content</span><b>100</b></summary>
+  <div class="proof">
+    <p>78 of the last 120 titles use one shape: "(The) [Most or Worst word] [things] [extra detail]", like "The Worst Cave Deaths Ever" or "The Most Disturbing Events in Space". The newer "Most Guarded Places on Earth You Can't Visit" also covers 5 of the same 9 places as the older "The Most Forbidden Places on Earth That You're Not Allowed to Visit": Room 39, the Tomb of Qin Shi Huang, Mount Yamantau, the Svalbard seed vault and the Vatican archives. The channel's newest video, <a href="https://www.youtube.com/watch?v=ZIl4S9piTEw">"WE MIGHT BE DONE, I NEED YOUR HELP"</a>, says YouTube demonetized it "for generic or repetitive content" a few days before 13 Nov 2026.</p>
+    <p>6 of the newest ten videos still use this title shape (60%), against 72 of the 110 older ones (65%). That is not under half the older rate, so the score stays at 100.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=yMwWSX_cvrc"><img src="https://i.ytimg.com/vi/yMwWSX_cvrc/mqdefault.jpg" alt="">Most Guarded Places on Earth You Can’t Visit · 2.4M views, 1.44×, 8 Sep 2026</a>
+      <a href="https://www.youtube.com/watch?v=xIdF-VC88bw"><img src="https://i.ytimg.com/vi/xIdF-VC88bw/mqdefault.jpg" alt="">The Most Forbidden Places on Earth That You're Not Allowed to Visit · 3.7M views, 2.22×, 25 May 2025</a>
+      <a href="https://www.youtube.com/watch?v=_T73DugW_D8"><img src="https://i.ytimg.com/vi/_T73DugW_D8/mqdefault.jpg" alt="">The Worst Cave Deaths Ever (Pt. 1) · 6.8M views, 4.08×, 3 Jan 2025</a>
+    </div>
+    <blockquote>Generic or repetitive content includes content that looks like it’s made with a template, or that may feel repetitive to viewers after watching several videos in a row from the same channel.</blockquote>
+    <p><strong>Fix:</strong> Use title shapes other than "The Most or Worst [things]" on most videos. Pick places and stories the channel has not already covered in an earlier list.</p>
+  </div>
+</details>
+
+<details class="row low">
+  <summary><i></i><span>Reused content</span><b>0</b></summary>
+  <div class="proof">
+    <p>The drawings are the channel's own, the scripts are narrated stories, and each description lists its own sources. No clips or footage taken from other creators were found. 0 of the newest ten and 0 of the 110 older videos run into it.</p>
+  </div>
+</details>
+
+<details class="row low">
+  <summary><i></i><span>Unsatisfying or Off-putting Content</span><b>0</b></summary>
+  <div class="proof">
+    <p>Dark themes are common: 64 of the 120 titles are about deaths, killers or disturbing events. But the four scripts read each tell a full story for every entry, with names, dates and causes, so none counted as dark content without a narrative. 0 of the newest ten and 0 of the 110 older videos run into it. Dark titles have also dropped: 1 of the newest ten, against 63 of the 110 older ones.</p>
+  </div>
+</details>
+
+<details class="row low">
+  <summary><i></i><span>AI Personas Related to Sensitive Topics</span><b>0</b></summary>
+  <div class="proof">
+    <p>The voice is AI, and the About text says so. But no AI character poses as a doctor, lawyer or money expert giving advice. 0 of the newest ten and 0 of the 110 older videos run into it.</p>
+  </div>
+</details>
+
+<details class="row low">
+  <summary><i></i><span>Quality principles for kids and family content</span><b>0</b></summary>
+  <div class="proof">
+    <p>The videos are not made for kids. Their topics are deaths, killers and war crimes, and nothing in the titles or thumbnails aims them at children. 0 of the newest ten and 0 of the 110 older videos run into it.</p>
+  </div>
+</details>
+
+<h2>What happened to similar channels</h2>
+
+<details class="row high">
+  <summary><i></i><span><a href="https://www.youtube.com/channel/UC2d3g9sHpS5cD1gG_Aomm5w">KingAce1A</a> · terminated, last upload 30 Sep 2026</span><span class="mut" style="flex:none">closeness 80</span></summary>
+  <div class="proof">
+    <p>Same title formula on the same dark subjects ("The Most Terrifying Prisons on Earth", "The Worst Punishments", with Pt. 2 follow-ups). Same thumbnail style: hand-drawn stick figures and gory cartoon close-ups.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=NXoirO2lVc4"><img src="https://cdn.tubelab.net/vi/NXoirO2lVc4.jpeg" alt="">The Most Terrifying Prisons on Earth in History We Still Can't Explain | Good Enough Compilation</a>
+      <a href="https://www.youtube.com/watch?v=SeCnJRiPnSE"><img src="https://cdn.tubelab.net/vi/SeCnJRiPnSE.jpeg" alt="">The Worst Punishments Still Used Today in History | Good Enought Compilation</a>
+    </div>
+  </div>
+</details>
+
+<details class="row med">
+  <summary><i></i><span><a href="https://www.youtube.com/channel/UC2RkPC-fzVCAdOEwc11Eesw">Finest Explainer</a> · lost AdSense 8 Nov 2026</span><span class="mut" style="flex:none">closeness 80</span></summary>
+  <div class="proof">
+    <p>Same "The Most [word] [things]" titles on the same subjects: computer viruses and disturbing online accounts, like this channel's "Most Dangerous Computer Viruses in History" and "The Most Disturbing 4chan Threads". Same thumbnail styles: a labelled grid, and drawn stick-figure faces.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=zzH0tiIoBBA"><img src="https://i.ytimg.com/vi/zzH0tiIoBBA/mqdefault.jpg" alt="">The Most Dangerous Computer Viruses Explained In 8 Minutes (Pt.1)</a>
+      <a href="https://www.youtube.com/watch?v=CyV-lhrHbZg"><img src="https://i.ytimg.com/vi/CyV-lhrHbZg/mqdefault.jpg" alt="">The Most Disturbing Social Media Accounts</a>
+    </div>
+  </div>
+</details>
+
+<details class="row med">
+  <summary><i></i><span><a href="https://www.youtube.com/channel/UC35fL9KdO0OSC9CoQk5MLfg">Professor Historian</a> · lost AdSense 31 Oct 2026</span><span class="mut" style="flex:none">closeness 75</span></summary>
+  <div class="proof">
+    <p>Same history lists in the same words, like "Historical Conspiracies That Turned Out to Be Real" next to this channel's "Every Insane US Conspiracy Theory That Turned Out to Be True". Same thumbnail style: hand-drawn cartoon figures with a short line of big text.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=Bn1MhiGi7ZM"><img src="https://i.ytimg.com/vi/Bn1MhiGi7ZM/mqdefault.jpg" alt="">Historical Conspiracies That Turned Out to Be Real</a>
+      <a href="https://www.youtube.com/watch?v=kC4hErBshbc"><img src="https://i.ytimg.com/vi/kC4hErBshbc/mqdefault.jpg" alt="">Ancient Technologies We Still Can't Explain</a>
+    </div>
+  </div>
+</details>
+
+<details class="row high">
+  <summary><i></i><span><a href="https://www.youtube.com/channel/UCkod-7-n8a9PUv68l0KfMbQ">Truth Explainer</a> · terminated, last upload 6 May 2026</span><span class="mut" style="flex:none">closeness 70</span></summary>
+  <div class="proof">
+    <p>Same titles on the same subjects: "The Most Unsettling Sea Creatures" and "The Most Creepiest Events In Space", next to this channel's "The Most Disturbing Creatures in Each Ocean Layer" and "The Most Disturbing Events in Space". Same labelled-grid thumbnails.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=9EVh3a3e_S4"><img src="https://cdn.tubelab.net/vi/9EVh3a3e_S4.jpeg" alt="">The Most Unsettling Sea Creatures Explained In 6 Minutes</a>
+      <a href="https://www.youtube.com/watch?v=lPqfT-jcFZg"><img src="https://cdn.tubelab.net/vi/lPqfT-jcFZg.jpeg" alt="">The Most Creepiest Events In Space Explained In 6 Minutes</a>
+    </div>
+  </div>
+</details>
+
+<details class="row med">
+  <summary><i></i><span><a href="https://www.youtube.com/channel/UCX2qrDWqe2YAo7xykOjhGAQ">The Crooked Explainer</a> · lost AdSense 7 Oct 2026</span><span class="mut" style="flex:none">closeness 65</span></summary>
+  <div class="proof">
+    <p>Same "The Most or Rarest [people]" titles about strange and dark history. Same drawn panels with a label over each person, often with a gory detail.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=Rd1xNwLRLS4"><img src="https://i.ytimg.com/vi/Rd1xNwLRLS4/mqdefault.jpg" alt="">The Most Unexplainable Minds in History</a>
+      <a href="https://www.youtube.com/watch?v=TfEYb9B4ovc"><img src="https://i.ytimg.com/vi/TfEYb9B4ovc/mqdefault.jpg" alt="">Actual Dark Truth Behind Every Nursery Rhymes</a>
+    </div>
+  </div>
+</details>
+
+<details class="row med">
+  <summary><i></i><span><a href="https://www.youtube.com/channel/UCsii4-s92rDESOD5smY3hLA">The History Explainer</a> · lost AdSense 11 Jul 2026</span><span class="mut" style="flex:none">closeness 65</span></summary>
+  <div class="proof">
+    <p>Same "Every" history lists: "Every Childhood That Created a Dictator" and "How Long You'd Last in Every Era of History", next to this channel's "How Every Dictator Rose to Power" and "How You'd Die In Every Prehistoric Era". Same drawn, labelled panels.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=ayu9cUzLZiM"><img src="https://i.ytimg.com/vi/ayu9cUzLZiM/mqdefault.jpg" alt="">Every Childhood That Created a Dictator</a>
+      <a href="https://www.youtube.com/watch?v=_kGUJ23HcEo"><img src="https://i.ytimg.com/vi/_kGUJ23HcEo/mqdefault.jpg" alt="">How Long You'd Last in Every Era of History</a>
+    </div>
+  </div>
+</details>
+
+<details class="row high">
+  <summary><i></i><span><a href="https://www.youtube.com/channel/UCq-qeyz3qWAr4Ukap7hJOxA">Cosmic Dread</a> · terminated, last upload 26 Apr 2026</span><span class="mut" style="flex:none">closeness 65</span></summary>
+  <div class="proof">
+    <p>Same planet lists: "The Most TERRIFYING Exoplanets Ever Discovered" and "What Would Happen if You Fell Into Each Planet", next to this channel's "The Most Disturbing Planets Ever Found" and "What Dying on Every Planet Would Be Like". Same labelled-grid thumbnails.</p>
+    <div class="vids">
+      <a href="https://www.youtube.com/watch?v=YVUOSHMkElE"><img src="https://cdn.tubelab.net/vi/YVUOSHMkElE.jpeg" alt="">The Most TERRIFYING Exoplanets Ever Discovered</a>
+      <a href="https://www.youtube.com/watch?v=ItSS_-ITYLk"><img src="https://cdn.tubelab.net/vi/ItSS_-ITYLk.jpeg" alt="">What Would Happen if You Fell Into Each Planet</a>
+    </div>
+  </div>
+</details>
+<p class="mut"><a href="https://www.youtube.com/channel/UC5zkNO3nEQSShUTCKfRdUWQ">Xojiakbar</a> (terminated, closeness 90) is not counted. It is a later copy of this channel's own videos, down to the title "The Worst Cave Deaths of all time" and the cave thumbnail.</p>
+
+<h2>Actions to reduce risk</h2>
+<ol>
+  <li><strong>Try new title formulas</strong><br><span class="mut">78 of the last 120 titles share one shape, "The Most or Worst [things]", which is what makes a channel look made from a template.</span></li>
+  <li><strong>Cover places and stories you have not covered before</strong><br><span class="mut">"Most Guarded Places on Earth You Can't Visit" repeats 5 of its 9 places from "The Most Forbidden Places on Earth That You're Not Allowed to Visit".</span></li>
+  <li><strong>Add a real presenter on camera, in a video about the channel and how its videos are made</strong><br><span class="mut">No one appears on camera. The newest video shows the artist's and editor's screens, but no person.</span></li>
+  <li><strong>Name who makes the videos in the About text</strong><br><span class="mut">The About text mentions "a real human artist" but never says who runs the channel, draws or edits it.</span></li>
+</ol>
+</main>
+</body>
+</html>

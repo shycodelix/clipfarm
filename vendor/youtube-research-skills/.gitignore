@@ -1,0 +1,12 @@
+node_modules/
+.DS_Store
+*.log
+/tmp/
+
+# internal planning docs, not part of the published repo
+/plans/
+/reference/
+
+# thumbnails saved by skills during a run are local working files, not published
+examples/**/*.jpg
+/thumbnail-concepts/
