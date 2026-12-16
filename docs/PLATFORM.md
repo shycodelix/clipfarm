@@ -9,10 +9,11 @@
 | Linux (x64, arm64) | egui/eframe, X11/Wayland, GL | `.deb`, `.AppImage` | FFmpeg, ffprobe, yt-dlp bundled; `libxkbcommon`, Wayland/X11 libs for the window |
 
 clipfarm bundles **FFmpeg, ffprobe and yt-dlp** inside the Linux, Windows and macOS
-installers (as external binaries shipped by cargo-packager), and resolves the bundled
-copy before `<data>/bin`, an explicit config path or `PATH`. The app still diagnoses
-missing or misconfigured tools in **Tuning** and with `clipfarm doctor`, which now also
-works when nothing is installed. The staging, packaging and resolution contract is in
+installers (as external binaries shipped by cargo-packager). Most tools resolve explicit
+config overrides, then the bundled copy, `<data>/bin` and `PATH`; a verified yt-dlp update
+in `<data>/bin` takes precedence over its bundle. The app still diagnoses missing or
+misconfigured tools in **Tuning** and with `clipfarm doctor`, which also works when nothing
+is installed. The staging, packaging and resolution contract is in
 [BINARIES.md](BINARIES.md).
 
 **What is bundled:**
@@ -64,6 +65,15 @@ Mesa's software rasterizer is sufficient; the UI is not doing video compositing.
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). Build installers
 locally or in CI.
 
+The metadata is what the native installer shows and needs, not decoration: the
+`category = "Video"` entry is the GNOME desktop category and the macOS
+`LSApplicationCategoryType`, `long-description` is the text the `.deb` and the
+bundle display, `license-file` points at the MIT licence, and
+`[package.metadata.packager.deb] depends` lists the X11/Wayland/GL libraries
+`eframe` needs at runtime. A `.deb` without those depends installs on a clean
+machine and the window never opens, so the release workflow generates the same
+`[deb]` block it builds with.
+
 ### Local packaging
 
 ```bash
@@ -100,9 +110,10 @@ placement details are in the macOS DMG and Windows installer sections below.
 ### Windows installer (NSIS)
 
 The Windows package is an NSIS installer produced by cargo-packager. The app bundle, CLI
-binary, shortcuts and an uninstaller are all configured in
-`crates/clipfarm-app/Cargo.toml` under `[package.metadata.packager]` and the NSIS profile
-`crates/clipfarm-app/nsis.toml`.
+binary, shortcuts and per-user install mode are configured in
+`crates/clipfarm-app/Cargo.toml` under `[package.metadata.packager]`. The release workflow
+smoke-installs the generated installer, runs the installed CLI's bundled-tool check, then
+silently uninstalls it.
 
 Current Windows behavior (tuned for a self-contained, user-scoped install):
 
@@ -116,6 +127,10 @@ Current Windows behavior (tuned for a self-contained, user-scoped install):
   to run from the shortcut, the Start menu, or the install directory.
 - **Uninstaller:** the NSIS install registers an entry in Add/Remove programs and an
   uninstaller that removes the app, CLI, shortcuts and install directory when invoked.
+- **WinGet:** a versioned, hash-pinned manifest is checked in at
+  `packaging/winget/` for v0.2.1. Each tagged release also emits fresh WinGet manifest
+  files from the packaged installer; submission to the community `winget-pkgs` source is
+  still a maintainer action, so the package is not yet discoverable with `winget install`.
 
 ### macOS DMG
 
@@ -125,10 +140,12 @@ available on PATH on macOS you can either:
 
 - add a post-install script to the DMG that symlinks or copies the CLI into a PATH
   location chosen by the user, or
-- ship a separate Homebrew/Linuxbrew-style formula (planned, not yet published).
+- install the release's generated Homebrew Cask in a tap.
 
-Until that is added, the macOS route gives you the desktop app; the CLI is available from
-the app bundle's `clipfarm` binary or from a source/build checkout.
+The release workflow emits a hash-pinned Cask file only when both Apple-silicon and Intel
+DMGs are present. The current `v0.2.1` release has no DMG, so it cannot yet supply a usable
+Cask. A Homebrew tap still needs to be created and the generated Cask submitted there; no
+separate tap repository or third-party package listing is created automatically.
 
 ### Linux `.deb`
 
@@ -148,31 +165,57 @@ owner field is six digits. If your build container uses an oversized UID, packag
 ### Versioning
 
 Package version is derived from the git tag in CI (`v0.2.0` -> `0.2.0`) so the installer
-version matches the release. On `workflow_dispatch` from `main` (no tag) the version is
-`0.0.0-dev` and you should push a tag to publish real release artifacts. Local builds use
+version matches the release. On `workflow_dispatch`, leave `release_version` blank for
+`0.0.0-dev` artifacts, or enter a version such as `0.2.2` to build and publish that
+version from the selected ref. The release workflow creates the matching `v0.2.2` tag when
+needed and attaches installers plus hash-pinned package-manager manifests. Local builds use
 whatever `CARGO_PACKAGER_VERSION` you set, or fall back to the workspace version.
 
 ### Signing, notarization and distribution
 
-Signing and notarization secrets are intentionally not committed. When you are distributing
-publicly:
+Signing and notarization secrets are intentionally not committed. The release
+workflow consumes them when they exist and skips them, loudly, when they do not, so
+an unsigned build still succeeds today.
 
-- **macOS:** provide a Developer ID Application key and Notarization credentials as
-  repository secrets and fill the matching fields in
-  `[package.metadata.packager]` (cargo-packager documents the secret names). Until then
-  the DMG is unsigned.
-- **Windows:** provide a code-signing certificate and its password as secrets and enable
-  the NSIS signing step in the packager profile. Until then the NSIS installer is unsigned.
+| Secret | What it unblocks |
+| --- | --- |
+| `APPLE_SIGNING_IDENTITY` | signs the macOS `.app`/`.dmg` (`macos.signing-identity`) |
+| `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID` | `notarytool submit --wait` + `stapler staple` for the `.dmg` |
+| `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | imports the `.pfx` into the runner's certificate store |
+| `WINDOWS_CERTIFICATE_THUMBPRINT` | signs the NSIS installer (`windows.certificate-thumbprint` + `digest-algorithm`) |
+
+The steps print `●` when they ran and `○` with the reason when they were skipped,
+so a release log says exactly how an installer was signed.
+
+- **macOS:** add `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD` and
+  `APPLE_TEAM_ID` as repository secrets; the workflow fills
+  `macos.signing-identity` and runs `notarytool` + `stapler` itself. Until then the
+  DMG is unsigned and not notarized. Before upload, a release step mounts the
+  finished DMG and refuses it unless the `.app`'s `Info.plist` declares the
+  `12.0` floor and a licence file is inside the bundle.
+- **Windows:** add `WINDOWS_CERTIFICATE` (base64 `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
+  and `WINDOWS_CERTIFICATE_THUMBPRINT`; the workflow imports the certificate and
+  fills the NSIS signing fields. Until then the NSIS installer is unsigned. The
+  smoke test records the installed package's version in the job summary — and
+  refuses it unless it matches the version the artifact's file name carries.
+- **Both:** before upload the workflow proves what it built — the `.deb` installs
+  and runs on a clean Debian image, with its resolved `Depends` and the installed
+  package name and version written to the job summary, and the DMG's
+  `LSMinimumSystemVersion`, `CFBundleIdentifier` and licence file are read back
+  out of the finished image. The runtime libraries are mapped one by one to the
+  surface that needs them in [docs/BINARIES.md](BINARIES.md#3-packaging).
 - **Linux:** `.deb` does not require code signing for installation, but you may want to
   upload to a PPA or package repository if you want `apt` fetches to verify the package.
 
 ### CI workflow
 
 The release workflow in `.github/workflows/release.yml` runs on any tag matching `v*` and
-on `workflow_dispatch`. For each platform/target/format in the matrix it:
+on `workflow_dispatch`. Leave its `release_version` input blank for development artifacts,
+or supply a version such as `0.2.2` to publish the selected ref as `v0.2.2`. For each
+platform/target/format in the matrix it:
 
 1. checks out the repo,
-2. installs the Rust toolchain for that target,
+2. installs the Rust toolchain, `cargo-packager`, and NSIS on Windows,
 3. installs platform prerequisites (windowing libs; no system FFmpeg on purpose),
 4. builds `clipfarm-cli` and `clipfarm-app` in release mode for the target,
 5. stages and verifies the bundled runtime binaries with
@@ -181,31 +224,35 @@ on `workflow_dispatch`. For each platform/target/format in the matrix it:
    fails the release unless every required tool resolves as `bundled` with `libass`,
 7. runs `cargo packager` for the chosen format into `dist/`, with the binaries and the
    licence notices in the generated `Packager.toml`,
-8. uploads `dist/` as a workflow artifact named `clipfarm-<format>-<target>`.
+8. smoke-installs the Windows NSIS package, checks the installed CLI finds the bundled tools,
+   and verifies silent uninstall,
+9. uploads `dist/` as a workflow artifact named `clipfarm-<format>-<target>`. The tagged
+   release then receives hash-pinned WinGet manifests and, when both DMGs exist, a Homebrew
+   Cask file.
 
 The macOS legs are marked `optional` in the matrix: they build and attach when a macOS
 runner is available, and an unavailable runner no longer blocks the Windows and Linux
 installers or the release itself.
 
-When the trigger is a tag, the `attach` job downloads all installer artifacts, flattens
-them into a single directory, and attaches every file to the GitHub Release. Artifacts are
-also downloadable from the Actions run for any run, including `workflow_dispatch` builds
-from `main`.
+For a tag run or a versioned `workflow_dispatch`, the `attach` job downloads all installer
+artifacts, flattens them into one directory, generates manifests from the packaged files,
+writes SHA-256 checksums, attests the release assets, and creates or updates the matching
+GitHub Release. Development-only dispatches publish workflow artifacts without creating a release.
 
 
 ### Verification status
 
-This rewrite was developed and verified on a headless Linux sandbox:
-
-- `cargo check --workspace` and `cargo test --workspace` pass.
-- The CLI was driven end-to-end against a real FFmpeg build: doctor, ingest, plan,
-  refine, raw export, 1080×1920 render.
-- The integration test fixtures and assertions are in
-  `crates/clipfarm-core/tests/ffmpeg_pipeline.rs`.
-- The UI was rendered headlessly (Xvfb + Mesa software GL, 1440×900) and captured in
-  `docs/screenshots/`. That pass caught and fixed a real layout leak: the clips
-  inspector inherited a horizontal layout and ran off-screen. It also exposed
-  invisible slider rails and a duplicated clip-card line.
+GitHub Actions on `main` is the standing verification path
+([.github/workflows/ci.yml](../.github/workflows/ci.yml)): formatting and manifest
+checks, Clippy plus the workspace tests on Linux and Windows, the real-FFmpeg pipeline
+test, the synthetic media profile with a two-run comparison, and the bundled-binary
+resolver against the staged binaries the installers ship. Earlier development passes
+also drove the CLI end-to-end against a real FFmpeg build (doctor, ingest, plan,
+refine, raw export, 1080×1920 render) and rendered the UI headlessly (Xvfb + Mesa
+software GL, 1440×900) into `docs/screenshots/`; that pass caught and fixed a real
+layout leak — the clips inspector inherited a horizontal layout and ran off-screen —
+and invisible slider rails. The integration fixtures live in
+`crates/clipfarm-core/tests/ffmpeg_pipeline.rs`.
 - A real window manager, HiDPI scaling, keyboard focus, file pickers and GPU drivers
   still need a manual pass on macOS, Windows and a desktop Linux session.
 - Screenshot mode is a verification aid, not a shipping feature:
@@ -245,3 +292,41 @@ A realistic mobile plan is later and narrower: share clips into the app for **re
 refinement** (Rust core compiled as a library), with ingest/processing on desktop, or a
 remote self-hosted compute node. The project JSON is already portable and would be the
 sync unit.
+
+
+## Accessibility and keyboard checklist
+
+The app cannot be driven by a screen reader on a headless CI runner, so this is the
+maintainer pass that CI cannot replace. Run it once per release on a machine with a
+display, in both themes:
+
+1. **Reach everything with the keyboard only.** `⌘/Ctrl+K` palette, `Tab` through the
+   farm fields, the clip grid, the inspector and the bottom bar. Nothing should need a
+   drag: `Alt+↑/↓` reorders, the trim sliders take arrow keys, and the frame slider
+   takes arrows too.
+2. **See where focus is.** Every focused control draws a visible focus ring on both
+   surfaces; report any control whose ring disappears against `card` or `card_alt`.
+3. **Hear what changed.** With a platform screen reader running, confirm a toast is
+   announced after keep/reject (`K`/`R`), copy post (`C`), export and stop, and that the
+   clip selection change is announced with its position in the filtered list.
+4. **Read the copy sheet without colour.** The post counts and any "trimmed to fit"
+   chip must be legible as text alone, not only as an amber tint.
+5. **Stop what is running.** `Esc` stops the job, dismissal order is overlay → palette →
+   toast, and the Stop button says the same thing as the shortcut.
+6. **Check contrast on the small type.** The 10.5–11 pt labels (`faint` on `card`) are
+   the ones most likely to fail; measure them rather than eyeballing.
+7. **Check the newer surfaces.** Toast cards top-right dismiss on a click and announce
+   status/error to a screen reader; the ⌘K palette keeps its last query with a working
+   Clear; the bottom bar's "~Ns left" estimate is legible in both themes; the loading
+   thumbnail placeholder announces which clip it waits for; the job bar's stage chip
+   reads as text alone.
+8. **Check the newest surfaces.** The sidebar names each room's `⌘1`–`⌘4`, the app
+   reopens in the room it was left in (`--screen` still wins), the raw/render buttons
+   announce "stream copy" and the chosen quality, the quality selectors announce the
+   export preset, strip frames announce their clip title, harvest-queue rows announce
+   their position and source, the In/Out and frame sliders announce their bounds, the
+   clips search field and the `⌘K` query announce what they narrow, and `clipfarm
+   observe --clear` deletes the local log in both its JSON and plain-table paths.
+
+Record the build, OS, theme and any failure in a release issue; automated runs only
+prove that the code compiles (see [Verification status](#verification-status)).

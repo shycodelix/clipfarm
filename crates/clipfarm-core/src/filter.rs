@@ -5,7 +5,7 @@
 //! this module so "matches" and "order" cannot disagree, and the rules are pure
 //! enough to test without a display or an FFmpeg build.
 
-use crate::model::Clip;
+use crate::model::{Clip, ClipStatus};
 use crate::util::matches_words;
 
 /// How the clips list is ordered. Ties keep plan order so the grid never
@@ -47,6 +47,8 @@ pub struct ClipFilter {
     pub query: String,
     pub only_unexported: bool,
     pub only_captions_off: bool,
+    /// Only clips with this status, when set (`clipfarm clips --only kept`).
+    pub only_status: Option<ClipStatus>,
     pub sort: ClipSort,
 }
 
@@ -56,6 +58,7 @@ impl Default for ClipFilter {
             query: String::new(),
             only_unexported: false,
             only_captions_off: false,
+            only_status: None,
             sort: ClipSort::Plan,
         }
     }
@@ -67,8 +70,10 @@ impl ClipFilter {
         passes_switches(
             self.only_unexported,
             self.only_captions_off,
+            self.only_status,
             !clip.exports.is_empty(),
             clip.settings.captions_enabled,
+            clip.status,
         ) && matches_words(&self.query, &clip_text(clip))
     }
 
@@ -99,7 +104,10 @@ impl ClipFilter {
 
     /// Is anything narrowing the list? Drives the "3 of 6 clips" line and Clear.
     pub fn active(&self) -> bool {
-        !self.query.trim().is_empty() || self.only_unexported || self.only_captions_off
+        !self.query.trim().is_empty()
+            || self.only_unexported
+            || self.only_captions_off
+            || self.only_status.is_some()
     }
 }
 
@@ -107,14 +115,21 @@ impl ClipFilter {
 pub fn passes_switches(
     only_unexported: bool,
     only_captions_off: bool,
+    only_status: Option<ClipStatus>,
     exported: bool,
     captions_enabled: bool,
+    status: ClipStatus,
 ) -> bool {
     if only_unexported && exported {
         return false;
     }
     if only_captions_off && captions_enabled {
         return false;
+    }
+    if let Some(wanted) = only_status {
+        if status != wanted {
+            return false;
+        }
     }
     true
 }
@@ -139,18 +154,12 @@ mod tests {
     use std::path::PathBuf;
     use uuid::Uuid;
 
-    fn clip(
-        title: &str,
-        score: f64,
-        seconds: f64,
-        captions: bool,
-        exported: bool,
-    ) -> Clip {
+    fn clip(title: &str, score: f64, seconds: f64, captions: bool, exported: bool) -> Clip {
         Clip {
             id: Uuid::new_v4(),
             start: 0.0,
             end: seconds,
-            score,
+            score: score as f32,
             hook: format!("hook for {title}"),
             reasons: vec![],
             title: title.to_string(),
@@ -174,6 +183,10 @@ mod tests {
             } else {
                 Vec::new()
             },
+            model: None,
+            qa: None,
+            reframe_reason: None,
+            camera_track: None,
         }
     }
 
@@ -271,13 +284,42 @@ mod tests {
 
     #[test]
     fn switches_are_checked_on_their_own() {
-        assert!(passes_switches(true, false, false, true));
-        assert!(!passes_switches(true, false, true, true));
-        assert!(passes_switches(false, true, false, false));
-        assert!(!passes_switches(false, true, false, true));
-        assert!(passes_switches(true, true, false, false));
-        assert!(!passes_switches(true, true, true, false));
-        assert!(passes_switches(false, false, true, true));
+        let kept = ClipStatus::Kept;
+        assert!(passes_switches(true, false, None, false, true, kept));
+        assert!(!passes_switches(true, false, None, true, true, kept));
+        assert!(passes_switches(false, true, None, false, false, kept));
+        assert!(!passes_switches(false, true, None, false, true, kept));
+        assert!(passes_switches(true, true, None, false, false, kept));
+        assert!(!passes_switches(true, true, None, true, false, kept));
+        assert!(passes_switches(false, false, None, true, true, kept));
+        // The status switch composes with the others.
+        assert!(passes_switches(false, false, Some(kept), false, true, kept));
+        assert!(!passes_switches(
+            false,
+            false,
+            Some(kept),
+            false,
+            true,
+            ClipStatus::Rejected
+        ));
+    }
+
+    #[test]
+    fn the_status_switch_narrows_the_list_and_is_active() {
+        let clips = harvest();
+        let rejected = ClipFilter {
+            only_status: Some(ClipStatus::Rejected),
+            ..Default::default()
+        };
+        assert!(rejected.active());
+        assert!(rejected.order(&clips).is_empty());
+
+        let kept = ClipFilter {
+            query: "mara".into(),
+            only_status: Some(ClipStatus::Kept),
+            ..Default::default()
+        };
+        assert_eq!(kept.order(&clips), vec![0, 2]);
     }
 
     #[test]

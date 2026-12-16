@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shycodelix/clipfarm/blob/main/docs/trends-v1.schema.json",
+  "title": "Clipfarm Trend Feed v1",
+  "description": "A partial array of editing profiles. Missing niche/platform combinations use Clipfarm's bundled defaults.",
+  "type": "array",
+  "minItems": 1,
+  "maxItems": 21,
+  "items": {
+    "type": "object",
+    "required": [
+      "id",
+      "niche",
+      "platform",
+      "min_seconds",
+      "max_seconds",
+      "cut_every",
+      "caption_style",
+      "hook_patterns",
+      "hashtags",
+      "notes"
+    ],
+    "properties": {
+      "id": { "type": "string", "minLength": 1 },
+      "niche": {
+        "type": "string",
+        "enum": ["podcast", "gaming", "fitness", "tech", "comedy", "education", "generic"]
+      },
+      "platform": {
+        "type": "string",
+        "enum": ["youtube_shorts", "tiktok", "instagram_reels"]
+      },
+      "min_seconds": { "type": "number", "exclusiveMinimum": 2, "maximum": 60 },
+      "max_seconds": { "type": "number", "exclusiveMinimum": 2, "maximum": 60 },
+      "cut_every": { "type": "number", "exclusiveMinimum": 0 },
+      "caption_style": { "type": "string", "enum": ["clean", "bold", "karaoke"] },
+      "hook_patterns": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "string", "minLength": 1 }
+      },
+      "hashtags": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "string", "minLength": 1 }
+      },
+      "notes": { "type": "string", "minLength": 1 },
+      "source": { "type": "string" },
+      "refreshed_at": { "type": "string", "format": "date-time" }
+    },
+    "additionalProperties": false
+  }
+}

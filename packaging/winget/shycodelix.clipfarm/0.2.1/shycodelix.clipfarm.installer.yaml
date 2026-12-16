@@ -1,0 +1,14 @@
+PackageIdentifier: shycodelix.clipfarm
+PackageVersion: 0.2.1
+InstallerLocale: en-US
+InstallerType: nullsoft
+Installers:
+  - Architecture: x64
+    Scope: user
+    InstallerUrl: https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-app_0.2.1_x64-setup.exe
+    InstallerSha256: 9ec0b7d33832b7f63e7607a78c37a55b15990d83d7f31027baaefd5bc120aecc
+    InstallerSwitches:
+      Silent: /S
+      SilentWithProgress: /S
+ManifestType: installer
+ManifestVersion: 1.6.0

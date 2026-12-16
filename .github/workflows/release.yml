@@ -13,12 +13,19 @@ name: release
 # a release cannot ship with a "FFmpeg not detected" surprise.
 on:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Optional x.y.z to publish a versioned release; blank builds development installers only."
+        required: false
+        type: string
   push:
     tags: ["v*"]
 
 permissions:
   contents: write
   packages: write
+  attestations: write
+  id-token: write
 
 jobs:
   installers:
@@ -63,7 +70,7 @@ jobs:
             optional: true
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -81,6 +88,13 @@ jobs:
 
       - name: Build release binaries
         run: cargo build --release --target ${{ matrix.target }} -p clipfarm-cli -p clipfarm-app
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Install NSIS (Windows)
+        if: runner.os == 'Windows'
+        run: choco install nsis --yes --no-progress
 
       # Fetch, verify, extract and rename every bundled runtime binary into the
       # packager's binaries directory as `<tool>-<target-triple>[.exe]`.
@@ -139,14 +153,22 @@ jobs:
             echo "on a machine that can download, and commit the result."
           fi
 
-      - name: Version from tag
+      - name: Version from tag or release input
         id: version
         shell: bash
+        env:
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             ver="${GITHUB_REF_NAME#v}"
+          elif [[ -n "$RELEASE_VERSION_INPUT" ]]; then
+            ver="${RELEASE_VERSION_INPUT#v}"
           else
             ver="0.0.0-dev"
+          fi
+          if [[ "$ver" != "0.0.0-dev" && ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::release_version must be a semantic version such as 0.2.2"
+            exit 1
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
 
@@ -166,6 +188,10 @@ jobs:
           binaries-dir = "${BINARIES_DIR}"
           formats = ["${{ matrix.formats }}"]
           icons = ["build/icon.png"]
+          publisher = "clipfarm"
+          description = "Long video in. Shorts out. A local-first Rust clipping studio."
+          license-file = "LICENSE"
+          category = "Video"
           binaries = [
             { path = "clipfarm-app", main = true },
             { path = "clipfarm" },
@@ -188,39 +214,97 @@ jobs:
           ]
           PACKAGER_EOF
 
+          if [[ "$TARGET" == *windows* ]]; then
+            cat >> Packager.toml <<'NSIS_EOF'
+          [nsis]
+          install-mode = "currentUser"
+          NSIS_EOF
+          fi
+
+          # The .deb installs its own runtime prerequisites; without them a
+          # clean machine installs the package and the window never opens.
+          if [[ "${{ matrix.formats }}" == "deb" ]]; then
+            cat >> Packager.toml <<'DEB_EOF'
+          [deb]
+          depends = [
+            "libgl1",
+            "libwayland-client0",
+            "libx11-6",
+            "libxcursor1",
+            "libxi6",
+            "libxkbcommon0",
+            "libxrandr2",
+          ]
+          DEB_EOF
+          fi
+
+      # Signing secrets are optional: when they are set the installers are signed
+      # (and the DMG notarized); when they are not, everything below is skipped
+      # and the build still succeeds, unsigned, exactly as before.
+      - name: Import the Windows signing certificate (when the secrets exist)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Host "  ○ no WINDOWS_CERTIFICATE; nothing to import"
+            exit 0
+          }
+          $path = Join-Path $env:RUNNER_TEMP "clipfarm.pfx"
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $password = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          Import-PfxCertificate -FilePath $path -CertStoreLocation "Cert:\CurrentUser\My" -Password $password | Out-Null
+          Write-Host "  ● certificate imported into Cert:\CurrentUser\My"
+
+      - name: Sign package (when the secrets exist)
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            cat >> Packager.toml << MACOS_SIGN_EOF
+          [macos]
+          minimum-system-version = "12.0"
+          signing-identity = "${APPLE_SIGNING_IDENTITY}"
+          MACOS_SIGN_EOF
+            echo "  ● DMG will be signed as ${APPLE_SIGNING_IDENTITY}"
+          else
+            # One [macos] table either way: TOML cannot reopen it, and the
+            # signed build must still declare its minimum system version.
+            cat >> Packager.toml <<'MACOS_UNSIGNED_EOF'
+          [macos]
+          minimum-system-version = "12.0"
+          MACOS_UNSIGNED_EOF
+            echo "  ○ no APPLE_SIGNING_IDENTITY; the DMG stays unsigned"
+          fi
+          if [ -n "${WINDOWS_CERTIFICATE_THUMBPRINT:-}" ]; then
+            cat >> Packager.toml << WINDOWS_SIGN_EOF
+          [windows]
+          certificate-thumbprint = "${WINDOWS_CERTIFICATE_THUMBPRINT}"
+          digest-algorithm = "sha256"
+          WINDOWS_SIGN_EOF
+            echo "  ● NSIS installer will be signed"
+          else
+            echo "  ○ no WINDOWS_CERTIFICATE_THUMBPRINT; the installer stays unsigned"
+          fi
+
           cat Packager.toml
 
           cargo packager --release \
             --target ${{ matrix.target }} \
             -c Packager.toml
 
-      - name: Log packaging manifest
-        if: always()
-        shell: bash
-        run: |
-          echo '=== Generated Packager.toml ==='
-          if [ -f Packager.toml ]; then
-            cat Packager.toml
-          else
-            echo 'Packager.toml not found'
-          fi
-          echo
-          echo '=== External binary inventory ==='
-          BINARIES_DIR="target/${{ matrix.target }}/release"
-          if [ -d "$BINARIES_DIR" ]; then
-            echo "Binaries directory: $BINARIES_DIR"
-            ls -la "$BINARIES_DIR" | grep -E '(clipfarm|ffmpeg|ffprobe|yt-dlp)' || echo 'No expected binaries found'
-          else
-            echo "Binaries directory not found: $BINARIES_DIR"
-          fi
-          echo
-          echo '=== Doctor report ==='
-          cat "$BINARIES_DIR/doctor.json" 2>/dev/null || echo 'doctor.json not found'
-          echo
-          echo "Package version: ${{ steps.version.outputs.version }}"
-          echo "GitHub ref: ${{ github.ref }}"
-          echo "Is tag: ${{ startsWith(github.ref, 'refs/tags/') }}"
-
+      # cargo-packager's .deb carries an ar header modern dpkg-deb refuses, so
+      # the package is rebuilt from the staging tree before anything installs or
+      # inspects it. The rebuild happens first, then the contents and weight
+      # checks, then the smoke test — so every one of them reads the artifact a
+      # user actually installs, not the packager's original output.
       - name: Rebuild .deb with dpkg-deb (cargo-packager ar header fix)
         if: matrix.formats == 'deb'
         shell: bash
@@ -275,15 +359,164 @@ jobs:
             exit 1
           fi
 
-      - name: Guard for non-tag runs
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      # A .deb installs on a clean Debian image only when its depends are the
+      # real runtime prerequisites; this is the check that proves the list, that
+      # the app binary landed, and that the bundled tools resolve inside the
+      # installed package. The GUI itself is not launched: a container has no
+      # display, so the CLI's doctor is the runnable proof.
+      - name: Smoke-test the .deb on clean Debian
+        if: matrix.formats == 'deb'
+        shell: bash
         run: |
-          echo 'NOTE: This workflow_dispatch run did not use a tag (refs/tags/v*).'
-          echo 'Installers were built but will not be attached to a GitHub release.'
-          echo 'To publish a release, push a tag matching v* instead.'
+          set -euo pipefail
+          deb=$(ls dist/*.deb | head -n 1)
+          name=$(basename "$deb")
+          # The only .deb left is the one the rebuild step wrote; refuse to
+          # smoke-test anything else, so a future step reorder cannot silently
+          # point this test back at the packager's original output.
+          [ "$name" = "clipfarm-${{ matrix.target }}.deb" ] || {
+            echo "expected the rebuilt clipfarm-${{ matrix.target }}.deb, found $name"
+            exit 1
+          }
+          # The rebuilt file is named clipfarm-<target>.deb, the packager's was
+          # clipfarm-app_<version>_<arch>.deb, so the version is matched out of
+          # whichever name is present instead of split on underscores.
+          version=$(basename "$deb" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          # The summary file is mounted so the container can record the
+          # dependency list the package actually resolved with.
+          docker run --rm \
+            -v "$PWD/dist:/dist:ro" \
+            -v "$GITHUB_STEP_SUMMARY:/summary" \
+            debian:stable-slim bash -c \
+            "apt-get update -qq && apt-get install -y -qq /dist/$name && \
+             ls /usr/bin | grep -q '^clipfarm-app' && \
+             ls /usr/bin | grep -q '^ffmpeg-' && \
+             clipfarm doctor --json && \
+             echo '### .deb runtime dependencies (as installed)' >> /summary && \
+             echo "- Package: $name ($version)" >> /summary && \
+             dpkg -S /usr/bin/clipfarm-app | cut -d: -f1 | xargs dpkg -s \
+               | sed -n 's/^Depends: /- Depends: /p' >> /summary"
+
+      - name: Smoke-test the Windows installer
+        if: matrix.formats == 'nsis'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not produced' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'clipfarm smoke'
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=`"$installDir`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $cli = Join-Path $installDir 'clipfarm.exe'
+          if (-not (Test-Path $cli)) { throw 'Installed CLI is missing' }
+          $reportText = & $cli doctor --json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI doctor failed' }
+          $report = $reportText | ConvertFrom-Json
+          if (-not $report.ready) { throw 'Installed CLI did not resolve its bundled runtime tools' }
+          # The installed version is recorded the same way the .deb's is, so a
+          # release summary names what each package actually shipped. It must
+          # also match the version the artifact's file name carries.
+          $expectedVersion = if ($installer.Name -match '_([0-9]+\.[0-9]+\.[0-9]+)_') { $Matches[1] } else { throw 'NSIS installer file name carries no version' }
+          $installedVersion = (Get-Item (Join-Path $installDir 'clipfarm-app.exe')).VersionInfo.ProductVersion
+          $reported = ($installedVersion.Split('.') | Select-Object -First 3) -join '.'
+          if ($reported -ne $expectedVersion) { throw "Installed version $reported does not match the artifact's $expectedVersion" }
+          Add-Content $env:GITHUB_STEP_SUMMARY ""
+          Add-Content $env:GITHUB_STEP_SUMMARY "### Windows installer (as installed)"
+          Add-Content $env:GITHUB_STEP_SUMMARY "- Package: clipfarm ($installedVersion)"
+          $uninstaller = Get-ChildItem $installDir -Filter '*uninstall*.exe' | Select-Object -First 1
+          if (-not $uninstaller) { throw 'Installed uninstaller is missing' }
+          $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $installDir)) { throw 'Silent uninstall failed' }
+
+      # A signed DMG that is not notarized is still quarantined by Gatekeeper,
+      # so this staples it when the Apple ID secrets exist.
+      - name: Notarize the .dmg (when the secrets exist)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo "  ○ no Apple ID secrets; the DMG is not notarized"
+            echo "    (see docs/PLATFORM.md#signing-notarization-and-distribution)"
+            exit 0
+          fi
+          DMG=$(ls dist/*.dmg | head -1)
+          echo "  ● notarizing $DMG"
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+
+      - name: Log packaging manifest
+        if: always()
+        shell: bash
+        run: |
+          echo '=== Generated Packager.toml ==='
+          if [ -f Packager.toml ]; then
+            cat Packager.toml
+          else
+            echo 'Packager.toml not found'
+          fi
+          echo
+          echo '=== External binary inventory ==='
+          BINARIES_DIR="target/${{ matrix.target }}/release"
+          if [ -d "$BINARIES_DIR" ]; then
+            echo "Binaries directory: $BINARIES_DIR"
+            ls -la "$BINARIES_DIR" | grep -E '(clipfarm|ffmpeg|ffprobe|yt-dlp)' || echo 'No expected binaries found'
+          else
+            echo "Binaries directory not found: $BINARIES_DIR"
+          fi
+          echo
+          echo '=== Doctor report ==='
+          cat "$BINARIES_DIR/doctor.json" 2>/dev/null || echo 'doctor.json not found'
+          echo
+          echo "Package version: ${{ steps.version.outputs.version }}"
+          echo "GitHub ref: ${{ github.ref }}"
+          echo "Is tag: ${{ startsWith(github.ref, 'refs/tags/') }}"
+
+      - name: Guard for development builds
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.release_version != '') }}
+        run: |
+          echo 'NOTE: No release tag or release_version was supplied.'
+          echo 'Development installers are available as workflow artifacts only.'
+
+      # The Info.plist must declare the floor the build supports; a DMG that
+      # installs on an older macOS fails at first launch, not at packaging.
+      - name: The DMG declares its macOS floor
+        if: matrix.formats == 'dmg'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg=$(ls dist/*.dmg | head -n 1)
+          mount=$(hdiutil attach "$dmg" -readonly -nobrowse | awk '/Volumes/ {print $NF; exit}')
+          trap "hdiutil detach '$mount' -quiet || true" EXIT
+          app=$(find "$mount" -maxdepth 2 -name '*.app' | head -n 1)
+          [ -n "$app" ] || { echo "no .app inside $dmg"; exit 1; }
+          value=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
+          echo "LSMinimumSystemVersion: $value"
+          [ "$value" = "12.0" ] || { echo "the app does not declare the 12.0 floor"; exit 1; }
+          # The bundle identity the desktop entry, the packager config and the
+          # docs all name; a drift here breaks LaunchServices and updates.
+          bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
+          echo "CFBundleIdentifier: $bundle_id"
+          [ "$bundle_id" = "app.clipfarm.desktop" ] || {
+            echo "the .app declares bundle id $bundle_id, not app.clipfarm.desktop"; exit 1;
+          }
+          # The licence the manifest promises must actually be in the bundle;
+          # find is used instead of one path, so a packager rename cannot
+          # create a false failure.
+          find "$app" -iname 'LICENSE*' -print | grep -q . || {
+            echo "the .app carries no licence file"; exit 1;
+          }
 
       - name: Upload installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: clipfarm-${{ matrix.formats }}-${{ matrix.target }}
           path: |
@@ -294,11 +527,13 @@ jobs:
 
   attach:
     name: attach to release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_version != '')
     needs: installers
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v6
         with:
           path: artifacts
 
@@ -308,7 +543,76 @@ jobs:
           find artifacts -type f -exec cp {} release-assets/ \;
           ls -1 release-assets
 
-      - uses: softprops/action-gh-release@v2
+      - name: Generate package-manager manifests
+        env:
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${RELEASE_VERSION_INPUT#v}"
+          fi
+          node scripts/write-release-manifests.mjs release-assets "$version"
+
+      - name: Generate release checksums
+        run: |
+          set -euo pipefail
+          cd release-assets
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+
+      # An installer is only as new as the engine it was built against, and the
+      # release tag alone does not say which one that is: this writes the
+      # provenance next to the artifacts, so an installed clipfarm can be
+      # compared with a pin without guessing from the date.
+      - name: Record the engine the installers were built against
+        env:
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const engine = JSON.parse(fs.readFileSync("avante.manifest.json", "utf8")).engine;
+            const tagged = String(process.env.GITHUB_REF || "").startsWith("refs/tags/");
+            const version = (tagged ? process.env.GITHUB_REF_NAME : process.env.RELEASE_VERSION_INPUT || "").replace(/^v/, "");
+            if (!/^[0-9]+\.[0-9]+\.[0-9]+/.test(version)) {
+              console.error("no release version to record: " + JSON.stringify(version));
+              process.exit(1);
+            }
+            fs.writeFileSync(
+              "release-assets/RELEASE.json",
+              JSON.stringify(
+                {
+                  package: "shycodelix.clipfarm",
+                  version,
+                  commit: process.env.GITHUB_SHA,
+                  engine: { version: engine.version, revision: engine.revision, source: engine.source },
+                },
+                null,
+                2,
+              ) + "\n",
+            );
+            console.log("RELEASE.json records engine " + engine.revision);
+          '
+
+      - name: Attest release assets
+        uses: actions/attest-build-provenance@v4
         with:
-          files: release-assets/*
-          generate_release_notes: true
+          subject-path: release-assets/**
+
+      - name: Publish installers and manifests to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            release_tag="$GITHUB_REF_NAME"
+          else
+            release_tag="v${RELEASE_VERSION_INPUT#v}"
+          fi
+          mapfile -d '' assets < <(find release-assets -type f -print0)
+          if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$release_tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$release_tag" "${assets[@]}" \
+              --repo "$GITHUB_REPOSITORY" --generate-notes --target "$GITHUB_SHA"
+          fi

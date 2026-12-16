@@ -31,6 +31,7 @@ pub fn locate() -> Option<PathBuf> {
 /// written to a `.part` name and only renamed once a plausible size arrived, so
 /// an interrupted download never leaves a half model the resolver would trust.
 pub fn download(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
+    crate::cancel::check()?;
     let directory = managed_model_dir();
     std::fs::create_dir_all(&directory)
         .with_context(|| format!("Could not create {}", directory.display()))?;
@@ -56,6 +57,7 @@ pub fn download(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
     let mut buffer = [0u8; 64 * 1024];
     let mut written: u64 = 0;
     loop {
+        crate::cancel::check()?;
         let read = reader
             .read(&mut buffer)
             .with_context(|| "The model download stopped early")?;
@@ -73,6 +75,7 @@ pub fn download(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
     }
     file.flush()?;
     drop(file);
+    crate::cancel::check()?;
 
     if written < MIN_MODEL_BYTES {
         let _ = std::fs::remove_file(&partial);

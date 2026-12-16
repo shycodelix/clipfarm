@@ -11,7 +11,7 @@
 use serde::Deserialize;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::project::data_dir;
 
@@ -21,6 +21,10 @@ use crate::project::data_dir;
 
 /// Name of the local observation file kept in the data directory.
 const OBSERVE_FILE: &str = "observe.jsonl";
+
+/// Rewriting the whole file to trim it costs more than the trim saves, so it is
+/// only rewritten once every this many appends rather than on every line.
+const CULL_EVERY_APPENDS: usize = 8;
 
 /// The app setting that controls whether observation is enabled.
 ///
@@ -215,7 +219,11 @@ impl RefineShape {
             if lower.contains("vertical") || lower.contains("portrait") || lower.contains("9:16") {
                 has_vertical_toggle = true;
             }
-            if lower.contains("tighten") || lower.contains("shrink") || lower.contains("cut") || lower.contains("trim") {
+            if lower.contains("tighten")
+                || lower.contains("shrink")
+                || lower.contains("cut")
+                || lower.contains("trim")
+            {
                 has_tighten = true;
             }
             if lower.contains("title") || lower.contains("caption") || lower.contains("name") {
@@ -312,6 +320,14 @@ pub enum EventKind {
     HarvestFailed,
     ClipRefined,
     ClipExported,
+    /// Post copy (title, caption, hashtags) landed on the clipboard.
+    ShareCopied,
+    /// A post-copy `.txt` sidecar was written beside an export.
+    ShareSidecar,
+    /// A user-selected HTTPS trend feed was fetched and saved.
+    TrendRefreshed,
+    /// A trend-feed refresh failed; the saved feed is unchanged.
+    TrendRefreshFailed,
 }
 
 impl EventKind {
@@ -324,6 +340,10 @@ impl EventKind {
             EventKind::HarvestFailed => "harvest_failed",
             EventKind::ClipRefined => "clip_refined",
             EventKind::ClipExported => "clip_exported",
+            EventKind::ShareCopied => "share_copied",
+            EventKind::ShareSidecar => "share_sidecar_written",
+            EventKind::TrendRefreshed => "trend_refreshed",
+            EventKind::TrendRefreshFailed => "trend_refresh_failed",
         }
     }
 }
@@ -337,6 +357,9 @@ pub struct Store {
     path: PathBuf,
     enabled: bool,
     max_events: usize,
+    /// Appends since the last cull; the file is rewritten on a cadence, not for
+    /// every line.
+    appends_since_cull: std::cell::Cell<usize>,
 }
 
 impl Store {
@@ -350,6 +373,7 @@ impl Store {
             path,
             enabled,
             max_events: 256,
+            appends_since_cull: std::cell::Cell::new(0),
         })
     }
 }
@@ -366,7 +390,14 @@ impl Store {
             .append(true)
             .open(&self.path)?;
         writeln!(file, "{line}")?;
-        self.cull()?;
+        self.appends_since_cull
+            .set(self.appends_since_cull.get() + 1);
+        // Rewriting the whole file for one line is the expensive path; cull
+        // every few appends instead of every one.
+        if self.appends_since_cull.get() >= CULL_EVERY_APPENDS {
+            self.appends_since_cull.set(0);
+            self.cull()?;
+        }
         Ok(())
     }
 
@@ -381,6 +412,12 @@ impl Store {
     /// Returns `true` if the local observation file exists.
     pub fn has_data(&self) -> bool {
         self.path.exists()
+    }
+
+    /// Where the local observation file lives, so `clipfarm observe` can name it
+    /// without a second copy of the path rule.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Read recent events for the local usage summary, if observation is enabled.
@@ -403,6 +440,33 @@ impl Store {
             }
         }
         Ok(events)
+    }
+
+    /// The recent events plus how many lines could not be parsed. A dropped
+    /// line is a corrupt or foreign write; it is counted, never guessed at, and
+    /// never crashes the summary. Like `recent_events`, at most `max_events`
+    /// are returned: the newest ones, which are the ones a summary is about.
+    pub fn summarize(&self) -> anyhow::Result<(Vec<Event>, usize)> {
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(_) => return Ok((Vec::new(), 0)),
+        };
+        let mut events = Vec::new();
+        let mut dropped = 0usize;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Event>(line) {
+                Ok(event) => events.push(event),
+                Err(_) => dropped += 1,
+            }
+        }
+        if events.len() > self.max_events {
+            events.drain(..events.len() - self.max_events);
+        }
+        Ok((events, dropped))
     }
 
     fn cull(&self) -> anyhow::Result<()> {
@@ -437,10 +501,16 @@ impl serde::Serialize for Event {
         map.serialize_entry("kind", &self.kind.label())?;
         map.serialize_entry("screen", &self.screen.map(|s| s.label()))?;
         map.serialize_entry("source_kind", &self.source_kind.map(|s| s.label()))?;
-        map.serialize_entry("clip_count_bucket", &self.clip_count_bucket.map(|s| s.label()))?;
+        map.serialize_entry(
+            "clip_count_bucket",
+            &self.clip_count_bucket.map(|s| s.label()),
+        )?;
         map.serialize_entry("whisper_used", &self.whisper_used)?;
         map.serialize_entry("llm_enabled", &self.llm_enabled)?;
-        map.serialize_entry("failure_category", &self.failure_category.map(|s| s.label()))?;
+        map.serialize_entry(
+            "failure_category",
+            &self.failure_category.map(|s| s.label()),
+        )?;
         map.serialize_entry("refine_shape", &self.refine_shape.map(|s| s.label()))?;
         map.serialize_entry("export_kind", &self.export_kind)?;
         map.serialize_entry("caption_on", &self.caption_on)?;
@@ -481,7 +551,16 @@ impl<'de> serde::Deserialize<'de> for Event {
             "harvest_failed" => EventKind::HarvestFailed,
             "clip_refined" => EventKind::ClipRefined,
             "clip_exported" => EventKind::ClipExported,
-            _ => return Err(serde::de::Error::unknown_variant(&raw.kind, &["see EventKind"])),
+            "share_copied" => EventKind::ShareCopied,
+            "share_sidecar_written" => EventKind::ShareSidecar,
+            "trend_refreshed" => EventKind::TrendRefreshed,
+            "trend_refresh_failed" => EventKind::TrendRefreshFailed,
+            _ => {
+                return Err(serde::de::Error::unknown_variant(
+                    &raw.kind,
+                    &["see EventKind"],
+                ))
+            }
         };
 
         let screen = raw.screen.and_then(|s| match s.as_str() {
@@ -576,19 +655,21 @@ mod tests {
         path
     }
 
-    fn enabled_store(temp: &PathBuf) -> Store {
-       Store {
+    fn enabled_store(temp: &Path) -> Store {
+        Store {
             path: temp.join(OBSERVE_FILE),
             enabled: true,
             max_events: 4,
+            appends_since_cull: std::cell::Cell::new(0),
         }
     }
 
-    fn disabled_store(temp: &PathBuf) -> Store {
+    fn disabled_store(temp: &Path) -> Store {
         Store {
             path: temp.join(OBSERVE_FILE),
             enabled: false,
             max_events: 4,
+            appends_since_cull: std::cell::Cell::new(0),
         }
     }
 
@@ -643,19 +724,37 @@ mod tests {
     }
 
     #[test]
+    fn the_store_path_names_the_observation_file() {
+        let temp = temp_dir();
+        let store = enabled_store(&temp);
+        // `clipfarm observe --clear` and the Tuning switch must name the same
+        // file; the accessor is what both read.
+        assert_eq!(store.path(), temp.join(OBSERVE_FILE).as_path());
+        assert_eq!(
+            store.path().file_name().and_then(|name| name.to_str()),
+            Some(OBSERVE_FILE)
+        );
+    }
+
+    #[test]
     fn bounded_store_culls_oldest() {
         let temp = temp_dir();
         let store = enabled_store(&temp);
         store.clear().unwrap();
 
-        for _ in 0..6 {
+        // Below the cadence the file only grows; a cull is not a per-line cost.
+        for _ in 0..(CULL_EVERY_APPENDS - 1) {
             store.append(make_event(EventKind::ClipExported)).unwrap();
         }
+        assert_eq!(store.recent_events().unwrap().len(), CULL_EVERY_APPENDS - 1);
 
+        // The append that reaches the cadence culls the file back to the bound.
+        store.append(make_event(EventKind::ClipExported)).unwrap();
         let events = store.recent_events().unwrap();
         assert_eq!(events.len(), 4);
-        assert_eq!(events[0].kind, EventKind::ClipExported);
-        assert_eq!(events[3].kind, EventKind::ClipExported);
+        assert!(events
+            .iter()
+            .all(|event| event.kind == EventKind::ClipExported));
     }
 
     #[test]
@@ -675,11 +774,44 @@ mod tests {
     }
 
     #[test]
+    fn summarize_counts_unreadable_lines_without_dropping_events() {
+        let temp = temp_dir();
+        let store = enabled_store(&temp);
+        store.clear().unwrap();
+        store.append(make_event(EventKind::AppStarted)).unwrap();
+
+        // A corrupt or foreign write is counted, never guessed at, and never
+        // takes the good lines with it.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap();
+        writeln!(file, "{{ not json").unwrap();
+
+        let (events, dropped) = store.summarize().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::AppStarted);
+        assert_eq!(dropped, 1);
+    }
+
+    #[test]
     fn encoder_bucket_classification_is_coarse() {
-        assert_eq!(EncoderBucket::from_encoder_name("libx264"), EncoderBucket::Libx264);
-        assert_eq!(EncoderBucket::from_encoder_name("h264_nvenc"), EncoderBucket::Hardware);
-        assert_eq!(EncoderBucket::from_encoder_name("copy"), EncoderBucket::StreamCopy);
-        assert_eq!(EncoderBucket::from_encoder_name("something_else"), EncoderBucket::Other);
+        assert_eq!(
+            EncoderBucket::from_encoder_name("libx264"),
+            EncoderBucket::Libx264
+        );
+        assert_eq!(
+            EncoderBucket::from_encoder_name("h264_nvenc"),
+            EncoderBucket::Hardware
+        );
+        assert_eq!(
+            EncoderBucket::from_encoder_name("copy"),
+            EncoderBucket::StreamCopy
+        );
+        assert_eq!(
+            EncoderBucket::from_encoder_name("something_else"),
+            EncoderBucket::Other
+        );
     }
 
     fn make_event(kind: EventKind) -> Event {

@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shycodelix.dev/schemas/edit-plan-v1.json",
+  "title": "Clipfarm edit plan v1",
+  "description": "A declarative edit plan and the style profile it was compiled from. Pure data: no player state, no timestamps that are not numbers, nothing the FFmpeg compiler cannot read. Terms reference avante/docs/MEDIA.md — the same table the scorer, the nudge (snapToCut), the captions (caption_lines) and the framing presets (reframeCrops) are defined by — so a plan, a score and a render never disagree.",
+  "type": "object",
+  "required": ["schema", "source", "profile", "shots"],
+  "properties": {
+    "schema": { "const": "edit-plan-v1" },
+    "source": {
+      "type": "object",
+      "required": ["path", "durationS", "width", "height", "fps"],
+      "properties": {
+        "path": { "type": "string", "description": "Path or URL of the source. Render reads it; nothing copies or re-encodes it before the plan says so." },
+        "durationS": { "type": "number", "minimum": 0 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "profile": { "$ref": "#/$defs/styleProfile" },
+    "transcript": {
+      "type": "object",
+      "description": "Word-level timings, exactly what Faster-Whisper emits. The planner reads this; the renderer never re-transcribes.",
+      "required": ["words"],
+      "properties": {
+        "words": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["text", "startS", "endS"],
+            "properties": {
+              "text": { "type": "string", "minLength": 1 },
+              "startS": { "type": "number", "minimum": 0 },
+              "endS": { "type": "number", "minimum": 0 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "language": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "shots": {
+      "type": "array",
+      "description": "Ordered keep-segments in output time order. Concatenation is the shots' order; each shot names its own source window.",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/shot" }
+    },
+    "captions": { "$ref": "#/$defs/captionTrack" },
+    "audio": { "$ref": "#/$defs/audioPlan" },
+    "output": { "$ref": "#/$defs/outputPlan" },
+    "notes": { "type": "array", "items": { "type": "string" } }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "styleProfile": {
+      "title": "StyleProfile",
+      "description": "The pacing/motion style a plan was compiled from — extracted from a reference clip (ASL, hook cadence, zoom cadence, caption chunking) or picked from a built-in deck. Field names stay the engine's: cutEvery and ceiling are the scorer's profile fields (profile-cadence, over-ceiling); zoom scale is a factor over 1.0, never a rendered size.",
+      "type": "object",
+      "required": ["name", "cutEveryS", "ceilingS", "hookCadenceS", "captionWords"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "cutEveryS": { "type": "number", "exclusiveMinimum": 0, "description": "Average shot length (ASL) the style cuts at." },
+        "ceilingS": { "type": "number", "exclusiveMinimum": 0, "description": "Longest shot the style allows; the scorer's over-ceiling term penalises beyond it." },
+        "hookCadenceS": { "type": "number", "exclusiveMinimum": 0, "description": "How often the style interrupts with a visual or audio hook." },
+        "hookFirst": { "type": "boolean", "description": "Reorder so the highest-scored window opens the cut." },
+        "zoom": {
+          "type": "object",
+          "description": "Punch-in policy. Scale is a factor (1.0 = native frame); the renderer derives the crop from the source, never by upscaling pixels.",
+          "required": ["scale"],
+          "properties": {
+            "scale": { "type": "number", "minimum": 1.0, "maximum": 2.0 },
+            "cadenceWords": { "type": "integer", "minimum": 1, "description": "Punch in on roughly every Nth emphasis word; omit for none." },
+            "easingS": { "type": "number", "minimum": 0, "description": "Seconds to slide in; 0 is a hard cut." }
+          },
+          "additionalProperties": false
+        },
+        "captionWords": {
+          "type": "object",
+          "required": ["chunk"],
+          "properties": {
+            "chunk": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Words per caption card (2–4 typical; 1 = single-word kinetic pop)." },
+            "kineticPop": { "type": "boolean" },
+            "safeZone": { "enum": ["bottom-quarter", "center", "top-quarter"], "default": "bottom-quarter" }
+          },
+          "additionalProperties": false
+        },
+        "bRollCadenceS": { "type": "number", "exclusiveMinimum": 0, "description": "Insert an overlay slot about this often; omit for styles with none." },
+        "transition": { "enum": ["cut", "dissolve"], "default": "cut" },
+        "musicDuckDb": { "type": "number", "minimum": 0, "description": "How far under speech background music sits; 15–20 in the reference styles. Absent = no music track." },
+        "deck": { "enum": ["custom", "high-retention-zoom", "gaming-highlights", "minimal-editorial", "split-screen-reaction"], "description": "Which built-in deck this was compiled from, or custom." }
+      },
+      "additionalProperties": false
+    },
+    "shot": {
+      "title": "Shot",
+      "type": "object",
+      "required": ["startS", "endS"],
+      "properties": {
+        "startS": { "type": "number", "minimum": 0, "description": "Source in-point. Should sit on a cut point — the planner snaps with snapToCut, which is also the timeline nudge." },
+        "endS": { "type": "number", "minimum": 0, "exclusiveMinimum": 0 },
+        "reason": { "type": "string", "description": "Why this window survives: one of the scorer's terms (platform-length, dense-speech, reaction, …) or a human edit. A plan nobody can interrogate is a worse plan." },
+        "score": {
+          "type": "object",
+          "description": "The window's score_window result, carried so the plan preview shows the breakdown without re-running the scorer.",
+          "properties": {
+            "total": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "hook": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "pacing": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "retention": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "terms": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": false
+        },
+        "zoom": {
+          "type": "array",
+          "description": "Punch-in keyframes for this shot, in shot-local seconds.",
+          "items": {
+            "type": "object",
+            "required": ["atS", "scale"],
+            "properties": {
+              "atS": { "type": "number", "minimum": 0 },
+              "scale": { "type": "number", "minimum": 1.0, "maximum": 2.0 },
+              "easingS": { "type": "number", "minimum": 0 }
+            },
+            "additionalProperties": false
+          }
+        },
+        "overlays": {
+          "type": "array",
+          "description": "B-roll / picture-in-picture / keyword callout slots. Every rect is inside the source frame; the renderer crops, never scales up.",
+          "items": {
+            "type": "object",
+            "required": ["atS", "untilS"],
+            "properties": {
+              "atS": { "type": "number", "minimum": 0 },
+              "untilS": { "type": "number", "minimum": 0 },
+              "kind": { "enum": ["b-roll", "screen-insert", "keyword"] },
+              "source": { "type": "string", "description": "Overlay source path; keyword callouts name their text in `text` instead." },
+              "text": { "type": "string" },
+              "rect": {
+                "type": "object",
+                "required": ["x", "y", "w", "h"],
+                "properties": {
+                  "x": { "type": "number", "minimum": 0 },
+                  "y": { "type": "number", "minimum": 0 },
+                  "w": { "type": "number", "exclusiveMinimum": 0 },
+                  "h": { "type": "number", "exclusiveMinimum": 0 }
+                },
+                "additionalProperties": false
+              },
+              "preset": { "enum": ["full-crop", "focus-left", "focus-right", "split-facecam", "blurred-backdrop"], "description": "A reframeCrops preset name when the rect was chosen by preset rather than by hand." }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "captionTrack": {
+      "title": "Caption track",
+      "type": "object",
+      "required": ["cards"],
+      "properties": {
+        "cards": {
+          "type": "array",
+          "description": "Caption cards built from the transcript by caption_lines, chunked to the profile's captionWords.chunk.",
+          "items": {
+            "type": "object",
+            "required": ["startS", "endS", "words"],
+            "properties": {
+              "startS": { "type": "number", "minimum": 0 },
+              "endS": { "type": "number", "minimum": 0 },
+              "words": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["text", "startS", "endS"],
+                  "properties": {
+                    "text": { "type": "string", "minLength": 1 },
+                    "startS": { "type": "number", "minimum": 0 },
+                    "endS": { "type": "number", "minimum": 0 },
+                    "emphasis": { "type": "boolean", "description": "An emphasis word: a punch-in or a kinetic pop may keyframe on it." }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "burnIn": { "type": "boolean", "default": true, "description": "Burned into the render; false exports the sidecar tracks only." }
+      },
+      "additionalProperties": false
+    },
+    "audioPlan": {
+      "title": "Audio plan",
+      "type": "object",
+      "properties": {
+        "music": {
+          "type": "object",
+          "description": "Optional background track, ducked under speech by the profile's musicDuckDb.",
+          "required": ["path", "duckDb"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "duckDb": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        },
+        "deadAirPolicy": { "enum": ["keep", "trim", "tighten"], "default": "trim", "description": "tighten: shorten silences by a factor rather than cutting them entirely." },
+        "tightenFactor": { "type": "number", "minimum": 0, "maximum": 1, "description": "With tighten: the fraction of each silence to keep (0.3 = tighten pauses by 70%)." }
+      },
+      "additionalProperties": false
+    },
+    "outputPlan": {
+      "title": "Output plan",
+      "type": "object",
+      "required": ["aspect"],
+      "properties": {
+        "aspect": { "enum": ["9:16", "16:9", "1:1"] },
+        "pixel": {
+          "type": "object",
+          "description": "Native source fidelity: the render derives the pixel size from the source and the aspect — it never upscales a smaller source to fill the frame, and it never downsizes a larger one to fit a preset.",
+          "properties": {
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        },
+        "sidecars": {
+          "type": "array",
+          "description": "What ships beside the MP4 so the edit stays inspectable and finishable in an external NLE.",
+          "items": { "enum": ["project-json", "srt", "ass", "edl-json"] }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

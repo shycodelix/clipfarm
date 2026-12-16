@@ -21,9 +21,23 @@ image = { workspace = true }
 
 [package.metadata.packager]
 product-name = "clipfarm"
+# The packager identifier, everywhere the bundle is known by it (LaunchServices,
+# the .deb metadata, the desktop entry). The release workflow reads it back out
+# of the finished DMG's Info.plist and refuses anything else.
 identifier = "app.clipfarm.desktop"
 publisher = "clipfarm"
 description = "Long video in. Shorts out. A local-first Rust clipping studio."
+long-description = """Long video in. Shorts out.
+
+clipfarm turns a stream, podcast or local recording into review-ready short
+clips: it fetches the VOD, finds the spoken parts, plans the cuts, captions and
+reframes them, and exports. Everything runs on your machine — FFmpeg, whisper.cpp
+and an optional local model. No cloud, no account, no upload button."""
+homepage = "https://github.com/shycodelix/clipfarm"
+license-file = "../../LICENSE"
+copyright = "MIT; the bundled FFmpeg, ffprobe and yt-dlp notices are in licenses/."
+# GNOME's desktop categories and macOS's LSApplicationCategoryType both read this.
+category = "Video"
 icons = ["../../build/icon.png"]
 out-dir = "../../dist"
 
@@ -44,22 +58,41 @@ binaries = [
 [package.metadata.packager.linux]
 generate-desktop-entry = true
 
-# Windows: per-user install keeps the uninstaller and shortcuts user-scoped.
-[target.'cfg(windows)'.package.metadata.packager]
-short-version = "${CARGO_PACKAGER_VERSION}"
-windows-install-mode = "currentUser"
-application-verifier = false
+# The .deb has to install its own runtime prerequisites: the app is egui/eframe on
+# X11 and Wayland with GL, and a clean machine has none of these, so without them
+# the package installs and the window never opens. One line per library, naming
+# the surface that needs it:
+#   libgl1               GL/Iri rendering (glow) links libGL.so.1
+#   libwayland-client0   the Wayland windowing backend
+#   libx11-6             the X11 windowing backend
+#   libxcursor1          custom cursor support on X11
+#   libxi6               X11 input extension
+#   libxkbcommon0        keyboard handling on X11 and Wayland
+#   libxrandr2           monitor enumeration and DPI on X11
+# The same list is written in .github/workflows/release.yml's generated [deb]
+# block, and scripts/test-installer-metadata.mjs fails when the copies drift.
+[package.metadata.packager.deb]
+depends = [
+  "libgl1",
+  "libwayland-client0",
+  "libx11-6",
+  "libxcursor1",
+  "libxi6",
+  "libxkbcommon0",
+  "libxrandr2",
+]
 
-# macOS: DMG ships the .app bundle, which contains the CLI inside it at
-# Contents/MacOS/clipfarm (cargo-packager puts every binary from the `binaries`
-# list into the .app's Contents/MacOS/ directory). The CLI is not on PATH; it is
-# available from the app bundle or from a source/build checkout.
-[target.'cfg(macos)'.package.metadata.packager]
-short-version = "${CARGO_PACKAGER_VERSION}"
+# The DMG declares the floor eframe/glow actually supports; without it a bundle
+# can install on a system too old for its Metal/GL path. The release workflow
+# reads LSMinimumSystemVersion back out of the finished DMG and refuses anything
+# but this value, so a change here is a change there too.
+[package.metadata.packager.macos]
+minimum-system-version = "12.0"
 
-# Linux: .deb ships the app and the CLI; version from env.
-[target.'cfg(linux)'.package.metadata.packager]
-short-version = "${CARGO_PACKAGER_VERSION}"
+# Windows installs per-user by default. The tag-derived version is supplied by
+# the release workflow's generated Packager.toml.
+[package.metadata.packager.nsis]
+install-mode = "currentUser"
 
 # Bundled runtime dependencies. The release workflow
 # (.github/workflows/release.yml) runs scripts/fetch-binaries.mjs, which reads
@@ -91,8 +124,8 @@ short-version = "${CARGO_PACKAGER_VERSION}"
 #                       how to stage either one.
 #
 # The runtime resolver (crates/clipfarm-core/src/binaries.rs) prefers these
-# bundled copies, then <data>/bin, then PATH; `clipfarm doctor` shows what it
-# found and where.
+# bundled copies for most tools, then <data>/bin, then PATH. A verified managed
+# yt-dlp update intentionally takes precedence over its bundled copy.
 #
 # NOTE: externalBinaries is NOT used directly because cargo-packager 0.11.x does
 # not resolve those names relative to --binaries-dir. Instead, the release workflow

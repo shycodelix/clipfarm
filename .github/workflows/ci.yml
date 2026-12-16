@@ -6,18 +6,71 @@ on:
   pull_request:
 
 jobs:
+  quality:
+    name: Formatting and manifest checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install Ruby for generated manifest parsing
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ruby
+      - name: Format
+        run: cargo fmt --check
+      - name: Node-side gates (release manifests, profile comparison)
+        run: npm run verify:node
+
+  # Warnings are denied, in their own job: a warning that lands silently in the
+  # test matrix is a warning nobody ever removes.
+  lint:
+    name: Clippy (deny warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # Clippy lints are denied. rustc's own warnings — including the
+      # deliberate `#![warn(missing_docs)]` in lib.rs, which overrides any
+      # command-line allow — stay visible but tolerated until the documentation
+      # pass writes the ~388 sites (tracked in ROADMAP).
+      - name: Clippy
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --message-format=short -- \
+            -D clippy::all 2>&1 \
+            | tee "$RUNNER_TEMP/clippy.txt"
+      - name: Report Clippy diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          # Cargo colors its output, and the ANSI reset lands between `error`
+          # and the colon, so the raw file must be stripped before matching.
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/clippy.txt" \
+            > "$RUNNER_TEMP/clippy-clean.txt"
+          grep -E "error(\[|:)" -A3 "$RUNNER_TEMP/clippy-clean.txt" \
+            | head -n 60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          tail -n 20 "$RUNNER_TEMP/clippy-clean.txt"
+
   test:
     name: test (${{ matrix.os }})
     strategy:
-      fail-fast: true
+      # Both platforms report: a Linux failure must not hide whether Windows
+      # compiles, which is the only way to see a Windows-only break.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
@@ -32,14 +85,23 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Format
-        run: cargo fmt --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets
-
+      # Clippy runs as its own required job above; the pipeline runs in its own
+      # Linux/Windows job below.
       - name: Unit tests
-        run: cargo test --workspace --lib
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace -- --skip local_pipeline_probes_plans_and_exports 2>&1 \
+            | tee "$RUNNER_TEMP/tests.txt"
+
+      - name: Report test diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "^(error|failures:)" -A4 "$RUNNER_TEMP/tests.txt" | head -n 60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          tail -n 25 "$RUNNER_TEMP/tests.txt"
 
       # Binary resolution is pure path logic: it needs no FFmpeg, only temp dirs.
       - name: Resolver tests
@@ -48,12 +110,6 @@ jobs:
       - name: Build desktop app
         run: cargo build -p clipfarm-app
 
-      - name: FFmpeg integration test (Linux)
-        if: runner.os == 'Linux'
-        env:
-          CLIPFARM_TEST_FFMPEG: /usr/bin/ffmpeg
-        run: cargo test -p clipfarm-core --test ffmpeg_pipeline -- --nocapture
-
       - name: CLI smoke test
         run: |
           cargo run -p clipfarm-cli -- doctor
@@ -61,7 +117,146 @@ jobs:
           cargo run -p clipfarm-cli -- projects --json
           cargo run -p clipfarm-cli -- models
           cargo run -p clipfarm-cli -- prune --dry-run
+          cargo run -p clipfarm-cli -- prune --older-than-days 30 --dry-run
           cargo run -p clipfarm-cli -- commands --json
+          cargo run -p clipfarm-cli -- observe --json
+
+  # The real-FFmpeg pipeline on both required platforms: the fixture generates
+  # itself, and the test falls back to PATH when CLIPFARM_TEST_FFMPEG is unset,
+  # which is how the Windows runner finds the choco-installed pair.
+  ffmpeg-integration:
+    name: FFmpeg pipeline (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the end-to-end pipeline test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p clipfarm-core --test ffmpeg_pipeline -- --nocapture
+
+  performance-baseline:
+    name: Synthetic media profile (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate reproducible media and capture profile
+        run: |
+          set -euo pipefail
+          mkdir -p target/profile-media
+          {
+            echo "runner: $RUNNER_OS $RUNNER_ARCH"
+            lscpu | grep -E 'Architecture:|CPU\(s\):|Model name:' || true
+            ffmpeg -version | head -n 1
+          } > target/profile-media/runner.txt
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=640x360:rate=30:duration=2' -an \
+            -c:v libx264 -preset ultrafast -crf 30 -pix_fmt yuv420p \
+            target/profile-media/edge-2s-360p-h264.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/edge-2s-360p-h264.mp4 --samples 3 --json \
+            | tee target/profile-media/edge-2s-360p-h264.json
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=640x360:rate=30:duration=12' -an \
+            -c:v libx264 -preset ultrafast -crf 30 -pix_fmt yuv420p \
+            target/profile-media/short-360p-h264.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/short-360p-h264.mp4 --samples 3 --json \
+            | tee target/profile-media/short-360p-h264.json
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=1280x720:rate=30:duration=90' -an \
+            -c:v libx264 -preset ultrafast -crf 30 -pix_fmt yuv420p \
+            target/profile-media/long-720p-h264.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-h264.mp4 --samples 5 --json \
+            | tee target/profile-media/long-720p-h264.json
+
+          ffmpeg -hide_banner -loglevel error -f lavfi \
+            -i 'testsrc2=size=1280x720:rate=30:duration=90' -an \
+            -c:v mpeg4 -q:v 5 -pix_fmt yuv420p \
+            target/profile-media/long-720p-mpeg4.mp4
+          cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-mpeg4.mp4 --samples 5 --json \
+            | tee target/profile-media/long-720p-mpeg4.json
+
+          # A smoke check, not a budget: every sample must have produced numbers.
+          test -s target/profile-media/long-720p-h264.json
+      - name: Start the profile summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Synthetic media profile"
+            echo ""
+            echo "Repeatable reference numbers from generated media, not a budget."
+            echo ""
+            echo '| sample | seeks | probe | seek p50 | seek p95 |'
+            echo '| --- | --- | --- | --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check every profile smoke ceiling
+        shell: bash
+        run: |
+          for file in target/profile-media/*.json; do
+            [ -e "$file" ] || continue
+            node scripts/check-profile.mjs "$file" 5
+          done
+      # Reported, never enforced: two runs of one sample on one runner, so a real
+      # drift shows up in the job summary without a noisy runner failing a build.
+      # Every command is bounded, because a comparison is worth a minute of a
+      # runner's time, never its whole timeout.
+      - name: Compare two runs of the long sample
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ ! -e target/profile-media/long-720p-h264.json ]; then
+            echo "No long-sample profile to compare; the capture step has already failed."
+            exit 0
+          fi
+          cp target/profile-media/long-720p-h264.json \
+            target/profile-media/long-720p-h264-baseline.json || exit 0
+          if ! timeout 240 cargo run -p clipfarm-cli -- profile-media \
+            target/profile-media/long-720p-h264.mp4 --samples 5 --json \
+            > target/profile-media/long-720p-h264-repeat.json; then
+            echo "The second profile did not finish; skip the comparison."
+            exit 0
+          fi
+          timeout 60 node scripts/compare-profile.mjs \
+            target/profile-media/long-720p-h264-baseline.json \
+            target/profile-media/long-720p-h264-repeat.json \
+            --tolerance=50 --json || echo "The comparison printed no result."
+      - name: Upload profile results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: synthetic-media-profile-${{ github.sha }}
+          path: |
+            target/profile-media/*.txt
+            target/profile-media/*.json
+          if-no-files-found: warn
 
   # The zero-missing-FFmpeg contract, end to end: stage the real binaries the
   # installers ship, then make the app's own resolver find them next to the app.
@@ -69,14 +264,14 @@ jobs:
     name: bundled binaries (linux x86_64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
       # The archive cache is keyed on the manifest: a bump re-downloads, and an
       # unchanged pin stops paying for the ~150 MB on every run.
       - name: Cache the downloaded binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .cache/binaries
           key: clipfarm-binaries-${{ hashFiles('scripts/binaries.manifest.json') }}
@@ -102,3 +297,322 @@ jobs:
           grep -q '"source": "bundled"' staged-binaries/doctor.json
           grep -q '"libass": true' staged-binaries/doctor.json
           grep -q '"ready": true' staged-binaries/doctor.json
+
+  # §6 acceptance: one full real run on a long source (>=30 min) producing at
+  # least three clips that pass the measured QA gate, with clip names and
+  # measured properties (resolution, duration, loudness, caption contrast)
+  # printed to the step summary and uploaded as an artifact. The source is
+  # generated with a real speech-like signal (tone bursts at varying levels),
+  # so every stage runs for real: VAD, scoring, native-res crop, loudnorm,
+  # loudness/peak measurement. No whisper in CI, so clips are VAD-planned;
+  # the word-survival check is vacuous there and loudness/peak/contrast and
+  # resolution are the binding measurements.
+  autoclip-acceptance:
+    name: autoclip acceptance (30-min source)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - uses: Swatinem/rust-cache@v2
+      - name: Generate a 32-minute source with speech-like bursts
+        run: |
+          set -euo pipefail
+          mkdir -p target/acceptance
+          # 1920x1080 testsrc2 for 1920 s with an audio envelope: loud bursts
+          # every ~47 s over a quiet bed, so VAD finds speech stretches and
+          # the loudnorm pass has something to measure. -shortest keeps the
+          # generated file honest about its own duration.
+          ffmpeg -hide_banner -loglevel error -y \
+            -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=1920' \
+            -f lavfi -i 'sine=frequency=220:sample_rate=48000:duration=1920' \
+            -filter_complex "[1:a]volume='if(lt(mod(t,47),30),0.55,0.015)':eval=frame[a]" \
+            -map 0:v -map '[a]' \
+            -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p \
+            -c:a aac -b:a 96k -shortest \
+            target/acceptance/long-source-32min.mkv
+          ffprobe -v error -show_entries format=duration -of csv=p=0 \
+            target/acceptance/long-source-32min.mkv
+      - name: Run autoclip end to end (ingest to QA-gated exports)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/acceptance/clips
+          cargo build -p clipfarm-cli
+          ./target/debug/clipfarm autoclip target/acceptance/long-source-32min.mkv \
+            --clips 8 --out target/acceptance/clips --json \
+            | tee target/acceptance/report.json
+      - name: Acceptance summary (clip names and measured properties)
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Autoclip acceptance — 32-min source"
+            echo ""
+            echo '```json'
+            cat target/acceptance/report.json 2>/dev/null || echo "(no report — see the autoclip step)"
+            echo '```'
+            echo ""
+            ls -lh target/acceptance/clips/ 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("target/acceptance/report.json", "utf8"));
+            const passed = (report.clips || []).filter((c) => c.qa && c.qa.passed);
+            console.log(`QA-passing clips: ${passed.length} (need >= 3)`);
+            for (const c of passed) {
+              console.log(`${c.file} · ${c.preset} · ${c.duration}s · ${c.qa.loudness_lufs?.toFixed(1)} LUFS · peak ${c.qa.peak_dbfs?.toFixed(1)} dBFS · contrast ${c.qa.caption_contrast?.toFixed(1)}:1`);
+            }
+            if (passed.length < 3) {
+              console.error("ACCEPTANCE FAILED: fewer than 3 QA-passing clips");
+              process.exit(1);
+            }
+            if (!(report.source_duration >= 1800)) {
+              console.error(`ACCEPTANCE FAILED: source is ${report.source_duration}s (< 1800s)`);
+              process.exit(1);
+            }
+          '
+      - name: Upload acceptance report and clips
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: autoclip-acceptance-${{ github.sha }}
+          path: |
+            target/acceptance/report.json
+            target/acceptance/clips/*.mp4
+            target/acceptance/clips/*.srt
+          if-no-files-found: warn
+
+
+  # Word-survival QA, binding: the same pipeline on a shorter source with
+  # real (synthesised) speech and whisper.cpp configured, so transcript
+  # words exist and check_clip's >=90% word-survival rule actually binds.
+  # Speech is generated with espeak-ng (deterministic English TTS the
+  # base.en model transcribes well); whisper.cpp is built from source at a
+  # pinned tag because upstream ships no release binaries (see
+  # scripts/binaries.manifest.json), and the base.en weights are the ones
+  # clipfarm's own model downloader uses. The acceptance condition is
+  # stricter than the 32-min job: >=1 exported clip QA-passes *with*
+  # words_expected > 0.
+  autoclip-whisper-acceptance:
+    name: autoclip acceptance with whisper (word QA binds)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install FFmpeg, TTS and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg espeak-ng cmake build-essential git
+      - uses: Swatinem/rust-cache@v2
+      - name: Build whisper.cpp (pinned tag, no release binaries upstream)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp "$RUNNER_TEMP/whisper.cpp"
+          cmake -S "$RUNNER_TEMP/whisper.cpp" -B "$RUNNER_TEMP/whisper.cpp/build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
+          cmake --build "$RUNNER_TEMP/whisper.cpp/build" --target whisper-cli -j"$(nproc)"
+          mkdir -p target/whisper/models
+          curl -fL -o target/whisper/models/ggml-base.en.bin \
+            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+          ls -lh "$RUNNER_TEMP/whisper.cpp/build/bin/whisper-cli" target/whisper/models/ggml-base.en.bin
+      - name: Generate a spoken source (espeak-ng sentences over testsrc2)
+        run: |
+          set -euo pipefail
+          mkdir -p target/whisper-acceptance
+          # ~3 minutes of varied spoken sentences: enough for several
+          # 20-60s moments with real words, short enough that base.en
+          # transcription stays fast on a CI runner.
+          python3 - <<'PY'
+          sentences = [
+              "Why does nobody talk about the shelf life of a good idea?",
+              "The truth is that most clips fail in the first two seconds.",
+              "Actually the hook is everything, the payoff is the reward.",
+              "Let me tell you a story about a market that moved overnight.",
+              "Nobody expected the quiet room to become the loudest moment.",
+              "Here is how the cut works, sentence by sentence, calmly.",
+              "The audience stays when the ending answers the opening.",
+              "Money follows attention, and attention follows a clear promise.",
+              "Never open on a half finished thought, always land the line.",
+              "This is the part where the room goes completely silent.",
+              "How do you know a moment is worth keeping for strangers?",
+              "Because it stands alone without any of the surrounding noise.",
+          ]
+          with open("target/whisper-acceptance/script.txt", "w") as f:
+              for s in sentences:
+                  f.write(s + "\n\n")
+          PY
+          espeak-ng -v en -s 150 -f target/whisper-acceptance/script.txt \
+            -w target/whisper-acceptance/speech.wav
+          ffprobe -v error -show_entries format=duration -of csv=p=0 \
+            target/whisper-acceptance/speech.wav
+          SPEECH_DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 target/whisper-acceptance/speech.wav)
+          ffmpeg -hide_banner -loglevel error -y \
+            -f lavfi -i 'testsrc2=size=1920x1080:rate=30' \
+            -i target/whisper-acceptance/speech.wav \
+            -map 0:v -map 1:a -c:v libx264 -preset ultrafast -crf 28 -pix_fmt yuv420p \
+            -c:a aac -b:a 128k -shortest \
+            target/whisper-acceptance/spoken-source.mkv
+          ffprobe -v error -show_entries format=duration -of csv=p=0 \
+            target/whisper-acceptance/spoken-source.mkv
+      - name: Run autoclip with whisper configured
+        shell: bash
+        env:
+          CLIPFARM_WHISPER: ${{ runner.temp }}/whisper.cpp/build/bin/whisper-cli
+          CLIPFARM_WHISPER_MODEL: ${{ github.workspace }}/target/whisper/models/ggml-base.en.bin
+        run: |
+          set -euo pipefail
+          mkdir -p target/whisper-acceptance/clips
+          cargo build -p clipfarm-cli
+          ./target/debug/clipfarm doctor --json | tee target/whisper-acceptance/doctor.json
+          grep -q '"whisper.cpp"' target/whisper-acceptance/doctor.json
+          ./target/debug/clipfarm autoclip target/whisper-acceptance/spoken-source.mkv \
+            --clips 6 --out target/whisper-acceptance/clips --json \
+            | tee target/whisper-acceptance/report.json
+      - name: Word-survival summary (must bind: words_expected > 0)
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Whisper acceptance — word QA binds"
+            echo ""
+            echo '```json'
+            cat target/whisper-acceptance/report.json 2>/dev/null || echo "(no report — see the autoclip step)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("target/whisper-acceptance/report.json", "utf8"));
+            if (!report.transcribed) {
+              console.error("WHISPER ACCEPTANCE FAILED: report says transcribed=false — whisper never ran");
+              process.exit(1);
+            }
+            const passed = (report.clips || []).filter((c) => c.qa && c.qa.passed);
+            const binding = passed.filter((c) => (c.qa.words_expected || 0) > 0);
+            console.log(`QA-passing clips: ${passed.length}; with words bound: ${binding.length}`);
+            for (const c of binding) {
+              console.log(`${c.file} · ${c.preset} · ${c.duration}s · words ${c.qa.words_kept}/${c.qa.words_expected} · ${c.qa.loudness_lufs?.toFixed(1)} LUFS · peak ${c.qa.peak_dbfs?.toFixed(1)} dBFS · contrast ${c.qa.caption_contrast?.toFixed(1)}:1`);
+            }
+            if (binding.length < 1) {
+              console.error("WHISPER ACCEPTANCE FAILED: no QA-passing clip had transcript words bound");
+              process.exit(1);
+            }
+          '
+      - name: Upload whisper acceptance report and clips
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: autoclip-whisper-acceptance-${{ github.sha }}
+          path: |
+            target/whisper-acceptance/report.json
+            target/whisper-acceptance/doctor.json
+            target/whisper-acceptance/clips/*.mp4
+            target/whisper-acceptance/clips/*.srt
+          if-no-files-found: warn
+
+
+  # The Windows build, proven on every push — not only at release time.
+  # Builds the release CLI + app for x86_64-pc-windows-msvc, stages the
+  # bundled runtime binaries exactly as release.yml does, proves the
+  # resolver finds them, then packages the NSIS installer with
+  # cargo-packager and smoke-tests install + doctor + uninstall. The
+  # installer is uploaded as a workflow artifact only: publishing a
+  # release stays release.yml's job (tag or manual dispatch).
+  windows-build:
+    name: Windows release build + NSIS installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries (Windows)
+        run: cargo build --release --target x86_64-pc-windows-msvc -p clipfarm-cli -p clipfarm-app
+      - name: Install cargo-packager and NSIS
+        run: |
+          cargo install cargo-packager --locked
+          choco install nsis --yes --no-progress
+      - name: Stage bundled runtime binaries (Windows, strict)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/fetch-binaries.mjs \
+            --target x86_64-pc-windows-msvc \
+            --dest "target/x86_64-pc-windows-msvc/release" \
+            --profile core \
+            --strict
+      - name: Prove the app resolves the bundled tools (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BINARIES_DIR="target/x86_64-pc-windows-msvc/release"
+          "$BINARIES_DIR/clipfarm.exe" doctor --json | tee "$BINARIES_DIR/doctor.json"
+          grep -q '"ready": true' "$BINARIES_DIR/doctor.json"
+          grep -q '"source": "bundled"' "$BINARIES_DIR/doctor.json"
+          grep -q '"libass": true' "$BINARIES_DIR/doctor.json"
+      - name: Package the NSIS installer (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BINARIES_DIR="target/x86_64-pc-windows-msvc/release"
+          cat > Packager.toml <<'PACKAGER_EOF'
+          name = "clipfarm"
+          product-name = "clipfarm"
+          identifier = "app.clipfarm.desktop"
+          version = "0.0.0-dev"
+          out-dir = "dist"
+          formats = ["nsis"]
+          icons = ["build/icon.png"]
+          publisher = "clipfarm"
+          description = "Long video in. Shorts out. A local-first Rust clipping studio."
+          license-file = "LICENSE"
+          category = "Video"
+          binaries = [
+            { path = "clipfarm-app", main = true },
+            { path = "clipfarm" },
+            { path = "ffmpeg-x86_64-pc-windows-msvc" },
+            { path = "ffprobe-x86_64-pc-windows-msvc" },
+            { path = "yt-dlp-x86_64-pc-windows-msvc" },
+          ]
+          resources = [
+            { src = "licenses/FFMPEG-LICENSE.md", target = "licenses/FFMPEG-LICENSE.md" },
+            { src = "licenses/THIRD-PARTY.md", target = "licenses/THIRD-PARTY.md" },
+            { src = "target/x86_64-pc-windows-msvc/release/clipfarm-binaries.json", target = "licenses/clipfarm-binaries.json" },
+          ]
+          [nsis]
+          install-mode = "currentUser"
+          PACKAGER_EOF
+          cargo packager --release --target x86_64-pc-windows-msvc -c Packager.toml
+          ls -lh dist/
+      - name: Smoke-test the Windows installer (install, doctor, uninstall)
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter '*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not produced' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'clipfarm smoke'
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=`"$installDir`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $cli = Join-Path $installDir 'clipfarm.exe'
+          if (-not (Test-Path $cli)) { throw 'Installed CLI is missing' }
+          $reportText = & $cli doctor --json | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'Installed CLI doctor failed' }
+          $report = $reportText | ConvertFrom-Json
+          if (-not $report.ready) { throw 'Installed CLI did not resolve its bundled runtime tools' }
+          $uninstaller = Get-ChildItem $installDir -Filter '*uninstall*.exe' | Select-Object -First 1
+          if (-not $uninstaller) { throw 'Installed uninstaller is missing' }
+          $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $installDir)) { throw 'Silent uninstall failed' }
+          Write-Host "Windows NSIS smoke ok: $($installer.Name)"
+      - name: Upload the Windows installer (CI artifact only, not a release)
+        uses: actions/upload-artifact@v6
+        with:
+          name: clipfarm-windows-nsis-${{ github.sha }}
+          path: dist/*.exe
+          if-no-files-found: error

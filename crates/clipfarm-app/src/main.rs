@@ -1,7 +1,12 @@
+//! Native desktop entry point for the clipfarm review and export studio.
+
+#![warn(missing_docs)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod palette;
+mod plugins;
+mod shortcuts;
 mod theme;
 
 fn main() -> eframe::Result<()> {

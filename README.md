@@ -22,11 +22,11 @@ long VOD ──► speech/VAD ──► clip planning ──► review ──┬
 
 | Platform | Link |
 | --- | --- |
-| **macOS** (Apple silicon & Intel, `.dmg`) | built by CI when a macOS runner is available (unsigned until signing secrets are set); FFmpeg, ffprobe and yt-dlp are bundled |
+| **macOS** (Apple silicon & Intel, `.dmg`) | no DMG is attached to the current v0.2.1 release; CI builds them when macOS runners are available; FFmpeg, ffprobe and yt-dlp are bundled |
 | **Windows** (NSIS installer, `.exe`) | [clipfarm-app_0.2.1_x64-setup.exe](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-app_0.2.1_x64-setup.exe) |
 | **Linux** (Debian/Ubuntu, `.deb`) | [clipfarm-x86_64-unknown-linux-gnu.deb](https://github.com/shycodelix/clipfarm/releases/download/v0.2.1/clipfarm-x86_64-unknown-linux-gnu.deb) |
 
-Past releases are in [Releases](https://github.com/shycodelix/clipfarm/releases).
+New tagged releases include `SHA256SUMS` plus GitHub build provenance; verify downloads with `sha256sum -c SHA256SUMS` and `gh attestation verify <asset> --repo shycodelix/clipfarm`. Past releases are in [Releases](https://github.com/shycodelix/clipfarm/releases).
 
 ### What the installers include
 
@@ -42,6 +42,7 @@ clip needs, so nobody installs FFmpeg, edits `PATH` or hits "FFmpeg not detected
 
 The bundled binaries are pinned, SHA-256-verified against the upstream release
 checksums where the project publishes them, and the app resolves them before `PATH`.
+A verified yt-dlp update in `<data>/bin` takes precedence over the bundled copy.
 `clipfarm doctor` prints the path and origin of every tool; see
 [docs/BINARIES.md](docs/BINARIES.md) for the staging, packaging and resolution contract.
 
@@ -128,6 +129,7 @@ cargo run --release -p clipfarm-cli -- ingest ~/Videos/interview.mp4 \
 
 cargo run --release -p clipfarm-cli -- clips <project-id>
 cargo run --release -p clipfarm-cli -- clips <project-id> --search "mara" --unexported --sort hook
+cargo run --release -p clipfarm-cli -- clips <project-id> --only kept
 cargo run --release -p clipfarm-cli -- refine <project-id> 1 "make it 30 seconds, tighter"
 cargo run --release -p clipfarm-cli -- export <project-id> 1 --raw
 cargo run --release -p clipfarm-cli -- export <project-id> 1
@@ -135,7 +137,13 @@ cargo run --release -p clipfarm-cli -- export <project-id> 1
 # Every clip in one go, or just the ones a search picks
 cargo run --release -p clipfarm-cli -- export-all <project-id>
 cargo run --release -p clipfarm-cli -- export-all <project-id> --search "mara" --unexported
+cargo run --release -p clipfarm-cli -- export-all <project-id> --sort hook --out ~/Desktop/shorts
+cargo run --release -p clipfarm-cli -- export-all <project-id> --json
 cargo run --release -p clipfarm-cli -- frame <project-id> 1 --at 4.5
+
+# Measure ffprobe and frame-seek latency across a long recording
+cargo run --release -p clipfarm-cli -- profile-media ~/Videos/interview.mp4 --samples 8
+cargo run --release -p clipfarm-cli -- profile-media ~/Videos/interview.mp4 --json
 
 # Whisper weights on demand, and a portable copy of the tools you already have
 cargo run --release -p clipfarm-cli -- models --download
@@ -145,11 +153,24 @@ cargo run --release -p clipfarm-cli -- repair
 cargo run --release -p clipfarm-cli -- open <project-id>
 cargo run --release -p clipfarm-cli -- update-ytdlp
 cargo run --release -p clipfarm-cli -- prune --dry-run
+cargo run --release -p clipfarm-cli -- prune --older-than-days 30 --dry-run
 cargo run --release -p clipfarm-cli -- view-reset
 
-# Totals, the hashtags across a harvest, and a paste-ready bug report
+# Totals, daily export trend, hashtags, and a paste-ready bug report
 cargo run --release -p clipfarm-cli -- stats <project-id> --json
+cargo run --release -p clipfarm-cli -- stats <project-id> --trend
 cargo run --release -p clipfarm-cli -- tags <project-id>
+cargo run --release -p clipfarm-cli -- tags <project-id> --apply behindthescenes
+# The copy to paste with each clip, trimmed to one platform's limits
+cargo run --release -p clipfarm-cli -- share <project-id>
+cargo run --release -p clipfarm-cli -- share <project-id> --platform youtube_shorts --json
+# Write the copy beside each export as <clip>.txt
+cargo run --release -p clipfarm-cli -- share <project-id> --write --dry-run
+cargo run --release -p clipfarm-cli -- share <project-id> --write --only-exported
+cargo run --release -p clipfarm-cli -- trends
+# Optional network request: refresh from your own HTTPS JSON profile feed
+cargo run --release -p clipfarm-cli -- trends --refresh https://example.com/trends.json
+# Feed contract: docs/trends-v1.schema.json and docs/trends-v1.example.json
 cargo run --release -p clipfarm-cli -- support
 
 # Doctor can copy what it found; open can land straight in a room
@@ -163,10 +184,15 @@ cargo run --release -p clipfarm-cli -- commands --json
 cargo run --release -p clipfarm-cli -- ingest a.mp4 b.mp4 --niche podcast --json
 cargo run --release -p clipfarm-cli -- projects --json
 cargo run --release -p clipfarm-cli -- clips <project-id> --json
+cargo run --release -p clipfarm-cli -- observe --json
+# Delete the local usage log instead of summarizing it
+cargo run --release -p clipfarm-cli -- observe --clear
 ```
 
 The first run prints the project id. Everything lands in the clipfarm data directory
-(see [Where things live](#where-things-live)).
+(see [Where things live](#where-things-live)). Trend-feed validation, freshness, and
+fallback rules are in [Trend feed v1](docs/TRENDS.md), with a [schema](docs/trends-v1.schema.json)
+and [example](docs/trends-v1.example.json).
 
 ### Open the desktop app
 
@@ -183,31 +209,57 @@ clipfarm open <project-id>
 The app has four rooms:
 
 - **The farm** — drop a file or paste a URL, pick a niche and feed, set the clip count
-  and ceiling, start the harvest.
+  and ceiling, then queue multiple sources and reorder them before the app harvests
+  them one at a time.
 - **The clips** — thumbnail grid with search, unexported / captions-off filters and
   hook or length ordering, a frame strip at the playhead where clicking a frame
-  moves the in-point, bulk keep / reject / style / render for everything that
-  matches, hook scores, inline title/caption editing, arrow-key navigation through
-  the filtered list, refine chat, caption/vertical toggles, a frame-accurate grab
-  at any point in the clip, one button that renders the whole harvest, raw and
-  rendered export, and `⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` (or the header buttons) over
-  every explicit edit — refine, re-harvest, in-point, keep/reject, captions/9:16
-  toggles, bulk style, trend style, and typed titles or captions (one undo step
-  per typing burst, each named in the palette). The filter is remembered per
-  harvest in `<data>/views/` and "Reset the clips view" clears it.
-- **Trend desk** — the pacing profile clipfarm followed, and the same niche on other
-  feeds. Apply a caption style to the whole harvest.
-- **Tuning** — tool discovery, binary paths, local-model switch, data locations and
+  moves the in-point, draggable trim-in/out sliders, and a side-by-side hook comparison.
+  Reorder the plan by dragging clips or using the Move buttons / `Alt+↑` and `Alt+↓`;
+  these alternatives stay available without drag. Bulk keep / reject / style / render
+  applies to matches, alongside inline title/caption editing, filtered arrow-key
+  navigation, refine chat, caption/vertical toggles, frame grabs, raw and rendered
+  exports, and undo/redo for explicit edits. "Copy post" puts the clip's title, caption
+  and hashtags on the clipboard already trimmed to the harvest's platform, with the
+  character counts shown beside it. The filter is remembered per harvest
+  in `<data>/views/` and "Reset the clips view" clears it.
+- **Trend desk** — the pacing profile clipfarm followed (with how long ago it was
+  refreshed), the same niche on other feeds, an HTTPS refresh with last-good fallback,
+  and a save-free preview of a local draft feed. Apply a caption style to the whole
+  harvest.
+- **Tuning** — tool discovery, binary paths, local-model switch, system-following or
+  manual appearance, reduce motion, persistent export quality, data locations and
   shortcuts.
 - **Anything** — `⌘/Ctrl+K` opens a filterable list of every room, project and
   action: re-check tools, copy the found tools into `<data>/bin`, download the
-  whisper model, update yt-dlp, render every clip, prune previews.
+  whisper model, update yt-dlp, render every clip, stop the running job, prune
+  previews.
 
 Paths are read from the text field; drag-and-drop works on the farm screen. The app
-is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `K`/`R` and `⌘/Ctrl+Z` /
-`⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`, `⌘/Ctrl+N`,
-`⌘/Ctrl+R`, `←/→` in the clips room, `Esc`), and the light/dark room switch in
-the sidebar is remembered in `config.json`.
+is keyboard-operable (`⌘/Ctrl+K`, `⌘/Ctrl+F` or `/`, `?` for the list, `K`/`R` and
+`C` to copy the selected clip's post copy and
+`⌘/Ctrl+Z` / `⇧⌘/Ctrl+Z` in the clips room, `⌘/Ctrl+1…4`, `⌘/Ctrl+E`,
+`⌘/Ctrl+N`, `⌘/Ctrl+R`, `←/→` in the clips room, `Alt+↑/↓` to reorder the plan,
+`Esc` to stop the running job or dismiss an overlay), and the light/dark room switch
+or system-following preference is remembered in `config.json`. The selected export
+quality is saved there too, as is **Reduce motion** (Tuning), which turns off egui's
+animated transitions, programmatic scroll glides and the animated spinner. Status
+messages appear as pinned cards top-right as well as in the bottom bar, and closing
+the ⌘K palette puts keyboard focus back where it was. A job also stops from the
+**Stop** button in the bottom bar: the engine kills its FFmpeg/yt-dlp child at the
+next checkpoint, a batch stops between clips rather than mid-file, and exports
+already written stay on disk.
+
+### Post copy and sidecars
+
+`clipfarm share <project>` prints the paste-ready title, caption and hashtags for every
+clip, trimmed to the platform's budgets (`--platform` to override, `--json` for
+scripts; `tests/share_cli.rs` pins the contract). `--write` drops an
+`<export>.txt` beside each export. That write is conflict-safe: an identical sidecar
+reports `current` and is left alone, a differing one is a `conflict` that only
+`--force` overwrites, and `--json` adds a per-export `sidecars` array with
+`written` / `current` / `conflict` / `failed` statuses. `--dry-run` previews the
+statuses without writing. The app's "write the post copy beside the last export"
+command follows the same rule: it never clobbers a hand-edited sidecar.
 
 ## Install
 
@@ -228,8 +280,9 @@ Grab them from the **Download** section above (or [Releases](https://github.com/
 # From a git checkout, anywhere Rust is installed
 cargo install --git https://github.com/<your-account>/clipfarm clipfarm-cli
 
-# Homebrew / winget formulae are planned but not published; use the installer or
-# cargo install until they are.
+# WinGet manifests are generated with each release but still need submission to winget-pkgs.
+# A Homebrew Cask is generated only when both macOS DMGs exist and still needs a tap.
+# Use the installer or cargo install until those listings are published.
 ```
 
 ### Build from source
@@ -328,15 +381,27 @@ Environment variables win over `config.json`:
 | `OLLAMA_HOST` | Local assistant endpoint (loopback only) |
 | `CLIPFARM_LLM_MODEL` | Model name, default `llama3.2` |
 
-Without an override, every tool resolves as **bundled copy → `<data>/bin` → `PATH`**.
-`clipfarm doctor --json` shows each resolved path, its origin, and every candidate it
-checked.
+Without an override, most tools resolve as **bundled copy → `<data>/bin` → `PATH`**.
+A verified managed yt-dlp update uses **`<data>/bin` → bundled copy → `PATH`** so updates
+work without replacing installer files. `clipfarm doctor --json` shows each resolved path,
+its origin, and every candidate it checked.
 
 ## Tests
 
 ```bash
+# Everything CI gates on, in CI's order
+npm run verify
+
 cargo fmt --check
+cargo clippy --workspace --all-targets
 cargo test --workspace            # unit tests + engine tests
+cargo build -p clipfarm-app
+
+# Release manifest generation and syntax checks
+npm run release:manifests:test
+
+# Profile comparison: two profile-media runs, reported, only fails with --enforce
+npm run verify:node
 
 # Binary resolution: override → bundled → <data>/bin → PATH, no FFmpeg needed
 cargo test -p clipfarm-core --test binary_resolution
@@ -350,6 +415,11 @@ proves the search order, so "FFmpeg not detected" regressions fail in CI. The pi
 test generates a 36-second 720p fixture with alternating speech and silence, proves every
 planned clip is ≤60s, checks thumbnails, exports a raw trim and a 1080×1920 render, and
 asserts a 61-second clip is rejected.
+
+`npm run profile:compare baseline.json candidate.json` diffs two `profile-media --json`
+runs: it refuses two different media, reports each metric's change, and only fails a build
+with `--enforce`. CI profiles one sample twice and reports the drift in its job summary, so
+hosted-runner noise stays information instead of a red check.
 
 CI also stages the real bundled binaries for `x86_64-unknown-linux-gnu` and runs the
 resolver next to them, which is the same check the release workflow does before
@@ -372,15 +442,16 @@ in [docs/PLATFORM.md](docs/PLATFORM.md#verification-status)).
   in-point. Use a rendered clip when frame accuracy matters.
 - **Captions need libass.** Without it, rendered clips still export and an `.srt`
   sidecar is written.
-- **Previewing a cut is a frame, not a player.** `clipfarm frame <project> <clip> --at 4.5`
-  extracts that exact frame from the source (`-ss` before `-i`, so it is frame-accurate)
-  and writes a PNG. A scrubbable in-app player is the next milestone.
+- **Preview is silent and frame-based, not continuous playback.** Scrubbing the clip timeline
+  refreshes an exact still in the inspector; `clipfarm frame <project> <clip> --at 4.5`
+  writes a frame-accurate PNG. Audio and continuous in-app playback remain out of scope.
 - **yt-dlp is updated with `clipfarm update-ytdlp`, not from a feed inside the app.**
   It asks GitHub for the newest release, downloads the standalone build for this
   platform, computes SHA-256 in-tree and refuses anything that does not match that
-  release's `SHA2-256SUMS` — a missing checksum is a refusal too. `clipfarm repair`
-  copies the tools you already have into `<data>/bin`, so a moved or upgraded app
-  keeps working.
+  release's `SHA2-256SUMS` — a missing checksum is a refusal too. The verified copy
+  takes precedence over installer-bundled yt-dlp without replacing the app. `clipfarm repair`
+  copies the tools you already have into `<data>/bin`, so a moved or upgraded app keeps
+  working.
 - **Mobile is not shipped.** The core is portable, but the desktop UI and binary
   dependencies are not. See [docs/PLATFORM.md](docs/PLATFORM.md#mobile-feasibility).
 
