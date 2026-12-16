@@ -12,6 +12,11 @@ pub struct SpeechSegment {
     pub end: f64,
     /// Mean level in dBFS, used by the hook scorer.
     pub mean_db: f32,
+    /// Peak frame level in dBFS inside this stretch, set by the audio-first
+    /// pass (`audio::score_pcm`) so the moment scorer can reward raised
+    /// voices against a local baseline before any transcription runs.
+    /// `0.0` means "not measured" (a hand-built segment in a test).
+    pub peak_db: f32,
 }
 
 impl SpeechSegment {
@@ -80,6 +85,7 @@ pub fn detect(tools: &Tools, input: &Path, options: &VadOptions) -> Result<Vec<S
     let mut last_speech = 0.0;
     let mut energy_sum = 0.0f64;
     let mut energy_frames = 0usize;
+    let mut peak_db = f32::MIN;
     let mut pending: Vec<u8> = Vec::with_capacity(frame_samples * 4 * 8);
     let mut buffer = vec![0u8; 64 * 1024];
     let mut frame_index = 0usize;
@@ -117,10 +123,12 @@ pub fn detect(tools: &Tools, input: &Path, options: &VadOptions) -> Result<Vec<S
                     speech_start = Some(time);
                     energy_sum = 0.0;
                     energy_frames = 0;
+                    peak_db = f32::MIN;
                 }
                 last_speech = time + frame_seconds;
                 energy_sum += db.max(options.threshold_db as f64);
                 energy_frames += 1;
+                peak_db = peak_db.max(db as f32);
             } else if let Some(start) = speech_start {
                 if time - last_speech >= options.min_silence {
                     push_segment(
@@ -129,6 +137,7 @@ pub fn detect(tools: &Tools, input: &Path, options: &VadOptions) -> Result<Vec<S
                         last_speech,
                         energy_sum,
                         energy_frames,
+                        peak_db,
                         options,
                     );
                     speech_start = None;
@@ -144,6 +153,7 @@ pub fn detect(tools: &Tools, input: &Path, options: &VadOptions) -> Result<Vec<S
             end,
             energy_sum,
             energy_frames,
+            peak_db,
             options,
         );
     }
@@ -163,6 +173,7 @@ fn push_segment(
     end: f64,
     energy_sum: f64,
     energy_frames: usize,
+    peak_db: f32,
     options: &VadOptions,
 ) {
     if end - start < options.min_speech {
@@ -178,7 +189,24 @@ fn push_segment(
         } else {
             (energy_sum / energy_frames as f64) as f32
         },
+        peak_db: if peak_db == f32::MIN { 0.0 } else { peak_db },
     });
+}
+
+/// Mark each segment with the peak level of the audio-first hotspot pass, so
+/// the scorer can reward raised voices against the recording's own baseline
+/// before any transcription. Pure: takes PCM, returns nothing.
+pub fn mark_peaks(segments: &mut [SpeechSegment], pcm: &[f32], sample_rate: usize) {
+    let report = crate::audio::score_pcm(pcm, sample_rate, 10.0);
+    for segment in segments.iter_mut() {
+        let mut peak = 0.0f32;
+        for hot in &report.hotspots {
+            if hot.end > segment.start && hot.start < segment.end {
+                peak = peak.max(hot.peak_db);
+            }
+        }
+        segment.peak_db = peak;
+    }
 }
 
 fn merge_segments(mut segments: Vec<SpeechSegment>, gap: f64) -> Vec<SpeechSegment> {
@@ -198,6 +226,7 @@ fn merge_segments(mut segments: Vec<SpeechSegment>, gap: f64) -> Vec<SpeechSegme
                     last.mean_db = ((last.mean_db as f64 * last_duration
                         + segment.mean_db as f64 * segment_duration)
                         / total) as f32;
+                    last.peak_db = last.peak_db.max(segment.peak_db);
                 }
                 last.end = last.end.max(segment.end);
                 continue;
@@ -217,6 +246,7 @@ pub fn detect_pcm(pcm: &[f32], sample_rate: usize, options: &VadOptions) -> Vec<
     let mut last_speech = 0.0;
     let mut energy_sum = 0.0;
     let mut energy_frames = 0usize;
+    let mut peak_db = f32::MIN;
     for (index, frame) in pcm.chunks(frame_samples).enumerate() {
         if frame.len() < frame_samples / 2 {
             break;
@@ -230,10 +260,12 @@ pub fn detect_pcm(pcm: &[f32], sample_rate: usize, options: &VadOptions) -> Vec<
                 speech_start = Some(time);
                 energy_sum = 0.0;
                 energy_frames = 0;
+                peak_db = f32::MIN;
             }
             last_speech = time + frame_seconds;
             energy_sum += db.max(options.threshold_db as f64);
             energy_frames += 1;
+            peak_db = peak_db.max(db as f32);
         } else if let Some(start) = speech_start {
             if time - last_speech >= options.min_silence {
                 push_segment(
@@ -242,6 +274,7 @@ pub fn detect_pcm(pcm: &[f32], sample_rate: usize, options: &VadOptions) -> Vec<
                     last_speech,
                     energy_sum,
                     energy_frames,
+                    peak_db,
                     options,
                 );
                 speech_start = None;
@@ -256,6 +289,7 @@ pub fn detect_pcm(pcm: &[f32], sample_rate: usize, options: &VadOptions) -> Vec<
             end,
             energy_sum,
             energy_frames,
+            peak_db,
             options,
         );
     }

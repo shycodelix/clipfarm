@@ -44,6 +44,13 @@ pub fn ingest_local(tools: &Tools, path: &Path) -> Result<IngestResult> {
 
 /// Download a VOD with yt-dlp. This is the only network access clipfarm performs
 /// on ingest, and it is always a user-provided URL.
+///
+/// The master is the source's own best video+audio at **full resolution**:
+/// no height cap, so a 4K VOD lands as a 4K master and exports stay
+/// zero-downscale end to end. The format string is a named constant so a
+/// cap cannot silently creep back in.
+pub const DOWNLOAD_FORMAT: &str = "bv*+ba/b";
+
 pub fn ingest_url(
     tools: &Tools,
     url: &str,
@@ -70,7 +77,7 @@ pub fn ingest_url(
             "--newline",
             "--no-warnings",
             "-f",
-            "bv*[height<=1080]+ba/b[height<=1080]/b",
+            DOWNLOAD_FORMAT,
             "--merge-output-format",
             "mp4",
             "--print-to-file",
@@ -220,5 +227,13 @@ mod tests {
         assert!(!is_url("/home/me/vod.mp4"));
         assert!(!is_url("not a url"));
         assert!(!is_url("ftp://example.com/file"));
+    }
+
+    #[test]
+    fn the_download_master_is_full_resolution() {
+        // Zero downscale starts at ingest: no height cap may return.
+        assert!(!DOWNLOAD_FORMAT.contains("height<="), "{DOWNLOAD_FORMAT}");
+        assert!(!DOWNLOAD_FORMAT.contains("<="), "{DOWNLOAD_FORMAT}");
+        assert!(DOWNLOAD_FORMAT.starts_with("bv*"), "{DOWNLOAD_FORMAT}");
     }
 }

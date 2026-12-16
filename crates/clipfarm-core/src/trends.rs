@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Context, Result};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -13,7 +14,7 @@ const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
 /// A trend profile is the editing brief clipfarm follows: how fast to cut, how
 /// long a clip should be, which hooks are native to the feed, and what hashtags
 /// travel with it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrendProfile {
     pub id: String,
     pub niche: Niche,
@@ -25,9 +26,12 @@ pub struct TrendProfile {
     pub hook_patterns: Vec<String>,
     pub hashtags: Vec<String>,
     pub notes: String,
-    /// Where this profile came from ("bundled" or a local feed).
+    /// Where this profile came from ("bundled" or a user-selected HTTPS feed).
     #[serde(default = "user_feed_source")]
     pub source: String,
+    /// Time of the last successful feed refresh, if one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreshed_at: Option<DateTime<Utc>>,
 }
 
 fn user_feed_source() -> String {
@@ -137,6 +141,7 @@ pub fn profile(niche: Niche, platform: Platform) -> TrendProfile {
         hashtags,
         notes: notes.to_string(),
         source: "bundled".into(),
+        refreshed_at: None,
     }
 }
 
@@ -297,17 +302,122 @@ pub fn load_override() -> Option<Vec<TrendProfile>> {
     load_override_result().ok().flatten()
 }
 
+/// Parse and validate a local feed file for previewing on the desk. Nothing is
+/// saved: this is the same validation and the same 2 MiB cap the saved override
+/// has, without touching `<data>/trends.json`.
+pub fn preview_file(path: &std::path::Path) -> Result<Vec<TrendProfile>> {
+    let metadata =
+        std::fs::metadata(path).with_context(|| format!("Could not read {}", path.display()))?;
+    if metadata.len() > MAX_PROFILE_BYTES as u64 {
+        return Err(anyhow!("Trend profile file exceeds the 2 MiB size limit"));
+    }
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("Could not read {}", path.display()))?;
+    parse_profiles(&text)
+}
+
+fn feed_identity(url: &str) -> Result<String> {
+    let authority = url
+        .split_once("://")
+        .map(|(_, remainder)| remainder)
+        .unwrap_or_default()
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let identity = host
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(255)
+        .collect::<String>();
+    if identity.is_empty() {
+        return Err(anyhow!("Trend feed URL must include a host"));
+    }
+    Ok(identity)
+}
+
+/// The last failed feed refresh. A failed refresh leaves the previous override in
+/// place, so this records when and why the feed went stale instead of the desk
+/// only ever showing the last success.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedFailure {
+    pub at: DateTime<Utc>,
+    pub message: String,
+}
+
+fn failure_path(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("trends.last-error.json")
+}
+
+fn read_failure(dir: &std::path::Path) -> Option<FeedFailure> {
+    let text = std::fs::read_to_string(failure_path(dir)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_failure(dir: &std::path::Path, failure: &FeedFailure) -> Result<()> {
+    let json = serde_json::to_string_pretty(failure)?;
+    crate::util::write_atomic(&failure_path(dir), &json)
+}
+
+/// The last failed refresh from this machine, if one happened.
+pub fn last_failure() -> Option<FeedFailure> {
+    read_failure(&data_dir())
+}
+
+/// The default feed response timeout, in seconds.
+pub const DEFAULT_FEED_TIMEOUT_SECS: u64 = 30;
+
+/// A caller-chosen timeout, clamped so a typo cannot pin a runner for an hour
+/// or time out a healthy feed mid-read.
+fn bounded_timeout(secs: u64) -> u64 {
+    secs.clamp(5, 120)
+}
+
 /// Fetch a user-selected HTTPS feed and atomically replace the local override.
+///
+/// A stop the user asked for returns `cancel::Cancelled` before any request is
+/// made, is not recorded as a feed failure, and leaves the saved profiles — the
+/// last good feed — exactly as they were. A real failure also leaves the saved
+/// profiles untouched; it is recorded beside them so the desk can say the feed
+/// went stale instead of looking freshly fetched.
 pub fn refresh_from_url(url: &str) -> Result<usize> {
+    refresh_from_url_with_timeout(url, DEFAULT_FEED_TIMEOUT_SECS)
+}
+
+/// [`refresh_from_url`] with a caller-chosen response timeout, for a scheduled
+/// job on a slow host. The connect timeout is a quarter of it, capped at 8s.
+pub fn refresh_from_url_with_timeout(url: &str, timeout_secs: u64) -> Result<usize> {
+    let timeout_secs = bounded_timeout(timeout_secs);
     let url = url.trim();
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err(anyhow!("Trend feeds must use HTTPS"));
     }
+    crate::cancel::check()?;
+    let result = fetch_and_store(url, timeout_secs);
+    let cancelled = matches!(&result, Err(error) if crate::cancel::is_cancel(error));
+    match &result {
+        Ok(_) => {
+            let _ = std::fs::remove_file(failure_path(&data_dir()));
+        }
+        Err(error) if !cancelled => {
+            let failure = FeedFailure {
+                at: Utc::now(),
+                message: format!("{error:#}"),
+            };
+            let _ = write_failure(&data_dir(), &failure);
+        }
+        _ => {}
+    }
+    result
+}
+
+fn fetch_and_store(url: &str, timeout_secs: u64) -> Result<usize> {
+    let identity = feed_identity(url)?;
 
     let response = ureq::AgentBuilder::new()
         .https_only(true)
-        .timeout(Duration::from_secs(30))
-        .timeout_connect(Duration::from_secs(8))
+        .timeout(Duration::from_secs(timeout_secs))
+        .timeout_connect(Duration::from_secs((timeout_secs / 4).clamp(2, 8)))
         .build()
         .get(url)
         .call()
@@ -324,8 +434,10 @@ pub fn refresh_from_url(url: &str) -> Result<usize> {
 
     let text = std::str::from_utf8(&bytes).context("Trend feed must be UTF-8 JSON")?;
     let mut profiles = parse_profiles(text)?;
+    let refreshed_at = Utc::now();
     for profile in &mut profiles {
-        profile.source = "user feed".into();
+        profile.source = format!("HTTPS feed ({identity})");
+        profile.refreshed_at = Some(refreshed_at);
     }
     save_override(&profiles)?;
     Ok(profiles.len())
@@ -427,6 +539,71 @@ mod tests {
         let error = refresh_from_url("http://example.invalid/trends.json")
             .expect_err("plain HTTP must be rejected");
         assert!(error.to_string().contains("HTTPS"));
+    }
+
+    #[test]
+    fn a_cancelled_refresh_stops_before_the_network_and_is_not_a_failure() {
+        crate::cancel::reset();
+        crate::cancel::request();
+        let error = refresh_from_url("https://example.invalid/trends.json")
+            .expect_err("a cancelled refresh must stop");
+        assert!(crate::cancel::is_cancel(&error));
+        crate::cancel::reset();
+    }
+
+    #[test]
+    fn preview_file_validates_without_saving_anything() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("draft.json");
+
+        std::fs::write(&path, "[]").expect("empty feed");
+        assert!(preview_file(&path).is_err(), "an empty feed is invalid");
+
+        let good = serde_json::to_string(&[profile(Niche::Podcast, Platform::TikTok)])
+            .expect("serialize profile");
+        std::fs::write(&path, good).expect("valid feed");
+        assert_eq!(preview_file(&path).expect("valid").len(), 1);
+    }
+
+    #[test]
+    fn preview_file_rejects_binary_garbage() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let path = temp.path().join("feed.json");
+        std::fs::write(&path, [0xFF, 0xFE, 0x00, 0x01]).expect("binary bytes");
+        assert!(preview_file(&path).is_err(), "non-UTF-8 feed is refused");
+    }
+
+    #[test]
+    fn feed_identity_keeps_the_host_and_drops_credentials_and_path() {
+        assert_eq!(
+            feed_identity("https://creator:secret@example.com:8443/profiles?token=private")
+                .unwrap(),
+            "example.com:8443"
+        );
+        assert_eq!(
+            feed_identity("HTTPS://example.com/trends.json").unwrap(),
+            "example.com"
+        );
+    }
+
+    #[test]
+    fn the_feed_timeout_has_bounds() {
+        assert_eq!(bounded_timeout(30), 30);
+        assert_eq!(bounded_timeout(1), 5);
+        assert_eq!(bounded_timeout(3_600), 120);
+    }
+
+    #[test]
+    fn a_failed_refresh_is_recorded_beside_the_profile_file() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        assert!(read_failure(temp.path()).is_none());
+
+        let failure = FeedFailure {
+            at: Utc::now(),
+            message: "Trend feed exceeds the 2 MiB size limit".into(),
+        };
+        write_failure(temp.path(), &failure).expect("write failure");
+        assert_eq!(read_failure(temp.path()), Some(failure));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use clipfarm_core::tools::{self, Tools};
 use clipfarm_core::util::{human_bytes, human_duration};
 use clipfarm_core::{AppConfig, Project, MAX_CLIP_SECONDS};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Parser)]
 #[command(
@@ -96,6 +96,22 @@ enum Command {
         #[arg(long, value_enum, default_value_t = ClipSortArg::Plan)]
         sort: ClipSortArg,
     },
+    /// Write a CMX 3600 edit list: the cut list an outside editor imports.
+    Edl {
+        project: String,
+        /// Style deck to cut against: a built-in name or a saved profile file.
+        #[arg(long, default_value = "High-Retention Zoom")]
+        style: String,
+        /// Where to write it. Default is `cutlist.edl` beside the project.
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Print the list instead of writing a file.
+        #[arg(long)]
+        print: bool,
+        /// Frame rate the timecodes count in.
+        #[arg(long, default_value_t = 30.0)]
+        fps: f64,
+    },
     /// Totals for a harvest: clips, statuses, exports and caption coverage.
     Stats {
         project: String,
@@ -114,8 +130,42 @@ enum Command {
         #[arg(long, value_name = "TAG")]
         apply: Option<String>,
     },
+    /// Print the copy to paste with a clip, trimmed to one platform's limits.
+    Share {
+        project: String,
+        /// Post to this platform instead of the project's own.
+        #[arg(long, value_name = "PLATFORM")]
+        platform: Option<String>,
+        /// Only this clip: a number or an id prefix.
+        #[arg(long)]
+        clip: Option<String>,
+        /// Print one JSON object per clip instead of the sheet.
+        #[arg(long)]
+        json: bool,
+        /// Also write a `.txt` beside each export, so the copy travels with it.
+        #[arg(long)]
+        write: bool,
+        /// Only clips that already have an export.
+        #[arg(long)]
+        only_exported: bool,
+        /// Report what `--write` would do without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Overwrite sidecars whose saved text differs from the current copy.
+        #[arg(long)]
+        force: bool,
+    },
     /// Print a paste-ready report for a bug report.
     Support,
+    /// Summarize the opt-in, local-only usage events; nothing leaves the machine.
+    Observe {
+        /// Print counts as JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+        /// Delete the local usage file, the same "clear" Tuning offers.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Adjust a clip with a plain-English instruction.
     Refine {
         project: String,
@@ -133,13 +183,64 @@ enum Command {
         /// Bypass edits: trim only, stream copy, no captions or reframing.
         #[arg(long)]
         raw: bool,
-        /// Rendered 9:16 short with captions (default).
+        /// Rendered short with captions (default).
         #[arg(long)]
         rendered: bool,
         #[arg(long, value_enum, default_value_t = QualityArg::Balanced)]
         quality: QualityArg,
+        /// Output aspect for a rendered export: 9:16, 16:9 or 1:1.
+        #[arg(long, value_name = "ASPECT")]
+        aspect: Option<String>,
         #[arg(long)]
         out: Option<String>,
+    },
+    /// Run one pipeline stage of a project alone (audio|transcribe|score|…).
+    Stage {
+        project: String,
+        stage: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure QA for an exported clip (loudness, peak, words, contrast).
+    Qa {
+        project: String,
+        clip: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show or apply a brand preset (caption style, loudness, aspect).
+    Brand {
+        project: Option<String>,
+        /// Preset name to apply; omit with --list to list presets.
+        name: Option<String>,
+        #[arg(long)]
+        list: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the exact post copy for approval. Publish stays off unless the
+    /// project enabled it; this command never posts.
+    Publish {
+        project: String,
+        clip: String,
+        #[arg(long)]
+        approve: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the long-video acceptance job: ingest → clips → QA report (JSON).
+    Autoclip {
+        input: String,
+        #[arg(long, default_value = "generic")]
+        niche: String,
+        #[arg(long, default_value = "tiktok")]
+        platform: String,
+        #[arg(long, default_value_t = 6)]
+        clips: usize,
+        #[arg(long, value_name = "DIR")]
+        out: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     /// Show bundled trend profiles or refresh them from a user-selected HTTPS feed.
     Trends {
@@ -148,6 +249,9 @@ enum Command {
         /// Fetch a JSON profile array over HTTPS and save it as the local override.
         #[arg(long, value_name = "HTTPS_URL")]
         refresh: Option<String>,
+        /// Seconds the feed fetch may take before it gives up (5–120).
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
     },
     /// Measure ffprobe and evenly spaced FFmpeg frame-seek latency for a media file.
     ProfileMedia {
@@ -155,6 +259,9 @@ enum Command {
         /// Number of frame seeks to measure (1–20).
         #[arg(long, default_value_t = 5)]
         samples: usize,
+        /// Print machine-readable measurements instead of the table.
+        #[arg(long)]
+        json: bool,
     },
     /// Export every clip in a project, in order.
     ExportAll {
@@ -212,6 +319,9 @@ enum Command {
         /// Only report what would go; delete nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Keep newer preview and work files; omit to prune all eligible files.
+        #[arg(long, value_name = "DAYS")]
+        older_than_days: Option<u64>,
     },
     /// Forget the saved clips view (search, filters, order, frame position).
     ViewReset,
@@ -318,9 +428,31 @@ impl From<QualityArg> for clipfarm_core::export::Quality {
 }
 
 fn main() {
-    if let Err(error) = run() {
-        eprintln!("\n  ✗ {error:#}");
-        std::process::exit(1);
+    // Windows gives the main thread a 1 MB stack; the CLI's `run` match over
+    // ~25 subcommands, plus the recursive directory walks in `prune`, overflow
+    // it there (observed on the Windows runner: "thread 'main' has overflowed
+    // its stack" from `observe`/`share`). Run on a worker thread with a deep
+    // stack instead, and propagate its exit code.
+    let worker = std::thread::Builder::new()
+        .name("clipfarm-main".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run);
+    match worker {
+        Ok(handle) => match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                eprintln!("\n  ✗ {error:#}");
+                std::process::exit(1);
+            }
+            Err(_) => {
+                eprintln!("\n  ✗ clipfarm panicked");
+                std::process::exit(1);
+            }
+        },
+        Err(error) => {
+            eprintln!("\n  ✗ could not start the main thread: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -336,10 +468,18 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Projects { json } => list_projects(json),
-        Command::Trends { niche, refresh } => trends(niche, refresh),
-        Command::ProfileMedia { input, samples } => {
+        Command::Trends {
+            niche,
+            refresh,
+            timeout,
+        } => trends(niche, refresh, timeout),
+        Command::ProfileMedia {
+            input,
+            samples,
+            json,
+        } => {
             let tools = Tools::discover(&config)?;
-            profile_media(&tools, &input, samples)
+            profile_media(&tools, &input, samples, json)
         }
         Command::Ingest {
             inputs,
@@ -449,6 +589,13 @@ fn run() -> Result<()> {
             print_clips_filtered(&project, search.as_deref(), unexported, only_status, sort);
             Ok(())
         }
+        Command::Edl {
+            project,
+            style,
+            out,
+            print,
+            fps,
+        } => write_edl(&project, &style, out, print, fps),
         Command::Stats {
             project,
             json,
@@ -459,7 +606,29 @@ fn run() -> Result<()> {
             json,
             apply,
         } => tags(&project, json, apply),
+        Command::Share {
+            project,
+            platform,
+            clip,
+            json,
+            write,
+            only_exported,
+            dry_run,
+            force,
+        } => share(
+            &project,
+            ShareOptions {
+                platform,
+                clip,
+                json,
+                write,
+                only_exported,
+                dry_run,
+                force,
+            },
+        ),
         Command::Support => support(&config),
+        Command::Observe { json, clear } => observe(json, clear),
         Command::Refine {
             project,
             clip,
@@ -503,6 +672,7 @@ fn run() -> Result<()> {
             raw,
             rendered: _,
             quality,
+            aspect,
             out,
         } => {
             let tools = Tools::discover(&config)?;
@@ -516,10 +686,16 @@ fn run() -> Result<()> {
             let output = out.map(std::path::PathBuf::from).unwrap_or_else(|| {
                 pipeline::export_path(&project, &project.clips[index], index, kind)
             });
+            let aspect = aspect
+                .as_deref()
+                .map(clipfarm_core::model::Aspect::parse)
+                .transpose()?;
             let options = ExportOptions {
                 kind,
                 output: output.clone(),
                 quality: quality.into(),
+                aspect,
+                qa_gate: kind == ExportKind::Rendered,
             };
             let clip_snapshot = project.clips[index].clone();
             let outcome = clipfarm_core::export_clip(
@@ -529,6 +705,47 @@ fn run() -> Result<()> {
                 &options,
                 &mut |fraction, message| progress("export", fraction, message),
             )?;
+            if kind == ExportKind::Rendered {
+                let (loudness, peak) = clipfarm_core::qa::measure_loudness(&tools, &output)
+                    .map(|(lufs, tp)| (Some(lufs), Some(tp)))
+                    .unwrap_or((None, None));
+                let frame = project.source.as_ref().and_then(|source| {
+                    let at = clip_snapshot.start + (clip_snapshot.duration() * 0.25).min(2.5);
+                    clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
+                });
+                let attempts = clip_snapshot
+                    .qa
+                    .as_ref()
+                    .map(|qa| qa.qa_attempts)
+                    .unwrap_or(0)
+                    + 1;
+                let report = clipfarm_core::qa::check_clip(
+                    &project,
+                    &clip_snapshot,
+                    loudness,
+                    peak,
+                    frame,
+                    attempts,
+                );
+                let passed = report.passed;
+                let failures = report.failures.clone();
+                project.clips[index].qa = Some(report);
+                let qa = project.clips[index].qa.as_ref().expect("just set");
+                println!(
+                    "  QA {} · {} LUFS · peak {:.1} dBFS · contrast {:.1}:1 · words {}/{}",
+                    if passed { "PASS" } else { "FAIL" },
+                    loudness
+                        .map(|v| format!("{v:.1}"))
+                        .unwrap_or_else(|| "?".into()),
+                    peak.unwrap_or(f64::NAN),
+                    qa.caption_contrast.unwrap_or(f64::NAN),
+                    qa.words_kept,
+                    qa.words_expected,
+                );
+                for failure in &failures {
+                    println!("    ✗ {failure}");
+                }
+            }
             if let Some(srt) = clipfarm_core::sidecar_subtitles(&clip_snapshot, &output)? {
                 println!("  subtitles {}", srt.display());
             }
@@ -546,6 +763,283 @@ fn run() -> Result<()> {
                 outcome.path.display()
             );
             println!("    {}\n", outcome.note);
+            Ok(())
+        }
+        Command::Stage {
+            project: selector,
+            stage,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let mut project = project::load_project(&selector)?;
+            let note =
+                pipeline::run_stage(&tools, &mut project, &stage, &mut |fraction, message| {
+                    progress("stage", fraction, message)
+                })?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "project": project.id,
+                        "stage": stage,
+                        "note": note,
+                        "stages": project.stages,
+                        "next": project.next_stage(),
+                    }))?
+                );
+            } else {
+                println!("\n  stage {stage} · {note}\n");
+            }
+            Ok(())
+        }
+        Command::Qa {
+            project: selector,
+            clip,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let project = project::load_project(&selector)?;
+            let index = pipeline::find_clip_index(&project, &clip)?;
+            let clip = &project.clips[index];
+            let latest = clip.exports.last().ok_or_else(|| {
+                anyhow::anyhow!("Clip {} has no export to measure yet.", index + 1)
+            })?;
+            let (loudness, peak) = clipfarm_core::qa::measure_loudness(&tools, &latest.path)
+                .map(|(lufs, tp)| (Some(lufs), Some(tp)))
+                .unwrap_or((None, None));
+            let frame = project.source.as_ref().and_then(|source| {
+                let at = clip.start + (clip.duration() * 0.25).min(2.5);
+                clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
+            });
+            let attempts = clip.qa.as_ref().map(|qa| qa.qa_attempts).unwrap_or(0) + 1;
+            let report =
+                clipfarm_core::qa::check_clip(&project, clip, loudness, peak, frame, attempts);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "clip": index + 1,
+                        "path": latest.path,
+                        "qa": report,
+                    }))?
+                );
+            } else {
+                println!(
+                    "\n  QA {} · {} LUFS · peak {:.1} dBFS · contrast {:.1}:1 · words {}/{}\n",
+                    if report.passed { "PASS" } else { "FAIL" },
+                    loudness
+                        .map(|v| format!("{v:.1}"))
+                        .unwrap_or_else(|| "?".into()),
+                    peak.unwrap_or(f64::NAN),
+                    report.caption_contrast.unwrap_or(f64::NAN),
+                    report.words_kept,
+                    report.words_expected,
+                );
+                for failure in &report.failures {
+                    println!("    ✗ {failure}");
+                }
+            }
+            Ok(())
+        }
+        Command::Brand {
+            project,
+            name,
+            list,
+            json,
+        } => {
+            let brands = clipfarm_core::brands::list_brands();
+            if list || name.is_none() && project.is_none() {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&brands)?);
+                } else if brands.is_empty() {
+                    println!("\n  No brand presets yet. Save one as <data>/brands/<name>.json.\n");
+                } else {
+                    for brand in &brands {
+                        println!("  {} · {}", brand.name, brand.caption_style.label());
+                    }
+                }
+                return Ok(());
+            }
+            let Some(name) = name else {
+                return Err(anyhow::anyhow!(
+                    "`clipfarm brand <project> <name>` applies a preset."
+                ));
+            };
+            let Some(preset) = clipfarm_core::brands::load_brand(&name) else {
+                return Err(anyhow::anyhow!(
+                    "No brand preset `{name}`. Run `clipfarm brand --list`."
+                ));
+            };
+            let Some(selector) = project else {
+                return Err(anyhow::anyhow!("Give a project to apply the preset to."));
+            };
+            let mut project = project::load_project(&selector)?;
+            for clip in &mut project.clips {
+                preset.apply(&mut clip.settings);
+            }
+            project.settings.brand = Some(preset.name.clone());
+            project::save_project(&mut project)?;
+            println!(
+                "\n  brand {} applied to {} clips.\n",
+                preset.name,
+                project.clips.len()
+            );
+            Ok(())
+        }
+        Command::Publish {
+            project: selector,
+            clip,
+            approve,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let project = project::load_project(&selector)?;
+            let index = pipeline::find_clip_index(&project, &clip)?;
+            let target = project.platform;
+            let copy = {
+                let clip = &project.clips[index];
+                clipfarm_core::share::compose(target, &clip.title, &clip.caption, &clip.hashtags)
+            };
+            let enabled = project.settings.publish_enabled;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "platform": target.slug(),
+                        "enabled": enabled,
+                        "approved": approve,
+                        "title": copy.title,
+                        "caption": copy.caption,
+                        "hashtags": copy.hashtags,
+                        "copy": copy.text(),
+                    }))?
+                );
+                return Ok(());
+            }
+            println!(
+                "\n  {} · publish {}",
+                target.label(),
+                if enabled { "enabled" } else { "OFF by default" }
+            );
+            println!("  title:       {}", copy.title);
+            println!("  caption:     {}", copy.caption);
+            println!("  hashtags:    {}", copy.hashtag_line());
+            if !enabled {
+                println!("\n  Publishing is off for this project. Nothing was posted.\n  Enable it, review this exact copy, then re-run with --approve.\n");
+                return Ok(());
+            }
+            if !approve {
+                println!("\n  Review the copy above, then re-run with --approve to post.\n");
+                return Ok(());
+            }
+            let _ = &tools;
+            println!("\n  Approved copy accepted. No platform uploader is bundled in this build, so nothing left the machine.\n");
+            Ok(())
+        }
+        Command::Autoclip {
+            input,
+            niche,
+            platform,
+            clips,
+            out,
+            json,
+        } => {
+            let tools = Tools::discover(&config)?;
+            let niche = Niche::parse(&niche)?;
+            let platform = Platform::parse(&platform)?;
+            let mut project = pipeline::create_project(
+                &tools,
+                &input,
+                None,
+                niche,
+                platform,
+                &mut |fraction, message| {
+                    if !json {
+                        progress("ingest", fraction, message)
+                    }
+                },
+            )?;
+            let options = clipfarm_core::analyze::AnalyzeOptions {
+                target_clips: clips,
+                ..Default::default()
+            };
+            let report =
+                pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
+                    if !json {
+                        progress("analyze", fraction, message)
+                    }
+                })?;
+            let default_out_dir = project::export_dir(&project);
+            let out_dir = out
+                .as_deref()
+                .map(std::path::Path::new)
+                .unwrap_or(&default_out_dir);
+            let indices: Vec<usize> = (0..project.clips.len()).collect();
+            let batch = if indices.is_empty() {
+                clipfarm_core::export::BatchReport::default()
+            } else {
+                clipfarm_core::export_batch_in(
+                    &tools,
+                    &mut project,
+                    &indices,
+                    ExportKind::Rendered,
+                    QualityArg::Balanced.into(),
+                    Some(out_dir),
+                    &mut |fraction, message| {
+                        if !json {
+                            progress("export", fraction, message)
+                        }
+                    },
+                )?
+            };
+            let mut clip_reports: Vec<serde_json::Value> = Vec::new();
+            for (index, outcome) in batch.outcomes.iter().enumerate() {
+                let clip = &project.clips[indices[index]];
+                let (loudness, peak) = clipfarm_core::qa::measure_loudness(&tools, &outcome.path)
+                    .map(|(lufs, tp)| (Some(lufs), Some(tp)))
+                    .unwrap_or((None, None));
+                let frame = project.source.as_ref().and_then(|source| {
+                    let at = clip.start + (clip.duration() * 0.25).min(2.5);
+                    clipfarm_core::qa::measure_frame_mean(&tools, &source.path, at)
+                });
+                let qa = clipfarm_core::qa::check_clip(&project, clip, loudness, peak, frame, 1);
+                clip_reports.push(serde_json::json!({
+                    "index": indices[index] + 1,
+                    "file": outcome.path,
+                    "preset": outcome.preset,
+                    "bytes": outcome.bytes,
+                    "duration": outcome.duration,
+                    "qa": qa,
+                }));
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "project": project.id,
+                        "name": project.name,
+                        "source_duration": project.media.as_ref().map(|m| m.duration),
+                        "clips_planned": report.clips,
+                        "transcribed": report.transcribed,
+                        "stage_durations_ms": report.stage_durations_ms,
+                        "model": project.model_record,
+                        "exported": batch.exported(),
+                        "failed": batch.failed(),
+                        "cancelled": batch.cancelled,
+                        "clips": clip_reports,
+                    }))?
+                );
+            } else {
+                println!(
+                    "\n  autoclip · {} clips planned · {} exported · {} failed\n",
+                    report.clips,
+                    batch.exported(),
+                    batch.failed()
+                );
+                for entry in &clip_reports {
+                    println!("  {entry}");
+                }
+            }
             Ok(())
         }
         Command::ExportAll {
@@ -584,7 +1078,11 @@ fn run() -> Result<()> {
                 kind,
                 quality.into(),
                 out_dir,
-                &mut |fraction, message| progress("export", fraction, message),
+                &mut |fraction, message| {
+                    if !json {
+                        progress("export", fraction, message)
+                    }
+                },
             )?;
             if json {
                 let outcomes: Vec<serde_json::Value> = report
@@ -695,7 +1193,10 @@ fn run() -> Result<()> {
             println!("  Run `clipfarm doctor` to confirm the resolver sees it.");
             Ok(())
         }
-        Command::Prune { dry_run } => prune(dry_run),
+        Command::Prune {
+            dry_run,
+            older_than_days,
+        } => prune(dry_run, older_than_days),
         Command::ViewReset => view_reset(),
         Command::Commands { json } => commands(json),
         Command::Open { project, screen } => open_app(project, screen.map(RoomArg::slug)),
@@ -736,52 +1237,65 @@ fn open_app(project: Option<String>, screen: Option<&'static str>) -> Result<()>
     Ok(())
 }
 
-/// Delete previews and temporary whisper work files. Projects, downloaded media
-/// and exports are left alone; `--dry-run` only reports.
-fn prune(dry_run: bool) -> Result<()> {
+/// Delete generated previews and UUID-named work files. Projects, downloaded media
+/// and exports are left alone; `--dry-run` reports without deleting anything.
+fn prune(dry_run: bool, older_than_days: Option<u64>) -> Result<()> {
+    let cutoff = older_than_days.map(cutoff_from_days);
+    let previews = project::preview_files_before(cutoff);
+    let work_dirs = temp_work_dirs_before(cutoff);
     if dry_run {
-        let previews = data_dir().join("previews");
-        let mut bytes = 0u64;
-        if let Ok(entries) = std::fs::read_dir(&previews) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    bytes += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-                    println!("  · would remove {}", path.display());
-                }
-            }
+        let mut bytes = previews.iter().map(|(_, size)| *size).sum::<u64>();
+        for path in &work_dirs {
+            bytes += directory_bytes(path);
         }
-        for path in temp_work_dirs() {
-            bytes += directory_bytes(&path);
+        for (path, _) in &previews {
             println!("  · would remove {}", path.display());
         }
+        for path in &work_dirs {
+            println!("  · would remove {}", path.display());
+        }
+        let age = older_than_days
+            .map(|days| format!("older than {days} day(s)"))
+            .unwrap_or_else(|| "all eligible".into());
         println!(
-            "\n  {} to reclaim from previews and work files. Nothing was deleted.\n",
+            "\n  {} to reclaim from {age} previews and work files. Nothing was deleted.\n",
             human_bytes(bytes)
         );
-        println!("  Run `clipfarm prune` to delete them.");
+        let command = older_than_days
+            .map(|days| format!("clipfarm prune --older-than-days {days}"))
+            .unwrap_or_else(|| "clipfarm prune".into());
+        println!("  Run `{command}` to delete them.");
         return Ok(());
     }
 
-    let (removed, mut freed) = project::prune_previews()?;
-    let mut removed = removed;
-    for path in temp_work_dirs() {
-        freed += directory_bytes(&path);
+    let (mut removed, mut freed) = project::prune_previews_before(cutoff)?;
+    for path in work_dirs {
+        let size = directory_bytes(&path);
         if std::fs::remove_dir_all(&path).is_ok() {
             removed += 1;
+            freed += size;
         }
     }
     println!(
-        "\n  {} file(s) pruned, {} reclaimed.\n",
+        "\n  {} generated item(s) pruned, {} reclaimed.\n",
         removed,
         human_bytes(freed)
     );
     Ok(())
 }
 
-/// Temporary whisper work folders are named `clipfarm-<uuid>`; nothing else in the
-/// temp directory belongs to clipfarm.
-fn temp_work_dirs() -> Vec<std::path::PathBuf> {
+fn cutoff_from_days(days: u64) -> SystemTime {
+    SystemTime::now()
+        .checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn is_temp_work_dir_name(name: &str) -> bool {
+    name.strip_prefix("clipfarm-")
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
+fn temp_work_dirs_before(cutoff: Option<SystemTime>) -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
         for entry in entries.flatten() {
@@ -790,8 +1304,17 @@ fn temp_work_dirs() -> Vec<std::path::PathBuf> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
-            if name.starts_with("clipfarm-") && path.is_dir() {
-                dirs.push(path);
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_temp_work_dir_name(name) && metadata.is_dir() {
+                let old_enough = match cutoff {
+                    Some(cutoff) => metadata.modified().is_ok_and(|modified| modified <= cutoff),
+                    None => true,
+                };
+                if old_enough {
+                    dirs.push(path);
+                }
             }
         }
     }
@@ -805,10 +1328,13 @@ fn directory_bytes(path: &std::path::Path) -> u64 {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
             total += directory_bytes(&path);
         } else {
-            total += std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            total += metadata.len();
         }
     }
     total
@@ -836,6 +1362,7 @@ fn analyze_project(
         target_clips: clips.clamp(1, 40),
         max_seconds: max_seconds.clamp(4.0, MAX_CLIP_SECONDS),
         min_seconds: 10.0,
+        clips_per_hour: 5,
     };
     let report = pipeline::analyze(tools, project, &options, &mut |fraction, message| {
         progress("analyze", fraction, message)
@@ -1003,6 +1530,16 @@ fn repair(config: &AppConfig) -> Result<()> {
             found.push(hit);
         }
     }
+    // A damaged project file is reported on every start; repair is where it gets
+    // moved aside, so the shelf stops warning about it without losing the file.
+    match project::quarantine_unreadable() {
+        Ok(0) => {}
+        Ok(moved) => println!(
+            "\n  Moved {moved} unreadable project file(s) into {}.\n",
+            data_dir().join("quarantine").display()
+        ),
+        Err(error) => println!("\n  Could not quarantine damaged projects: {error:#}\n"),
+    }
     if found.is_empty() {
         println!(
             "\n  Nothing to copy yet. Install the tools (or reinstall clipfarm), \
@@ -1077,6 +1614,61 @@ fn print_clips_filtered(
 }
 
 /// Totals for a harvest: statuses, exports, caption coverage and bytes.
+/// `clipfarm edl` — the cut list, as a file a person can hand to an editor.
+///
+/// The style deck is read from the four built-ins by name, or from a JSON file
+/// saved as a custom profile. Nothing is guessed: an unknown name prints the
+/// four names it knows and stops.
+fn write_edl(
+    selector: &str,
+    style: &str,
+    out: Option<PathBuf>,
+    print: bool,
+    fps: f64,
+) -> Result<()> {
+    use clipfarm_core::style_profile::{builtin_profile_named, builtin_profiles, StyleProfile};
+    let project = project::load_project(selector)?;
+    let profile = if let Some(profile) = builtin_profile_named(style) {
+        profile
+    } else {
+        let path = PathBuf::from(style);
+        if path.is_file() {
+            let text = std::fs::read_to_string(&path)?;
+            serde_json::from_str::<StyleProfile>(&text)?
+        } else {
+            let names: Vec<String> = builtin_profiles()
+                .into_iter()
+                .map(|deck| deck.name)
+                .collect();
+            anyhow::bail!(
+                "No style deck called `{style}`. Built in: {}. Or give a path to a profile JSON.",
+                names.join(", ")
+            );
+        }
+    };
+
+    let text = clipfarm_core::edl(&project.clips, &profile, &project.name, fps);
+    if print {
+        print!("{text}");
+        return Ok(());
+    }
+    let target = match out {
+        Some(path) => path,
+        None => project::project_path(project.id)
+            .parent()
+            .map(|dir| dir.join(format!("{}-cutlist.edl", project.name.replace(' ', "-"))))
+            .unwrap_or_else(|| PathBuf::from("cutlist.edl")),
+    };
+    std::fs::write(&target, &text)?;
+    println!(
+        "Edit list: {} clip(s), deck `{}`, {}",
+        project.clips.len(),
+        profile.name,
+        target.display()
+    );
+    Ok(())
+}
+
 fn stats(selector: &str, json: bool, trend: bool) -> Result<()> {
     let project = project::load_project(selector)?;
     let clips = project.clips.len();
@@ -1282,6 +1874,270 @@ fn tags(selector: &str, json: bool, apply: Option<String>) -> Result<()> {
     Ok(())
 }
 
+/// The copy travels beside the export: `clip-01.mp4` gains `clip-01.txt`.
+fn sidecar_path(export: &std::path::Path) -> std::path::PathBuf {
+    export.with_extension("txt")
+}
+
+/// Everything `share` needs beyond the project selector, as one struct so the
+/// function keeps a normal signature.
+struct ShareOptions {
+    platform: Option<String>,
+    clip: Option<String>,
+    json: bool,
+    write: bool,
+    only_exported: bool,
+    dry_run: bool,
+    force: bool,
+}
+
+/// The copy to paste with a clip: title, caption and hashtags, trimmed to one
+/// platform's limits. Nothing is uploaded; this is a sheet to review and copy.
+fn share(selector: &str, options: ShareOptions) -> Result<()> {
+    let ShareOptions {
+        platform,
+        clip: only,
+        json,
+        write,
+        only_exported,
+        dry_run,
+        force,
+    } = options;
+    let project = project::load_project(selector)?;
+    let platform = match platform {
+        Some(value) => Platform::parse(&value)?,
+        None => project.platform,
+    };
+    let indices: Vec<usize> = match only {
+        Some(value) => vec![pipeline::find_clip_index(&project, &value)?],
+        None => (0..project.clips.len()).collect(),
+    };
+    let indices: Vec<usize> = if only_exported {
+        indices
+            .into_iter()
+            .filter(|index| !project.clips[*index].exports.is_empty())
+            .collect()
+    } else {
+        indices
+    };
+    if indices.is_empty() {
+        println!("\n  This harvest has no clips yet. Run `clipfarm analyze` first.\n");
+        return Ok(());
+    }
+    let copies: Vec<(usize, clipfarm_core::share::PostCopy)> = indices
+        .iter()
+        .map(|index| {
+            let clip = &project.clips[*index];
+            let copy =
+                clipfarm_core::share::compose(platform, &clip.title, &clip.caption, &clip.hashtags);
+            (*index, copy)
+        })
+        .collect();
+
+    // Sidecar status per export, also printed as JSON when requested. A sidecar
+    // whose saved text already matches is left alone; one that differs is a
+    // conflict and needs --force, so a hand-edited sidecar cannot be clobbered
+    // by accident.
+    let mut statuses: Vec<(usize, String, &'static str)> = Vec::new();
+    if write {
+        for (index, copy) in &copies {
+            let text = copy.text();
+            for export in &project.clips[*index].exports {
+                let sidecar = sidecar_path(&export.path);
+                let existing = std::fs::read_to_string(&sidecar).ok();
+                let status = if dry_run {
+                    match existing {
+                        Some(saved) if saved == text => "would-skip",
+                        Some(_) if !force => "would-conflict",
+                        _ => "would-write",
+                    }
+                } else {
+                    match existing {
+                        Some(saved) if saved == text => "current",
+                        Some(_) if !force => "conflict",
+                        _ => match std::fs::write(&sidecar, &text) {
+                            Ok(()) => "written",
+                            Err(_) => "failed",
+                        },
+                    }
+                };
+                statuses.push((*index, sidecar.display().to_string(), status));
+            }
+        }
+    }
+
+    if write && !json {
+        if dry_run {
+            for (_, path, status) in &statuses {
+                println!("  · {status} {path}");
+            }
+            println!(
+                "  {} sidecar .txt file(s) checked. Nothing was written.\n",
+                statuses.len()
+            );
+        } else {
+            let written = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "written")
+                .count();
+            let current = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "current")
+                .count();
+            let conflicts = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "conflict")
+                .count();
+            let failed = statuses
+                .iter()
+                .filter(|(_, _, status)| *status == "failed")
+                .count();
+            if statuses.is_empty() {
+                println!("  No export to write beside yet — render or copy one first.\n");
+            } else if written > 0 {
+                println!("  Wrote {written} sidecar .txt file(s) beside the exports.");
+                if current > 0 || conflicts > 0 || failed > 0 {
+                    println!(
+                        "  {current} already current · {conflicts} conflict(s) left untouched (--force overwrites) · {failed} failed."
+                    );
+                }
+                println!();
+            } else if current > 0 {
+                println!("  {current} sidecar(s) already match the current copy; nothing changed.");
+                if conflicts > 0 || failed > 0 {
+                    println!(
+                        "  {conflicts} conflict(s) left untouched (--force overwrites) · {failed} failed."
+                    );
+                }
+                println!();
+            } else {
+                println!(
+                    "  No sidecar written: {conflicts} conflict(s) left untouched (--force overwrites) · {failed} failed.\n"
+                );
+            }
+        }
+    }
+
+    if json {
+        let rows: Vec<serde_json::Value> = copies
+            .iter()
+            .map(|(index, copy)| {
+                let clip = &project.clips[*index];
+                let mut row = serde_json::json!({
+                    "clip": index + 1,
+                    "id": clip.id.to_string(),
+                    "seconds": clip.duration(),
+                    "platform": copy.platform.slug(),
+                    "title": copy.title,
+                    "caption": copy.caption,
+                    "hashtags": copy.hashtags,
+                    "text": copy.text(),
+                });
+                if write {
+                    let sidecars: Vec<serde_json::Value> = statuses
+                        .iter()
+                        .filter(|(clip_index, _, _)| clip_index == index)
+                        .map(|(_, path, status)| {
+                            serde_json::json!({ "path": path, "status": status })
+                        })
+                        .collect();
+                    row["sidecars"] = serde_json::Value::Array(sidecars);
+                }
+                row
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::Value::Array(rows))?
+        );
+        return Ok(());
+    }
+
+    println!(
+        "\n  {} · post copy for {}\n",
+        project.name,
+        platform.label()
+    );
+    for (index, copy) in &copies {
+        let clip = &project.clips[*index];
+        println!(
+            "  clip {} · {:.1}s · {}",
+            index + 1,
+            clip.duration(),
+            clip.status.label()
+        );
+        println!("    title    {}", copy.title);
+        println!("    caption  {}", copy.caption);
+        println!("    tags     {}", copy.hashtag_line());
+        println!();
+    }
+    println!("  Review, then paste. Nothing was uploaded.\n");
+    Ok(())
+}
+
+/// The opt-in usage events this machine recorded, summarized by kind. Reading
+/// them is local: nothing is uploaded, and the file only exists when the Tuning
+/// switch was on.
+fn observe(json: bool, clear: bool) -> Result<()> {
+    let store = clipfarm_core::observe::Store::new(true)?;
+    if clear {
+        store.clear()?;
+        if json {
+            let payload = serde_json::json!({
+                "cleared": true,
+                "path": store.path().display().to_string(),
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+            return Ok(());
+        }
+        println!(
+            "\n  Local usage data deleted from {}.\n  Observation stays opt-in and off by default.\n",
+            store.path().display()
+        );
+        return Ok(());
+    }
+    let (events, dropped) = store.summarize()?;
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for event in &events {
+        *counts.entry(event.kind.label()).or_default() += 1;
+    }
+    if json {
+        let kinds: Vec<serde_json::Value> = counts
+            .iter()
+            .map(|(kind, count)| serde_json::json!({ "kind": kind, "events": count }))
+            .collect();
+        let payload = serde_json::json!({
+            "total": events.len(),
+            "dropped_lines": dropped,
+            "kinds": kinds,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+    if events.is_empty() && dropped == 0 {
+        println!(
+            "\n  No local usage data has been recorded. It only exists while\n  the Tuning switch is on, and it never leaves this machine.\n"
+        );
+        return Ok(());
+    }
+    println!(
+        "\n  Local usage events · {} recorded · opt-in, never uploaded\n",
+        events.len()
+    );
+    for (kind, count) in &counts {
+        println!("  {:<26} {}", kind, count);
+    }
+    if dropped > 0 {
+        println!(
+            "\n  {} line(s) in the local file could not be read; they were\n  counted and left alone.\n",
+            dropped
+        );
+    } else {
+        println!();
+    }
+    Ok(())
+}
+
 /// One paste-ready report: version, platform, data paths, the preflight table and
 /// its JSON, with no project content in it.
 fn support(config: &AppConfig) -> Result<()> {
@@ -1347,12 +2203,18 @@ fn commands(json: bool) -> Result<()> {
     let rows: Vec<serde_json::Value> = command
         .get_subcommands()
         .map(|sub| {
+            let options: Vec<String> = sub
+                .get_arguments()
+                .filter_map(|argument| argument.get_long().map(String::from))
+                .filter(|name| name != "help" && name != "version")
+                .collect();
             serde_json::json!({
                 "command": sub.get_name(),
                 "about": sub
                     .get_about()
                     .map(|about| about.to_string())
                     .unwrap_or_default(),
+                "options": options,
             })
         })
         .collect();
@@ -1462,9 +2324,9 @@ fn print_clips(project: &Project) {
     );
 }
 
-fn trends(niche: Option<String>, refresh: Option<String>) -> Result<()> {
+fn trends(niche: Option<String>, refresh: Option<String>, timeout: u64) -> Result<()> {
     if let Some(url) = refresh {
-        let count = clipfarm_core::trends::refresh_from_url(&url)?;
+        let count = clipfarm_core::trends::refresh_from_url_with_timeout(&url, timeout)?;
         println!(
             "Saved {count} validated trend profiles to {}",
             data_dir().join("trends.json").display()
@@ -1501,9 +2363,27 @@ fn trends(niche: Option<String>, refresh: Option<String>) -> Result<()> {
                 .join(" ")
         );
         println!("    {}", profile.notes);
+        if let Some(refreshed_at) = profile.refreshed_at.as_ref() {
+            println!(
+                "    Source: {} · refreshed {} UTC",
+                profile.source,
+                refreshed_at.format("%Y-%m-%d %H:%M")
+            );
+        } else {
+            println!("    Source: {}", profile.source);
+        }
+    }
+    // A failed refresh keeps the previous profiles, so say when the feed last
+    // failed instead of letting the list look freshly fetched.
+    if let Some(failure) = clipfarm_core::trends::last_failure() {
+        println!(
+            "\n  Last refresh failed {} UTC: {}",
+            failure.at.format("%Y-%m-%d %H:%M"),
+            failure.message
+        );
     }
     println!(
-        "\n  Refresh from your own HTTPS JSON feed with `clipfarm trends --refresh <URL>`\n  Local override: {}\n",
+        "\n  Refresh from your own HTTPS JSON feed with `clipfarm trends --refresh <URL>`\n  Feed contract: docs/trends-v1.schema.json\n  Local override: {}\n",
         data_dir().join("trends.json").display()
     );
     Ok(())
@@ -1525,7 +2405,17 @@ fn sample_times(duration: f64, samples: usize) -> Result<Vec<f64>> {
         .collect())
 }
 
-fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize) -> Result<()> {
+/// The value at `fraction` of a sorted sample, nearest-rank: one sample reports
+/// itself rather than an interpolation of one point.
+fn percentile(sorted: &[f64], fraction: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = (fraction.clamp(0.0, 1.0) * sorted.len() as f64).ceil() as usize;
+    sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
+}
+
+fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize, json: bool) -> Result<()> {
     let probe_started = Instant::now();
     let media = clipfarm_core::media::probe(tools, input)?;
     let probe_seconds = probe_started.elapsed().as_secs_f64();
@@ -1546,6 +2436,28 @@ fn profile_media(tools: &Tools, input: &std::path::Path, samples: usize) -> Resu
     let cleanup = std::fs::remove_dir_all(&scratch);
     let elapsed = result?;
     cleanup?;
+
+    if json {
+        let mut sorted = elapsed.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let payload = serde_json::json!({
+            "input": input.display().to_string(),
+            "duration": media.duration,
+            "width": media.width,
+            "height": media.height,
+            "fps": media.fps,
+            "probe_seconds": probe_seconds,
+            "seek_p50_seconds": percentile(&sorted, 0.5),
+            "seek_p95_seconds": percentile(&sorted, 0.95),
+            "samples": positions
+                .iter()
+                .zip(elapsed.iter())
+                .map(|(at, seconds)| serde_json::json!({ "at": at, "seconds": seconds }))
+                .collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
 
     println!("\n  Media profile: {}", input.display());
     println!(
@@ -1577,6 +2489,13 @@ fn banner() {
 }
 
 fn progress(stage: &str, fraction: f32, message: &str) {
+    // Progress is narration for a human at a terminal. When stdout is piped —
+    // a script reading `--json`, the acceptance job teeing the report — a
+    // `\r` bar pollutes the JSON and the reader fails to parse it. Keep
+    // stdout clean for machine output; the bar only shows interactively.
+    if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        return;
+    }
     let width = 24;
     let filled = ((fraction.clamp(0.0, 1.0) * width as f32).round() as usize).min(width);
     let bar = format!("{}{}", "█".repeat(filled), "░".repeat(width - filled));
@@ -1608,7 +2527,32 @@ fn truncate(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_tag, aggregate_export_days, normalize_tag, sample_times};
+    use super::{
+        add_tag, aggregate_export_days, is_temp_work_dir_name, normalize_tag, percentile,
+        sample_times, sidecar_path,
+    };
+
+    #[test]
+    fn percentiles_use_nearest_rank() {
+        assert_eq!(percentile(&[], 0.5), 0.0);
+        assert_eq!(percentile(&[5.0], 0.95), 5.0);
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.5), 2.0);
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.95), 4.0);
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 0.0), 1.0);
+    }
+
+    #[test]
+    fn sidecars_sit_beside_their_export() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            sidecar_path(Path::new("/out/clip-01.mp4")),
+            PathBuf::from("/out/clip-01.txt")
+        );
+        assert_eq!(
+            sidecar_path(Path::new("/out/raw/clip-07.mkv")),
+            PathBuf::from("/out/raw/clip-07.txt")
+        );
+    }
 
     #[test]
     fn tag_application_is_idempotent_and_case_insensitive() {
@@ -1631,6 +2575,15 @@ mod tests {
         assert_eq!(sample_times(60.0, 1).unwrap(), [29.875]);
         assert!(sample_times(0.0, 3).is_err());
         assert!(sample_times(60.0, 21).is_err());
+    }
+
+    #[test]
+    fn prune_only_matches_owned_uuid_work_folders() {
+        let id = uuid::Uuid::new_v4();
+        assert!(is_temp_work_dir_name(&format!("clipfarm-{id}")));
+        assert!(!is_temp_work_dir_name("clipfarm-it-1234"));
+        assert!(!is_temp_work_dir_name("clipfarm-profile-1234"));
+        assert!(!is_temp_work_dir_name("other-tool-1234"));
     }
 
     #[test]

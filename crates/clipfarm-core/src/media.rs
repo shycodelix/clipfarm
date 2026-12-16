@@ -130,7 +130,9 @@ pub fn thumbnail(tools: &Tools, input: &Path, at: f64, out: &Path) -> Result<Pat
         .arg(format!("{:.3}", at.max(0.0)))
         .arg("-i")
         .arg(input)
-        .args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4"])
+        // The largest display surface is the 330px inspector, so 480 keeps
+        // HiDPI headroom while halving the pixels the UI thread decodes.
+        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4"])
         .arg(out)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -148,6 +150,15 @@ pub fn thumbnail(tools: &Tools, input: &Path, at: f64, out: &Path) -> Result<Pat
 /// window with the most edge energy (faces, text, motion) and returns the crop
 /// center as a 0..1 fraction. No model download required.
 pub fn focus_center(tools: &Tools, input: &Path, at: f64) -> Result<f64> {
+    Ok(focus_and_frame(tools, input, at)?
+        .map(|(centre, _)| centre)
+        .unwrap_or(0.5))
+}
+
+/// [`focus_center`] plus the decoded gray frame itself, so the reframe
+/// tracker can detect scene cuts between samples without a second decode.
+/// `Ok(None)` means the frame could not be decoded at `at`.
+pub fn focus_and_frame(tools: &Tools, input: &Path, at: f64) -> Result<Option<(f64, Vec<u8>)>> {
     const WIDTH: usize = 96;
     const HEIGHT: usize = 54;
     let output = Command::new(&tools.ffmpeg)
@@ -168,15 +179,21 @@ pub fn focus_center(tools: &Tools, input: &Path, at: f64) -> Result<f64> {
         .stderr(Stdio::null())
         .output()?;
     if !output.status.success() || output.stdout.len() < WIDTH * HEIGHT {
-        return Ok(0.5);
+        return Ok(None);
     }
-    let pixels = &output.stdout[..WIDTH * HEIGHT];
-    let mut column_energy = vec![0f64; WIDTH];
+    let pixels = output.stdout[..WIDTH * HEIGHT].to_vec();
+    Ok(Some((energy_centre(&pixels, WIDTH), pixels)))
+}
+
+/// The energy-window centre of a `WIDTH`-wide grayscale frame: the
+/// horizontal window (sized for a 9:16 crop of a 16:9 source) with the
+/// most edge energy, as a 0..1 fraction clamped away from the edges.
+fn energy_centre(pixels: &[u8], width: usize) -> f64 {
+    let mut column_energy = vec![0f64; width];
     let mut prev_row: &[u8] = &[];
-    let (rows, _rem) = pixels.as_chunks::<WIDTH>();
-    for row in rows {
+    for row in pixels.chunks(width) {
         if !prev_row.is_empty() {
-            for x in 1..WIDTH {
+            for x in 1..width {
                 let dx = (row[x] as f64 - row[x - 1] as f64).abs();
                 let dy = (row[x] as f64 - prev_row[x] as f64).abs();
                 column_energy[x] += dx + dy;
@@ -185,23 +202,23 @@ pub fn focus_center(tools: &Tools, input: &Path, at: f64) -> Result<f64> {
         prev_row = row;
     }
     // Window width for a 9:16 crop of 16:9 source: about 31 of 96 columns.
-    let window = ((WIDTH as f64) * 9.0 / 16.0).round() as usize;
-    let window = window.clamp(1, WIDTH);
+    let window = ((width as f64) * 9.0 / 16.0).round() as usize;
+    let window = window.clamp(1, width);
     let mut best_x = 0usize;
     let mut best = f64::MIN;
     let mut running: f64 = column_energy.iter().take(window).sum();
-    for x in 0..=(WIDTH - window) {
+    for x in 0..=(width - window) {
         if running > best {
             best = running;
             best_x = x;
         }
-        if x + window < WIDTH {
+        if x + window < width {
             running -= column_energy[x];
             running += column_energy[x + window];
         }
     }
-    let center = (best_x as f64 + window as f64 / 2.0) / WIDTH as f64;
-    Ok(center.clamp(0.08, 0.92))
+    let center = (best_x as f64 + window as f64 / 2.0) / width as f64;
+    center.clamp(0.08, 0.92)
 }
 
 /// Run FFmpeg with `-progress pipe:1` and report 0..1 completion.

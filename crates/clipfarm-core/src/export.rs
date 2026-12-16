@@ -45,6 +45,10 @@ pub struct ExportOptions {
     pub kind: ExportKind,
     pub output: PathBuf,
     pub quality: Quality,
+    /// Output aspect for rendered exports; `None` uses the clip's setting.
+    pub aspect: Option<crate::model::Aspect>,
+    /// Run the measured QA gate after rendering and store the verdict.
+    pub qa_gate: bool,
 }
 
 impl ExportOptions {
@@ -53,6 +57,8 @@ impl ExportOptions {
             kind: ExportKind::Raw,
             output: output.into(),
             quality: Quality::High,
+            aspect: None,
+            qa_gate: false,
         }
     }
 
@@ -61,6 +67,8 @@ impl ExportOptions {
             kind: ExportKind::Rendered,
             output: output.into(),
             quality: Quality::Balanced,
+            aspect: None,
+            qa_gate: true,
         }
     }
 }
@@ -223,34 +231,41 @@ fn export_rendered(
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<ExportOutcome> {
     let (encoder, encoder_note) = choose_encoder(tools, options.quality);
-    let (width, height) = if clip.settings.vertical {
-        (1080u32, 1920u32)
-    } else {
-        (media.width.max(2) & !1, media.height.max(2) & !1)
-    };
+    // Zero downscale: the output is the native-resolution crop rect, never a
+    // fixed 1080×1920 upscale/downscale. A 4K source exports 4K pixels.
+    let aspect = options.aspect.unwrap_or_else(|| clip.settings.aspect());
+    let (crop_x, crop_y, crop_w, crop_h) = aspect.crop_rect(
+        media.width.max(2),
+        media.height.max(2),
+        clip.settings.focus_x,
+        0.5,
+    );
+    let (width, height) = (crop_w, crop_h);
+    let source_already_aspect = crop_w == (media.width.max(2) & !1)
+        && crop_h == (media.height.max(2) & !1)
+        && crop_x == 0
+        && crop_y == 0;
 
     let mut filters: Vec<String> = Vec::new();
-    if clip.settings.vertical {
-        if media.width >= media.height {
-            let crop_width = ((media.height as f64 * 9.0 / 16.0).round() as u32).max(2) & !1;
-            let slack = media.width.saturating_sub(crop_width);
-            let focus = clip.settings.focus_x.clamp(0.0, 1.0);
-            let x = ((focus * media.width as f64) - crop_width as f64 / 2.0)
-                .clamp(0.0, slack as f64) as u32
-                & !1;
-            filters.push(format!(
-                "crop={crop_width}:{}:{x}:0",
-                media.height.max(2) & !1
-            ));
+    if !source_already_aspect {
+        // Tracked camera when the clip carries one: the crop x follows the
+        // smoothed subject path (still within a shot, reset at cuts), and
+        // the window keeps the full native height/width — so a talking
+        // head is never cropped at the chin. No track (or an all-centre
+        // fallback track) keeps today's static crop.
+        let max_x = media.width.max(2).saturating_sub(crop_w);
+        let tracked = clip
+            .camera_track
+            .as_ref()
+            .and_then(|track| crate::reframe::tracked_crop_x(track, max_x));
+        match tracked {
+            Some(x_expr) => {
+                filters.push(format!("crop={crop_w}:{crop_h}:'{x_expr}':{crop_y}"));
+            }
+            None => {
+                filters.push(format!("crop={crop_w}:{crop_h}:{crop_x}:{crop_y}"));
+            }
         }
-        filters.push(format!(
-            "scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos"
-        ));
-        filters.push(format!(
-            "pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black"
-        ));
-    } else {
-        filters.push(format!("scale={width}:{height}:flags=lanczos"));
     }
 
     let mut subtitle_file: Option<PathBuf> = None;
@@ -258,19 +273,35 @@ fn export_rendered(
     if clip.settings.captions_enabled && !clip.captions.is_empty() && tools.supports_subtitles() {
         let directory = std::env::temp_dir().join(format!("clipfarm-{}", clip.id));
         std::fs::create_dir_all(&directory)?;
-        let srt = directory.join("captions.srt");
-        std::fs::write(&srt, captions::to_srt(&clip.captions, clip.start))?;
-        filters.push(format!(
-            "subtitles=filename='{}':force_style='{}'",
-            escape_filter_path(&srt),
-            clip.settings.caption_style.force_style()
-        ));
+        // Word-synced pop captions (3–5 words/line, current word lit) when
+        // the clip's words survived; otherwise the stored lines.
+        let words: Vec<_> = clip
+            .captions
+            .iter()
+            .flat_map(|caption| caption.words.iter().cloned())
+            .collect();
+        let lines = if words.is_empty() {
+            clip.captions.clone()
+        } else {
+            captions::pop_lines(&words, 4)
+        };
+        let ass = directory.join("captions.ass");
+        std::fs::write(&ass, captions::to_ass(&lines, clip.start))?;
+        filters.push(format!("subtitles=filename='{}'", escape_filter_path(&ass)));
         subtitle_file = Some(directory);
         burned_captions = true;
     }
 
+    // Loudness: normalise to the platform target with a limiter ceiling so
+    // the master cannot clip, measured honestly by the QA pass afterwards.
+    let loudness_target = clip
+        .settings
+        .loudness_lufs
+        .unwrap_or_else(|| project.platform.loudness_target_lufs());
+    let audio_filter = format!("loudnorm=I={loudness_target}:TP=-1.5:LRA=11");
+
     let filter = filters.join(",");
-    let args = vec![
+    let mut args = vec![
         "-y".to_string(),
         "-ss".to_string(),
         format!("{:.3}", clip.start),
@@ -282,15 +313,19 @@ fn export_rendered(
         "0:v:0".to_string(),
         "-map".to_string(),
         "0:a?".to_string(),
-        "-vf".to_string(),
-        filter,
-        "-c:v".to_string(),
-        encoder.to_string(),
-        "-pix_fmt".to_string(),
-        "yuv420p".to_string(),
     ];
+    if !filter.is_empty() {
+        args.push("-vf".into());
+        args.push(filter);
+    }
+    args.push("-af".into());
+    args.push(audio_filter);
+    args.extend(
+        ["-c:v", encoder.as_str(), "-pix_fmt", "yuv420p"]
+            .into_iter()
+            .map(String::from),
+    );
 
-    let mut args = args;
     match encoder.as_str() {
         "h264_videotoolbox" | "h264_nvenc" | "h264_qsv" | "h264_amf" => {
             args.push("-b:v".into());
@@ -304,18 +339,9 @@ fn export_rendered(
         }
     }
     args.extend(
-        [
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            "-r",
-            "30",
-        ]
-        .into_iter()
-        .map(String::from),
+        ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+            .into_iter()
+            .map(String::from),
     );
     args.push(options.output.display().to_string());
 
@@ -327,8 +353,9 @@ fn export_rendered(
 
     let bytes = std::fs::metadata(&options.output)?.len();
     let preset = format!(
-        "{}-{}p-{}",
-        project.platform.slug(),
+        "{}-{}x{}-{}",
+        aspect.label().replace(':', "x"),
+        width,
         height,
         options.quality.label()
     );
@@ -336,12 +363,17 @@ fn export_rendered(
         "FFmpeg was built without libass, so captions were not burned in. Use the SRT sidecar or install a full FFmpeg build.".to_string()
     } else if burned_captions {
         format!(
-            "{} burned in. {}",
+            "{} burned in, loudness → {:.0} LUFS. {}",
             clip.settings.caption_style.label(),
+            loudness_target,
             human_bytes(bytes)
         )
     } else {
-        human_bytes(bytes)
+        format!(
+            "loudness → {:.0} LUFS. {}",
+            loudness_target,
+            human_bytes(bytes)
+        )
     };
     Ok(ExportOutcome {
         clip_id: clip.id,
@@ -356,7 +388,7 @@ fn export_rendered(
     })
 }
 
-fn choose_encoder(tools: &Tools, quality: Quality) -> (String, String) {
+pub fn choose_encoder(tools: &Tools, quality: Quality) -> (String, String) {
     // Hardware encoders are faster but their rate control is less predictable.
     // Keep libx264 for the "small" preset so file size stays honest.
     if quality != Quality::Small {
@@ -393,6 +425,32 @@ pub fn record_export(clip: &mut Clip, outcome: &ExportOutcome) {
         created_at: chrono::Utc::now(),
     });
     clip.status = crate::model::ClipStatus::Exported;
+}
+
+/// Render one clip, then measure and gate it: loudness, peak and caption
+/// contrast are read back from the rendered file, and the verdict is stored
+/// on the clip. A failed QA is reported, never hidden behind the export.
+pub fn export_with_qa(
+    tools: &Tools,
+    project: &Project,
+    clip: &Clip,
+    options: &ExportOptions,
+    progress: &mut dyn FnMut(f32, &str),
+) -> Result<(ExportOutcome, crate::model::QaReport)> {
+    let outcome = export_clip(tools, project, clip, options, progress)?;
+    let (loudness, peak) = crate::qa::measure_loudness(tools, &outcome.path)
+        .map(|(lufs, tp)| (Some(lufs), Some(tp)))
+        .unwrap_or((None, None));
+    let source_path = project
+        .source
+        .as_ref()
+        .map(|source| source.path.clone())
+        .unwrap_or_else(|| outcome.path.clone());
+    let at = clip.start + (clip.duration() * 0.25).min(2.5);
+    let frame = crate::qa::measure_frame_mean(tools, &source_path, at);
+    let attempts = clip.qa.as_ref().map(|qa| qa.qa_attempts).unwrap_or(0) + 1;
+    let report = crate::qa::check_clip(project, clip, loudness, peak, frame, attempts);
+    Ok((outcome, report))
 }
 
 /// Grab one exact frame, so a cut can be checked without rendering the whole
@@ -505,6 +563,14 @@ pub fn export_indices_in(
     if let Some(dir) = dir {
         std::fs::create_dir_all(dir)?;
     }
+    // As in the resilient batch path, reuse one probe result for every clip.
+    if project.media.is_none() {
+        if let Some(source) = project.source.as_ref() {
+            if let Ok(media) = media::probe(tools, &source.path) {
+                project.media = Some(media);
+            }
+        }
+    }
     let mut outcomes = Vec::new();
     for (position, index) in indices.iter().enumerate() {
         crate::cancel::check()?;
@@ -516,6 +582,8 @@ pub fn export_indices_in(
             kind,
             output,
             quality,
+            aspect: None,
+            qa_gate: kind == ExportKind::Rendered,
         };
         let overall = |fraction: f32| (position as f32 + fraction) / total as f32;
         let mut report = |fraction: f32, message: &str| progress(overall(fraction), message);
@@ -610,6 +678,15 @@ pub fn export_batch_in(
     if let Some(dir) = dir {
         std::fs::create_dir_all(dir)?;
     }
+    // Probe once for the whole batch: without cached media info, every clip in
+    // the batch pays for its own ffprobe.
+    if project.media.is_none() {
+        if let Some(source) = project.source.as_ref() {
+            if let Ok(media) = media::probe(tools, &source.path) {
+                project.media = Some(media);
+            }
+        }
+    }
     let mut report = BatchReport::default();
     for (position, index) in indices.iter().enumerate() {
         if crate::cancel::is_cancelled() {
@@ -631,6 +708,8 @@ pub fn export_batch_in(
             kind,
             output,
             quality,
+            aspect: None,
+            qa_gate: kind == ExportKind::Rendered,
         };
         let mut local = |fraction: f32, message: &str| progress(overall(fraction), message);
         match export_clip(tools, project, &clip, &options, &mut local) {
@@ -652,6 +731,10 @@ pub fn export_batch_in(
             }
         }
         if let Err(error) = crate::project::save_project(project) {
+            // A landed export with a lost bookkeeping entry is a failure the
+            // summary owns, not a line that scrolls away.
+            let reason = format!("exported, but could not save the project: {error}");
+            report.failures.push((*index, reason));
             progress(
                 overall(1.0),
                 &format!("exported, but could not save: {error}"),

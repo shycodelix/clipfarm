@@ -26,6 +26,15 @@ use crate::palette;
 use crate::theme::{self, Palette};
 use clipfarm_core::filter::{ClipFilter, ClipSort};
 
+fn project_qa_loudness(project: &Option<Project>, clip_id: Uuid) -> f64 {
+    project
+        .as_ref()
+        .and_then(|project| project.clips.iter().find(|clip| clip.id == clip_id))
+        .and_then(|clip| clip.qa.as_ref())
+        .and_then(|qa| qa.loudness_lufs)
+        .unwrap_or(f64::NAN)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Farm,
@@ -41,6 +50,16 @@ impl Screen {
             Screen::Clips => "The clips",
             Screen::Trends => "Trend desk",
             Screen::Tuning => "Tuning",
+        }
+    }
+
+    /// The stable name saved in `config.json`, so the room survives a relaunch.
+    fn slug(self) -> &'static str {
+        match self {
+            Screen::Farm => "farm",
+            Screen::Clips => "clips",
+            Screen::Trends => "trends",
+            Screen::Tuning => "tuning",
         }
     }
 }
@@ -68,6 +87,9 @@ enum PaletteCommand {
     RenderAll,
     ExportSelected(ExportKind),
     FrameStrip,
+    CopyPost,
+    WriteSidecar,
+    WriteEdl,
     KeepFiltered,
     RejectFiltered,
     StyleFiltered,
@@ -77,6 +99,9 @@ enum PaletteCommand {
     Redo,
     PrunePreviews,
     RefreshProjects,
+    ClearRecents,
+    /// Toggle one of the seven desk plugins (`/plugins <id>`).
+    TogglePlugin(&'static str),
 }
 
 struct Job {
@@ -87,6 +112,8 @@ struct Job {
     started: Instant,
     /// Preview renders open in the system player and are not recorded as exports.
     preview: bool,
+    /// Resolved model lane for this job, shown in the job bar.
+    model: Option<String>,
 }
 
 #[derive(Clone)]
@@ -105,6 +132,8 @@ enum JobEvent {
         fraction: f32,
         message: String,
     },
+    /// A finished render plus its measured QA verdict.
+    ExportedQa(Box<(ExportOutcome, clipfarm_core::model::QaReport)>),
     Harvest {
         project: Box<Project>,
         warnings: Vec<String>,
@@ -128,6 +157,16 @@ struct Toast {
     good: bool,
     at: Instant,
 }
+
+/// Composed post copy per (clip id, platform slug), with the clip text it was
+/// composed from, so an edit rebuilds it and nothing stale survives.
+type PostCopyCache = HashMap<
+    (Uuid, &'static str),
+    (
+        (String, String, Vec<String>),
+        clipfarm_core::share::PostCopy,
+    ),
+>;
 
 pub struct ClipfarmApp {
     dark: bool,
@@ -163,6 +202,41 @@ pub struct ClipfarmApp {
     toasts: Vec<Toast>,
     warnings: Vec<String>,
     refine_text: String,
+    /// The trend feed URL typed on the desk, kept while moving between screens.
+    trend_url: String,
+    /// A local feed file previewed on the desk; nothing from it is saved.
+    trend_preview_path: String,
+    trend_preview: Option<Result<Vec<trends::TrendProfile>, String>>,
+    /// The saved trend override, read from disk once instead of on every frame;
+    /// cleared when a refresh finishes so the desk reloads what it wrote.
+    trend_override: Option<Result<Option<Vec<trends::TrendProfile>>, String>>,
+    /// When the post copy last landed on the clipboard, so the button can say so
+    /// instead of only the toast.
+    copied_at: Option<Instant>,
+    /// Composed post copy per (clip id, platform slug), rebuilt only when the
+    /// clip's title, caption or hashtags change, so the inspector does not
+    /// re-compose every frame.
+    copy_cache: PostCopyCache,
+    /// The inspector's selected clip, cloned once per (clip id, last project
+    /// save) instead of on every frame. The clone exists because the inspector's
+    /// text fields need `&mut` into `project.clips` while the same frame reads
+    /// the clip; keeping the last one means a frame that only scrolls or draws
+    /// pays for no clone at all. A save bumps `updated_at`, which invalidates it.
+    inspector_clip: Option<std::sync::Arc<Clip>>,
+    inspector_key: Option<(Uuid, chrono::DateTime<chrono::Utc>)>,
+    /// Thumbnail decode workers. Each decodes one batch of
+    /// [`THUMBNAILS_PER_FRAME`] images and hands the pixels back; the UI thread
+    /// only uploads them into a texture.
+    thumb_rx: Vec<Receiver<Vec<(Uuid, egui::ColorImage)>>>,
+    /// The clip cards the clips room actually drew last frame, so decode work
+    /// follows what is on screen, not a guess from the selection index.
+    rendered_thumbs: HashSet<Uuid>,
+    /// Where keyboard focus was before the palette opened, so closing it puts
+    /// the caret back where it was.
+    palette_return_focus: Option<egui::Id>,
+    /// The palette field takes focus once per opening, even when a previous
+    /// query is still filled.
+    palette_focus_requested: bool,
     refine_log: Vec<String>,
     quality: Quality,
     screenshot_path: Option<PathBuf>,
@@ -191,6 +265,9 @@ pub struct ClipfarmApp {
     frame_strips: HashMap<Uuid, Vec<TextureHandle>>,
     frame_preview_due: Option<(Uuid, Instant)>,
     frame_scrub_dragging: bool,
+    /// The palette, reduced-motion and zoom state the egui style was last built
+    /// for, so the whole style is not rebuilt on every frame.
+    applied_theme: Option<(bool, bool, f32)>,
     /// Search, switches and order for the clips room.
     clip_filter: ClipFilter,
     compare_clip: Option<Uuid>,
@@ -201,6 +278,8 @@ pub struct ClipfarmApp {
     /// A title/caption field is focused and its step is already on the stack, so
     /// one typing burst is one undo step rather than one per keystroke.
     typing_undo: bool,
+    /// The seven desk plugins (`/plugins`): on by default, one switch each.
+    plugins: crate::plugins::PluginHost,
 }
 
 impl ClipfarmApp {
@@ -215,9 +294,16 @@ impl ClipfarmApp {
             config.dark.unwrap_or(true)
         };
         let quality = quality_from_preset(&config.export_preset);
+        let palette_recent = config.palette_recent.clone();
+        let start_screen = match config.screen.as_deref() {
+            Some("clips") => Screen::Clips,
+            Some("trends") => Screen::Trends,
+            Some("tuning") => Screen::Tuning,
+            _ => Screen::Farm,
+        };
         let mut app = Self {
             dark,
-            screen: Screen::Farm,
+            screen: start_screen,
             last_screen: Screen::Farm,
             project: None,
             projects: Vec::new(),
@@ -249,18 +335,32 @@ impl ClipfarmApp {
             palette_query: String::new(),
             palette_selected: 0,
             focus_search: false,
-            palette_recent: Vec::new(),
+            palette_recent,
             help_open: false,
             frame_at: HashMap::new(),
             frame_previews: HashMap::new(),
             frame_strips: HashMap::new(),
             frame_preview_due: None,
             frame_scrub_dragging: false,
+            applied_theme: None,
             clip_filter: ClipFilter::default(),
             compare_clip: None,
             trim_drag_undo: false,
             undo: undo::Stack::new(20),
             typing_undo: false,
+            trend_url: String::new(),
+            trend_preview_path: String::new(),
+            trend_preview: None,
+            trend_override: None,
+            copied_at: None,
+            copy_cache: HashMap::new(),
+            inspector_clip: None,
+            inspector_key: None,
+            thumb_rx: Vec::new(),
+            rendered_thumbs: HashSet::new(),
+            palette_return_focus: None,
+            palette_focus_requested: false,
+            plugins: crate::plugins::PluginHost::new(),
         };
         app.refresh_projects();
         let broken = project::unreadable_projects();
@@ -386,6 +486,38 @@ impl ClipfarmApp {
         true
     }
 
+    /// Fetch a user's HTTPS trend feed without freezing the window: the job bar
+    /// and Stop already exist, so the refresh reuses them.
+    fn start_trend_refresh(&mut self) {
+        if self.job.is_some() {
+            return;
+        }
+        let url = self.trend_url.trim().to_string();
+        if !url.to_ascii_lowercase().starts_with("https://") {
+            self.toast("Trend feeds must use HTTPS.", false);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        cancel::reset();
+        self.rx = Some(rx);
+        self.job = Some(Job {
+            label: "Refreshing trends".into(),
+            stage: "trends".into(),
+            message: "fetching your feed".into(),
+            fraction: 0.0,
+            started: Instant::now(),
+            preview: false,
+            model: None,
+        });
+        std::thread::spawn(move || {
+            let event = match clipfarm_core::trends::refresh_from_url(&url) {
+                Ok(count) => JobEvent::Done(format!("Refreshed {count} trend profile(s).")),
+                Err(error) => JobEvent::Failed(format!("{error:#}")),
+            };
+            let _ = tx.send(event);
+        });
+    }
+
     fn start_harvest(&mut self) {
         if !self.input.trim().is_empty() {
             self.enqueue_harvest();
@@ -406,7 +538,7 @@ impl ClipfarmApp {
         } else {
             observe::SourceKind::Remote
         };
-        let _ = self.record_event(observe::Event {
+        self.record_event(observe::Event {
             kind: observe::EventKind::HarvestStarted,
             screen: None,
             source_kind: Some(source_kind),
@@ -431,9 +563,11 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         self.warnings.clear();
         self.thumbnails.clear();
+        self.rendered_thumbs.clear();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<(Project, Vec<String>)> {
                 let tools = Tools::discover(&config)?;
@@ -459,6 +593,7 @@ impl ClipfarmApp {
                     target_clips: request.target_clips,
                     max_seconds: request.max_seconds,
                     min_seconds: 10.0,
+                    clips_per_hour: 5,
                 };
                 let report =
                     pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
@@ -489,7 +624,7 @@ impl ClipfarmApp {
         let Some(mut project) = self.project.clone() else {
             return;
         };
-        let _ = self.record_event(observe::Event {
+        self.record_event(observe::Event {
             kind: observe::EventKind::HarvestStarted,
             screen: None,
             source_kind: None,
@@ -516,6 +651,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<(Project, Vec<String>)> {
@@ -524,6 +660,7 @@ impl ClipfarmApp {
                     target_clips,
                     max_seconds,
                     min_seconds: 10.0,
+                    clips_per_hour: 5,
                 };
                 let report =
                     pipeline::analyze(&tools, &mut project, &options, &mut |fraction, message| {
@@ -571,6 +708,8 @@ impl ClipfarmApp {
             kind: ExportKind::Rendered,
             output,
             quality: Quality::Small,
+            aspect: None,
+            qa_gate: false,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         cancel::reset();
@@ -582,6 +721,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: true,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<ExportOutcome> {
@@ -628,6 +768,8 @@ impl ClipfarmApp {
             kind,
             output,
             quality,
+            aspect: None,
+            qa_gate: kind == ExportKind::Rendered,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         cancel::reset();
@@ -647,26 +789,46 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<ExportOutcome> {
+            let with_qa = options.qa_gate;
+            let result = (|| -> anyhow::Result<Box<JobEvent>> {
                 let tools = Tools::discover(&config)?;
-                clipfarm_core::export_clip(
-                    &tools,
-                    &project_snapshot,
-                    &clip,
-                    &options,
-                    &mut |fraction, message| {
-                        let _ = tx.send(JobEvent::Progress {
-                            stage: "export".into(),
-                            fraction,
-                            message: message.to_string(),
-                        });
-                    },
-                )
+                if with_qa {
+                    let (outcome, report) = clipfarm_core::export::export_with_qa(
+                        &tools,
+                        &project_snapshot,
+                        &clip,
+                        &options,
+                        &mut |fraction, message| {
+                            let _ = tx.send(JobEvent::Progress {
+                                stage: "export".into(),
+                                fraction,
+                                message: message.to_string(),
+                            });
+                        },
+                    )?;
+                    Ok(Box::new(JobEvent::ExportedQa(Box::new((outcome, report)))))
+                } else {
+                    let outcome = clipfarm_core::export_clip(
+                        &tools,
+                        &project_snapshot,
+                        &clip,
+                        &options,
+                        &mut |fraction, message| {
+                            let _ = tx.send(JobEvent::Progress {
+                                stage: "export".into(),
+                                fraction,
+                                message: message.to_string(),
+                            });
+                        },
+                    )?;
+                    Ok(Box::new(JobEvent::Exported(Box::new(outcome))))
+                }
             })();
             let event = match result {
-                Ok(outcome) => JobEvent::Exported(Box::new(outcome)),
+                Ok(event) => *event,
                 Err(error) => JobEvent::Failed(format!("{error:#}")),
             };
             let _ = tx.send(event);
@@ -718,6 +880,7 @@ impl ClipfarmApp {
                     self.screen = Screen::Clips;
                     self.warnings = warnings;
                     self.thumbnails.clear();
+                    self.rendered_thumbs.clear();
                     self.frame_previews.clear();
                     self.frame_strips.clear();
                     self.clip_filter = ClipFilter::default();
@@ -725,7 +888,7 @@ impl ClipfarmApp {
                     self.typing_undo = false;
                     self.refresh_projects();
                     self.toast(format!("{clips} clips from “{name}”. Go be picky."), true);
-                    let _ = self.record_event(observe::Event {
+                    self.record_event(observe::Event {
                         kind: observe::EventKind::HarvestCompleted,
                         screen: None,
                         source_kind: None,
@@ -739,6 +902,38 @@ impl ClipfarmApp {
                         vertical: None,
                         encoder_bucket: None,
                     });
+                    finished = true;
+                }
+                JobEvent::ExportedQa(pair) => {
+                    let (outcome, report) = *pair;
+                    let passed = report.passed;
+                    let failures = report.failures.clone();
+                    if let Some(project) = self.project.as_mut() {
+                        if let Some(clip) = project
+                            .clips
+                            .iter_mut()
+                            .find(|clip| clip.id == outcome.clip_id)
+                        {
+                            clipfarm_core::export::record_export(clip, &outcome);
+                            clip.qa = Some(report);
+                        }
+                        if let Err(error) = project::save_project(project) {
+                            self.toast(format!("Exported, but could not save: {error}"), false);
+                        }
+                    }
+                    self.refresh_projects();
+                    if passed {
+                        self.toast(
+                            format!(
+                                "QA pass · {:.1} LUFS · {} words kept",
+                                project_qa_loudness(&self.project, outcome.clip_id),
+                                outcome.path.display()
+                            ),
+                            true,
+                        );
+                    } else {
+                        self.toast(format!("QA FAIL: {}", failures.join("; ")), false);
+                    }
                     finished = true;
                 }
                 JobEvent::Exported(outcome) => {
@@ -788,7 +983,7 @@ impl ClipfarmApp {
                         ExportKind::Raw => "raw",
                         ExportKind::Rendered => "rendered",
                     };
-                    let _ = self.record_event(observe::Event {
+                    self.record_event(observe::Event {
                         kind: observe::EventKind::ClipExported,
                         screen: None,
                         source_kind: None,
@@ -818,10 +1013,25 @@ impl ClipfarmApp {
                     kind,
                 } => {
                     self.refresh_projects();
+                    // The batch saved the project from the worker thread; reload
+                    // it and keep the selection on the same clip.
+                    let selected_id = self
+                        .project
+                        .as_ref()
+                        .and_then(|project| project.clips.get(self.selected))
+                        .map(|clip| clip.id);
                     if let Some(project) = self.project.as_ref() {
                         let selector = project.id.to_string();
                         if let Ok(reloaded) = project::load_project(&selector) {
                             self.project = Some(reloaded);
+                        }
+                    }
+                    if let Some(id) = selected_id {
+                        let index = self.project.as_ref().and_then(|project| {
+                            project.clips.iter().position(|clip| clip.id == id)
+                        });
+                        if let Some(index) = index {
+                            self.selected = index;
                         }
                     }
                     let label = if kind == ExportKind::Raw {
@@ -866,6 +1076,7 @@ impl ClipfarmApp {
                                     egui::TextureOptions::LINEAR,
                                 );
                                 self.frame_previews.insert(clip_id, texture);
+                                self.prune_preview_caches(clip_id);
                                 if notify {
                                     self.toast(
                                         "Frame grabbed. Check the cut, not the vibes.",
@@ -883,14 +1094,32 @@ impl ClipfarmApp {
                 }
                 JobEvent::Strip(payload) => {
                     let (clip_id, paths) = *payload;
-                    let mut textures = Vec::with_capacity(paths.len());
-                    for path in &paths {
+                    // Reuse the previous strip's textures when the counts match,
+                    // so repeated grabs churn no GPU handles.
+                    let reusable = self
+                        .frame_strips
+                        .get(&clip_id)
+                        .map(|strip| strip.len() == paths.len())
+                        .unwrap_or(false);
+                    let mut textures: Vec<TextureHandle> = Vec::with_capacity(paths.len());
+                    for (index, path) in paths.iter().enumerate() {
                         if let Ok(dynamic) = image::open(path) {
                             let rgba = dynamic.to_rgba8();
                             let size = [rgba.width() as usize, rgba.height() as usize];
                             let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                            if reusable {
+                                if let Some(existing) = self
+                                    .frame_strips
+                                    .get_mut(&clip_id)
+                                    .and_then(|strip| strip.get_mut(index))
+                                {
+                                    existing.set(image, egui::TextureOptions::LINEAR);
+                                    textures.push(existing.clone());
+                                    continue;
+                                }
+                            }
                             let texture = ctx.load_texture(
-                                format!("strip-{clip_id}-{}", textures.len()),
+                                format!("strip-{clip_id}-{index}"),
                                 image,
                                 egui::TextureOptions::LINEAR,
                             );
@@ -901,6 +1130,7 @@ impl ClipfarmApp {
                         self.toast("Could not read the frame strip.", false);
                     } else {
                         self.frame_strips.insert(clip_id, textures);
+                        self.prune_preview_caches(clip_id);
                         self.toast(
                             format!("{} frames grabbed. Pick the better in-point.", paths.len()),
                             true,
@@ -909,6 +1139,29 @@ impl ClipfarmApp {
                     finished = true;
                 }
                 JobEvent::Done(message) => {
+                    let was_trends = self
+                        .job
+                        .as_ref()
+                        .map(|job| job.label == "Refreshing trends")
+                        .unwrap_or(false);
+                    if was_trends {
+                        // The feed on disk just changed; read it on the next draw.
+                        self.trend_override = None;
+                        self.record_event(observe::Event {
+                            kind: observe::EventKind::TrendRefreshed,
+                            screen: Some(observe::Screen::Trends),
+                            source_kind: None,
+                            clip_count_bucket: None,
+                            whisper_used: None,
+                            llm_enabled: None,
+                            failure_category: None,
+                            refine_shape: None,
+                            export_kind: None,
+                            caption_on: None,
+                            vertical: None,
+                            encoder_bucket: None,
+                        });
+                    }
                     self.recheck();
                     self.toast(message, true);
                     finished = true;
@@ -918,7 +1171,19 @@ impl ClipfarmApp {
                         // A stop the user asked for is not a failure to report,
                         // and it stops the rest of the queue with it.
                         self.harvest_queue.clear();
-                        self.toast("Stopped.", false);
+                        let was_trends = self
+                            .job
+                            .as_ref()
+                            .map(|job| job.label == "Refreshing trends")
+                            .unwrap_or(false);
+                        self.toast(
+                            if was_trends {
+                                "Trend refresh stopped; the saved feed is unchanged."
+                            } else {
+                                "Stopped."
+                            },
+                            false,
+                        );
                         finished = true;
                         continue;
                     }
@@ -929,7 +1194,30 @@ impl ClipfarmApp {
                         .unwrap_or(false);
                     let category = observe::FailureCategory::from_error_text(&error);
                     self.toast(error, false);
-                    let _ = self.record_event(observe::Event {
+                    let was_trends = self
+                        .job
+                        .as_ref()
+                        .map(|job| job.label == "Refreshing trends")
+                        .unwrap_or(false);
+                    if was_trends {
+                        // The feed on disk just changed; read it on the next draw.
+                        self.trend_override = None;
+                        self.record_event(observe::Event {
+                            kind: observe::EventKind::TrendRefreshFailed,
+                            screen: Some(observe::Screen::Trends),
+                            source_kind: None,
+                            clip_count_bucket: None,
+                            whisper_used: None,
+                            llm_enabled: None,
+                            failure_category: Some(category),
+                            refine_shape: None,
+                            export_kind: None,
+                            caption_on: None,
+                            vertical: None,
+                            encoder_bucket: None,
+                        });
+                    }
+                    self.record_event(observe::Event {
                         kind: observe::EventKind::HarvestFailed,
                         screen: None,
                         source_kind: None,
@@ -959,7 +1247,7 @@ impl ClipfarmApp {
             ctx.request_repaint_after(Duration::from_millis(90));
         }
         self.toasts
-            .retain(|toast| toast.at.elapsed() <= Duration::from_secs(9));
+            .retain(|toast| toast.at.elapsed() <= Duration::from_secs(TOAST_LIFETIME_SECS));
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
@@ -971,6 +1259,7 @@ impl ClipfarmApp {
                 self.project = Some(project);
                 self.selected = 0;
                 self.thumbnails.clear();
+                self.rendered_thumbs.clear();
                 self.frame_previews.clear();
                 self.frame_strips.clear();
                 self.frame_preview_due = None;
@@ -980,6 +1269,8 @@ impl ClipfarmApp {
                 self.load_filter(id);
                 self.undo.clear();
                 self.typing_undo = false;
+                self.copied_at = None;
+                self.copy_cache.clear();
                 self.screen = Screen::Clips;
             }
             Err(error) => self.toast(format!("{error:#}"), false),
@@ -989,6 +1280,7 @@ impl ClipfarmApp {
     fn select_clip(&mut self, index: usize) {
         if self.selected != index {
             self.selected = index;
+            self.copied_at = None;
             self.frame_previews.clear();
             self.frame_strips.clear();
             self.frame_preview_due = None;
@@ -1002,6 +1294,13 @@ impl ClipfarmApp {
             {
                 self.compare_clip = None;
             }
+            // Keep the copy cache for the clip now shown; drop the rest.
+            let keep = self
+                .project
+                .as_ref()
+                .and_then(|project| project.clips.get(index))
+                .map(|clip| clip.id);
+            self.copy_cache.retain(|(id, _), _| Some(*id) == keep);
         }
     }
 
@@ -1016,28 +1315,104 @@ impl ClipfarmApp {
         let Some(project) = self.project.as_ref() else {
             return;
         };
-        let start = self.selected.saturating_sub(64);
-        let end = start.saturating_add(128).min(project.clips.len());
-        let keep: HashSet<Uuid> = project.clips[start..end]
+        let start = self.selected.saturating_sub(THUMBNAIL_HALF_WINDOW);
+        let end = start
+            .saturating_add(THUMBNAIL_HALF_WINDOW * 2)
+            .min(project.clips.len());
+        // The keep set is the union of the selection window and whatever the
+        // grid drew last frame, so a filter change does not thrash textures.
+        let mut keep: HashSet<Uuid> = project.clips[start..end]
             .iter()
             .map(|clip| clip.id)
             .collect();
+        keep.extend(self.rendered_thumbs.iter().copied());
         self.thumbnails.retain(|id, _| keep.contains(id));
-        let pending: Vec<(Uuid, PathBuf)> = project.clips[start..end]
-            .iter()
-            .filter(|clip| !self.thumbnails.contains_key(&clip.id))
-            .filter_map(|clip| clip.thumbnail.clone().map(|path| (clip.id, path)))
+
+        // Full-size PNG decodes never run on the UI thread: a worker decodes a
+        // small batch and hands the pixels back. What is on screen asks first;
+        // with nothing rendered yet, the window around the selection does.
+        let mut pending: Vec<(Uuid, PathBuf, usize)> = if self.rendered_thumbs.is_empty() {
+            project.clips[start..end]
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| !self.thumbnails.contains_key(&clip.id))
+                .filter_map(|(offset, clip)| {
+                    clip.thumbnail.clone().map(|path| (clip.id, path, offset))
+                })
+                .collect()
+        } else {
+            project
+                .clips
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| {
+                    self.rendered_thumbs.contains(&clip.id)
+                        && !self.thumbnails.contains_key(&clip.id)
+                })
+                .filter_map(|(offset, clip)| {
+                    clip.thumbnail.clone().map(|path| (clip.id, path, offset))
+                })
+                .collect()
+        };
+        pending.sort_by_key(|(_, _, offset)| thumbnail_priority(*offset, THUMBNAIL_HALF_WINDOW));
+
+        self.collect_thumbnail_results(ctx, &keep);
+        // While a media job runs, leave the disk to FFmpeg: queued results still
+        // drain, but no new decode batches start.
+        if self.job.is_some() {
+            return;
+        }
+        if pending.is_empty() || self.thumb_rx.len() >= THUMBNAIL_WORKERS {
+            return;
+        }
+        let batch: Vec<(Uuid, PathBuf)> = pending
+            .into_iter()
+            .take(THUMBNAILS_PER_FRAME)
+            .map(|(id, path, _)| (id, path))
             .collect();
-        for (id, path) in pending {
-            let Ok(dynamic) = image::open(&path) else {
-                continue;
-            };
-            let rgba = dynamic.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-            let texture =
-                ctx.load_texture(format!("thumb-{id}"), image, egui::TextureOptions::LINEAR);
-            self.thumbnails.insert(id, texture);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.thumb_rx.push(rx);
+        std::thread::spawn(move || {
+            let mut decoded = Vec::with_capacity(batch.len());
+            for (id, path) in batch {
+                if let Ok(dynamic) = image::open(&path) {
+                    let rgba = dynamic.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                    decoded.push((id, image));
+                }
+            }
+            let _ = tx.send(decoded);
+        });
+        // Without input there is no repaint, so schedule the next batch.
+        ctx.request_repaint_after(Duration::from_millis(REPAINT_SOON_MS));
+    }
+
+    /// Drain finished decode workers and upload their pixels. Results for clips
+    /// that left the window meanwhile are dropped, and a texture that already
+    /// exists is kept instead of being rebuilt.
+    fn collect_thumbnail_results(&mut self, ctx: &Context, keep: &HashSet<Uuid>) {
+        let mut remaining = Vec::new();
+        let mut finished = Vec::new();
+        for rx in self.thumb_rx.drain(..) {
+            match rx.try_recv() {
+                Ok(batch) => finished.push(batch),
+                Err(std::sync::mpsc::TryRecvError::Empty) => remaining.push(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        self.thumb_rx = remaining;
+        for batch in finished {
+            for (id, image) in batch {
+                if keep.contains(&id) && !self.thumbnails.contains_key(&id) {
+                    let texture = ctx.load_texture(
+                        format!("thumb-{id}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.thumbnails.insert(id, texture);
+                }
+            }
         }
     }
 
@@ -1137,7 +1512,7 @@ impl ClipfarmApp {
                 }
             }
         };
-        let _ = self.record_event(observe::Event {
+        self.record_event(observe::Event {
             kind: observe::EventKind::ClipRefined,
             screen: None,
             source_kind: None,
@@ -1167,11 +1542,17 @@ impl ClipfarmApp {
         ui.add_space(22.0);
         theme::kicker(ui, p, "Workspace");
         ui.add_space(4.0);
-        for screen in [Screen::Farm, Screen::Clips, Screen::Trends, Screen::Tuning] {
+        for (number, screen) in [Screen::Farm, Screen::Clips, Screen::Trends, Screen::Tuning]
+            .into_iter()
+            .enumerate()
+        {
             let selected = self.screen == screen;
+            // The room's keyboard number is on the button itself, so switching
+            // rooms is learned by looking rather than only by asking the reader.
+            let text = format!("{} · ⌘{}", screen.label(), number + 1);
             let response = ui.add_sized(
                 [206.0, 34.0],
-                egui::Button::new(RichText::new(screen.label()).size(13.0).color(if selected {
+                egui::Button::new(RichText::new(text).size(13.0).color(if selected {
                     p.ink
                 } else {
                     p.muted
@@ -1179,6 +1560,15 @@ impl ClipfarmApp {
                 .fill(if selected { p.card_alt } else { p.panel })
                 .frame(false),
             );
+            // The label names the room and its keyboard number, so a screen
+            // reader and a new keyboard user learn the switch together.
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("{} · ⌘/Ctrl+{}", screen.label(), number + 1),
+                )
+            });
             if response.clicked() {
                 self.screen = screen;
             }
@@ -1279,6 +1669,61 @@ impl ClipfarmApp {
                 }
             });
         });
+        if let Some(job) = &self.job {
+            ui.horizontal(|ui| {
+                theme::chip(
+                    ui,
+                    p.card_alt,
+                    p.amber,
+                    &format!(
+                        "● {} · {} · running in the background",
+                        job.label, job.stage
+                    ),
+                );
+                if let Some(model) = &job.model {
+                    ui.label(RichText::new(model.clone()).size(10.5).color(p.faint));
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "{:.0}% · {}s",
+                        job.fraction * 100.0,
+                        job.started.elapsed().as_secs()
+                    ))
+                    .size(10.5)
+                    .color(p.muted),
+                );
+            });
+        } else if let Some(project) = &self.project {
+            if let Some(model) = &project.model_record {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "model {} · {} · {} effort",
+                            model.lane, model.model, model.effort
+                        ))
+                        .size(10.5)
+                        .color(p.faint),
+                    );
+                    if !project.stages.is_empty() {
+                        let summary: Vec<String> = project
+                            .stages
+                            .iter()
+                            .map(|stage| {
+                                format!("{} {:.1}s", stage.stage, stage.duration_ms as f64 / 1000.0)
+                            })
+                            .collect();
+                        ui.label(RichText::new(summary.join(" · ")).size(10.5).color(p.faint));
+                    }
+                    if let Some(next) = project.next_stage() {
+                        ui.label(
+                            RichText::new(format!("next: {next}"))
+                                .size(10.5)
+                                .color(p.muted),
+                        );
+                    }
+                });
+            }
+        }
         ui.add_space(10.0);
     }
 
@@ -1485,11 +1930,28 @@ impl ClipfarmApp {
             let mut queue_action = None;
             for (index, request) in self.harvest_queue.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(
+                    let row = ui.label(
                         RichText::new(format!("{}. {}", index + 1, compact(&request.input, 62)))
                             .size(11.0)
                             .color(p.muted),
                     );
+                    // The row already prints its number; the announcement adds
+                    // where in the queue it is and what it will harvest.
+                    row.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Label,
+                            true,
+                            format!(
+                                "queue position {} of {} · {} on {}",
+                                index + 1,
+                                self.harvest_queue.len(),
+                                request.niche.label(),
+                                request.platform.label()
+                            ),
+                        )
+                    });
+                    theme::chip(ui, p.card_alt, p.muted, request.niche.label());
+                    theme::chip(ui, p.card_alt, p.muted, request.platform.label());
                     if ui
                         .add_enabled(index > 0, egui::Button::new("Move up"))
                         .clicked()
@@ -1627,7 +2089,8 @@ impl ClipfarmApp {
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
                 ui.set_width(236.0);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(236.0, 132.0), Sense::hover());
+                let (rect, hover) =
+                    ui.allocate_exact_size(egui::vec2(236.0, 132.0), Sense::hover());
                 if let Some(texture) = self.thumbnails.get(&clip.id) {
                     ui.painter().image(
                         texture.id(),
@@ -1644,6 +2107,13 @@ impl ClipfarmApp {
                         egui::FontId::proportional(11.0),
                         p.faint,
                     );
+                    hover.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            format!("thumbnail for clip {} is loading", index + 1),
+                        )
+                    });
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -1677,7 +2147,29 @@ impl ClipfarmApp {
                 }
             })
             .response;
-        response.interact(Sense::click()).clicked()
+        // One control for a screen reader: the card announces its position, the
+        // selection state and the title instead of three loose labels.
+        let clicked = response.interact(Sense::click());
+        let total = self
+            .project
+            .as_ref()
+            .map(|project| project.clips.len())
+            .unwrap_or(0);
+        let state = if selected { "selected" } else { "not selected" };
+        clicked.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!(
+                    "clip {} of {total}, {}, {}, {}",
+                    index + 1,
+                    state,
+                    clip.status.label(),
+                    compact(&clip.title, 48)
+                ),
+            )
+        });
+        clicked.clicked()
     }
 
     fn screen_clips(&mut self, ui: &mut Ui, p: &Palette) {
@@ -1712,6 +2204,7 @@ impl ClipfarmApp {
         let mut do_strip = false;
         let mut do_inpoint: Option<usize> = None;
         let mut filter_changed = false;
+        let mut do_clear_filter = false;
         let mut do_keep = false;
         let mut do_reject = false;
         let mut do_style = false;
@@ -1720,6 +2213,11 @@ impl ClipfarmApp {
         let mut end_typing = false;
         let mut toggle_captions: Option<bool> = None;
         let mut toggle_vertical: Option<bool> = None;
+        let mut caption_word_edit: Option<(usize, String)> = None;
+        let mut caption_word_hide: Option<usize> = None;
+        let mut aspect_pick: Option<clipfarm_core::model::Aspect> = None;
+        let mut brand_pick: Option<String> = None;
+        let mut publish_toggle: Option<bool> = None;
         let mut do_undo = false;
         let mut do_redo = false;
         let mut do_reanalyze = false;
@@ -1729,10 +2227,12 @@ impl ClipfarmApp {
         let mut trim_update: Option<(f64, f64)> = None;
         let mut trim_drag_active = false;
         let mut dirty = false;
+        let mut copy_post: Option<String> = None;
 
-        let (name, niche, platform, clip_count) = {
+        let (project_id, name, niche, platform, clip_count) = {
             let project = self.project.as_ref().unwrap();
             (
+                project.id,
                 project.name.clone(),
                 project.niche,
                 project.platform,
@@ -1822,6 +2322,15 @@ impl ClipfarmApp {
                 search.request_focus();
                 self.focus_search = false;
             }
+            // Say what the field narrows, so the filter is never only visible as
+            // text a screen-reader user has to hunt for.
+            let narrowing = match self.clip_filter.query.trim() {
+                "" => "search titles, captions and hooks".to_string(),
+                query => format!("search: {query}"),
+            };
+            search.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, &narrowing)
+            });
             // The list filters live; the file is written when focus leaves, so a
             // search is not a disk write per keystroke.
             if search.lost_focus() {
@@ -1893,7 +2402,7 @@ impl ClipfarmApp {
             // Clip grid.
             let grid_width = (ui.available_width() - 352.0).max(480.0);
             ScrollArea::vertical()
-                .id_salt("clip-grid")
+                .id_salt(("clip-grid", project_id))
                 .max_height(ui.available_height() - 8.0)
                 .show(ui, |ui| {
                     ui.set_width(grid_width);
@@ -1912,6 +2421,10 @@ impl ClipfarmApp {
                                 .size(12.0)
                                 .color(p.muted),
                             );
+                            ui.add_space(6.0);
+                            if theme::secondary(ui, p, "Clear the filter").clicked() {
+                                do_clear_filter = true;
+                            }
                         });
                     } else if self.clip_filter.active() {
                         ui.label(
@@ -1921,11 +2434,19 @@ impl ClipfarmApp {
                         );
                     }
                     ui.horizontal_wrapped(|ui| {
-                        let clips = self.project.as_ref().unwrap().clips.clone();
+                        let mut do_select: Option<usize> = None;
+                        let mut rendered: HashSet<Uuid> = HashSet::new();
                         for index in visible {
-                            let Some(clip) = clips.get(index) else {
+                            // The clips are borrowed, not cloned per frame: a
+                            // card is a read, and every mutation is deferred.
+                            let Some(clip) = self
+                                .project
+                                .as_ref()
+                                .and_then(|project| project.clips.get(index))
+                            else {
                                 continue;
                             };
+                            rendered.insert(clip.id);
                             if allow_reorder {
                                 let (zone, payload) =
                                     ui.dnd_drop_zone::<Uuid, _>(egui::Frame::default(), |ui| {
@@ -1945,18 +2466,30 @@ impl ClipfarmApp {
                                         .inner
                                     });
                                 if zone.inner {
-                                    self.select_clip(index);
-                                    self.refine_log.clear();
+                                    do_select = Some(index);
                                 }
                                 if let Some(source) = payload {
                                     if *source != clip.id {
                                         do_reorder = Some((*source, index));
                                     }
                                 }
-                            } else if self.clip_card(ui, p, clip, index, index == self.selected) {
-                                self.select_clip(index);
-                                self.refine_log.clear();
+                            } else {
+                                // A stable id per clip card, so egui's own widget
+                                // ids do not move when the plan order changes.
+                                let clicked = ui
+                                    .push_id(clip.id, |ui| {
+                                        self.clip_card(ui, p, clip, index, index == self.selected)
+                                    })
+                                    .inner;
+                                if clicked {
+                                    do_select = Some(index);
+                                }
                             }
+                        }
+                        self.rendered_thumbs = rendered;
+                        if let Some(index) = do_select {
+                            self.select_clip(index);
+                            self.refine_log.clear();
                         }
                     });
                 });
@@ -1965,21 +2498,44 @@ impl ClipfarmApp {
             // Inspector.
             let inspector_width = 330.0;
             ScrollArea::vertical()
-                .id_salt("inspector")
+                .id_salt(("inspector", project_id))
                 .max_height(ui.available_height() - 8.0)
                 .show(ui, |ui| {
                     ui.set_width(inspector_width);
                     // The scroll area sits inside a horizontal layout; force a
                     // vertical stack or every field lands on one runaway row.
                     ui.vertical(|ui| {
-                        let Some(clip) = self
-                            .project
-                            .as_ref()
-                            .and_then(|project| project.clips.get(self.selected))
-                            .cloned()
-                        else {
+                        // The inspector's clip is a cached clone, keyed by clip
+                        // id and the project's last save: the fields below need
+                        // `&mut` into project.clips, which a borrow of the clip
+                        // cannot survive. Only a save (which bumps updated_at)
+                        // or a different selection can change this clip, so an
+                        // idle frame pays no clone.
+                        let next_key = self.project.as_ref().and_then(|project| {
+                            project
+                                .clips
+                                .get(self.selected)
+                                .map(|clip| (clip.id, project.updated_at))
+                        });
+                        if self.inspector_key != next_key {
+                            self.inspector_clip = self
+                                .project
+                                .as_ref()
+                                .and_then(|project| project.clips.get(self.selected))
+                                .cloned()
+                                .map(std::sync::Arc::new);
+                            self.inspector_key = next_key;
+                        }
+                        let Some(clip) = self.inspector_clip.clone() else {
                             return;
                         };
+                        // One composition per clip and platform, reused across
+                        // frames and shared by the copy button and the palette.
+                        let copy = Self::cached_post_copy(
+                            &mut self.copy_cache,
+                            clip.as_ref(),
+                            platform,
+                        );
                         if allow_reorder {
                             ui.horizontal(|ui| {
                                 if ui
@@ -2007,7 +2563,7 @@ impl ClipfarmApp {
                             .inner_margin(Margin::same(16))
                             .show(ui, |ui| {
                                 ui.set_width(inspector_width - 32.0);
-                                let (preview_rect, _) = ui.allocate_exact_size(
+                                let (preview_rect, preview_hover) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), 110.0),
                                     Sense::hover(),
                                 );
@@ -2030,6 +2586,16 @@ impl ClipfarmApp {
                                         egui::FontId::proportional(11.0),
                                         p.faint,
                                     );
+                                    preview_hover.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            format!(
+                                                "the inspector still for clip {} has not been grabbed yet",
+                                                self.selected + 1
+                                            ),
+                                        )
+                                    });
                                 }
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
@@ -2098,6 +2664,48 @@ impl ClipfarmApp {
                                             .size(11.0)
                                             .color(p.muted),
                                         );
+                                        // The copy that leaves with the export: trimmed to
+                                        // the platform's own budgets, so a paste needs no
+                                        // second edit on the phone. Composed once per clip
+                                        // above and cached.
+                                        let limits = clipfarm_core::share::limits(platform);
+                                        let title_cut = copy.title.chars().count()
+                                            < clip.title.trim().chars().count();
+                                        let caption_cut = copy.caption.chars().count()
+                                            < clip.caption.trim().chars().count();
+                                        let trimmed = title_cut || caption_cut;
+                                        ui.add_space(6.0);
+                                        let copied = self
+                                            .copied_at
+                                            .map(|at| at.elapsed().as_millis() < 1_200)
+                                            .unwrap_or(false);
+                                        ui.horizontal_wrapped(|ui| {
+                                            let button =
+                                                if copied { "Copied ✓" } else { "Copy post" };
+                                            if theme::quiet(ui, p, button).clicked() {
+                                                copy_post = Some(copy.text());
+                                            }
+                                            if trimmed {
+                                                theme::chip(
+                                                    ui,
+                                                    p.card_alt,
+                                                    p.amber,
+                                                    "trimmed to fit",
+                                                );
+                                            }
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} · title {}/{} · caption {}/{}",
+                                                    platform.label(),
+                                                    copy.title.chars().count(),
+                                                    limits.title_chars,
+                                                    copy.caption.chars().count(),
+                                                    limits.caption_chars
+                                                ))
+                                                .size(10.5)
+                                                .color(p.faint),
+                                            );
+                                        });
                                     }
                                 }
                                 ui.collapsing("Compare hooks", |ui| {
@@ -2219,6 +2827,144 @@ impl ClipfarmApp {
                                             .color(p.mint),
                                     );
                                 }
+                                // Caption word editor: click a word's ✎ to fix
+                                // a mis-hearing, ✕ to hide it from the captions.
+                                // Words feed the pop renderer, so the fix lands
+                                // in the burn and the SRT alike.
+                                ui.add_space(10.0);
+                                theme::kicker(ui, p, "Caption words");
+                                let caption_words: Vec<String> = clip
+                                    .captions
+                                    .iter()
+                                    .flat_map(|caption| {
+                                        caption.words.iter().map(|word| word.text.clone())
+                                    })
+                                    .collect();
+                                if caption_words.is_empty() {
+                                    ui.label(
+                                        RichText::new("No word captions on this clip.")
+                                            .size(11.0)
+                                            .color(p.faint),
+                                    );
+                                } else {
+                                    for (word_index, word_text) in caption_words.iter().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(word_text).size(11.5).color(p.muted));
+                                            let mut edited = word_text.clone();
+                                            let response = ui.add(
+                                                egui::TextEdit::singleline(&mut edited)
+                                                    .desired_width(110.0)
+                                                    .hint_text("fix word"),
+                                            );
+                                            if response.lost_focus() && edited != *word_text && !edited.trim().is_empty() {
+                                                caption_word_edit = Some((word_index, edited));
+                                            }
+                                            if ui.button("✕").clicked() {
+                                                caption_word_hide = Some(word_index);
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.add_space(10.0);
+                                theme::kicker(ui, p, "Aspect");
+                                let current_aspect = clip.settings.aspect();
+                                ui.horizontal_wrapped(|ui| {
+                                    for aspect in clipfarm_core::model::Aspect::ALL {
+                                        let selected = aspect == current_aspect;
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(aspect.label()).size(11.5).color(
+                                                        if selected { p.accent_ink } else { p.muted },
+                                                    ),
+                                                )
+                                                .fill(if selected { p.accent } else { p.card_alt }),
+                                            )
+                                            .clicked()
+                                            && !selected
+                                        {
+                                            aspect_pick = Some(aspect);
+                                        }
+                                    }
+                                });
+                                let brands = clipfarm_core::brands::list_brands();
+                                if !brands.is_empty() {
+                                    ui.add_space(8.0);
+                                    theme::kicker(ui, p, "Brand preset");
+                                    ui.horizontal_wrapped(|ui| {
+                                        for brand in &brands {
+                                            if theme::quiet(ui, p, &brand.name).clicked() {
+                                                brand_pick = Some(brand.name.clone());
+                                            }
+                                        }
+                                    });
+                                }
+                                if let Some(model) = &clip.model {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "picked by {} · {} · {} effort",
+                                            model.lane, model.model, model.effort
+                                        ))
+                                        .size(10.5)
+                                        .color(p.faint),
+                                    );
+                                }
+                                if let Some(reason) = &clip.reframe_reason {
+                                    ui.label(
+                                        RichText::new(format!("reframe: {reason}"))
+                                            .size(10.5)
+                                            .color(p.faint),
+                                    );
+                                }
+                                if let Some(qa) = &clip.qa {
+                                    ui.add_space(6.0);
+                                    let (lufs, peak, contrast) = (
+                                        qa.loudness_lufs.unwrap_or(f64::NAN),
+                                        qa.peak_dbfs.unwrap_or(f64::NAN),
+                                        qa.caption_contrast.unwrap_or(f64::NAN),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "QA {} · {lufs:.1} LUFS · peak {peak:.1} dBFS · contrast {contrast:.1}:1 · words {}/{}",
+                                            if qa.passed { "PASS" } else { "FAIL" },
+                                            qa.words_kept,
+                                            qa.words_expected,
+                                        ))
+                                        .size(11.0)
+                                        .color(if qa.passed { p.mint } else { p.amber }),
+                                    );
+                                    for failure in &qa.failures {
+                                        ui.label(
+                                            RichText::new(format!("✗ {failure}"))
+                                                .size(10.5)
+                                                .color(p.amber),
+                                        );
+                                    }
+                                }
+                                ui.add_space(10.0);
+                                theme::kicker(ui, p, "Publish (off by default)");
+                                let mut publish_on = self
+                                    .project
+                                    .as_ref()
+                                    .map(|project| project.settings.publish_enabled)
+                                    .unwrap_or(false);
+                                if ui
+                                    .checkbox(
+                                        &mut publish_on,
+                                        RichText::new("allow publishing after approval").size(12.0),
+                                    )
+                                    .changed()
+                                {
+                                    publish_toggle = Some(publish_on);
+                                }
+                                ui.label(
+                                    RichText::new(
+                                        "Exact title, caption and hashtags are shown for approval first; nothing posts from here without it.",
+                                    )
+                                    .size(10.5)
+                                    .color(p.faint),
+                                );
                                 ui.add_space(12.0);
                                 ui.separator();
                                 ui.add_space(8.0);
@@ -2246,6 +2992,17 @@ impl ClipfarmApp {
                                         .text("In")
                                         .suffix("s"),
                                 );
+                                // The value is only half of it: a screen reader
+                                // needs the bounds the arrow keys may cross.
+                                in_response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Slider,
+                                        true,
+                                        format!(
+                                            "In point · {in_min:.1}–{in_max:.1}s, now {in_point:.1}s"
+                                        ),
+                                    )
+                                });
                                 let mut out_point = clip.end;
                                 let out_min = in_point + 2.0;
                                 let out_max =
@@ -2255,6 +3012,15 @@ impl ClipfarmApp {
                                         .text("Out")
                                         .suffix("s"),
                                 );
+                                out_response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Slider,
+                                        true,
+                                        format!(
+                                            "Out point · {out_min:.1}–{out_max:.1}s, now {out_point:.1}s"
+                                        ),
+                                    )
+                                });
                                 if in_response.changed() || out_response.changed() {
                                     trim_update = Some((in_point, out_point));
                                 }
@@ -2266,24 +3032,61 @@ impl ClipfarmApp {
                                 let frame_response = ui
                                     .horizontal(|ui| {
                                         ui.label(RichText::new("Frame").size(10.5).color(p.faint));
-                                        ui.add(
+                                        let slider = ui.add(
                                             egui::Slider::new(frame_at, 0.0..=frame_end)
                                                 .suffix("s")
                                                 .show_value(true),
-                                        )
+                                        );
+                                        slider.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::WidgetType::Slider,
+                                                true,
+                                                format!(
+                                                    "Frame · 0.0–{frame_end:.1}s, now {:.1}s",
+                                                    *frame_at
+                                                ),
+                                            )
+                                        });
+                                        slider
                                     })
                                     .inner;
                                 self.frame_scrub_dragging = frame_response.dragged();
                                 if frame_response.changed() {
                                     self.frame_preview_due = Some((
                                         clip.id,
-                                        Instant::now() + Duration::from_millis(180),
+                                        Instant::now() + Duration::from_millis(SCRUB_SETTLE_MS),
                                     ));
                                 }
-                                if theme::quiet(ui, p, "Grab this exact frame").clicked() {
+                                // Say when the still is being fetched instead of
+                                // showing the old frame as if it were current.
+                                if self
+                                    .job
+                                    .as_ref()
+                                    .map(|job| job.label == "Scrub preview")
+                                    .unwrap_or(false)
+                                {
+                                    theme::chip(ui, p.card_alt, p.amber, "updating the frame…");
+                                }
+                                let grab_frame = theme::quiet(ui, p, "Grab this exact frame");
+                                grab_frame.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        "Grab this exact frame · one PNG still",
+                                    )
+                                });
+                                if grab_frame.clicked() {
                                     do_frame = true;
                                 }
-                                if theme::quiet(ui, p, "Grab a strip").clicked() {
+                                let grab_strip = theme::quiet(ui, p, "Grab a strip");
+                                grab_strip.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        "Grab a strip · four frames to pick a cut",
+                                    )
+                                });
+                                if grab_strip.clicked() {
                                     do_strip = true;
                                 }
                                 if let Some(strip) = self.frame_strips.get(&clip.id) {
@@ -2298,6 +3101,20 @@ impl ClipfarmApp {
                                                 egui::vec2(78.0, 46.0),
                                                 Sense::click(),
                                             );
+                                            // One accessible control per frame,
+                                            // announcing where it points.
+                                            let seconds = frame as f64
+                                                * clipfarm_core::export::STRIP_STEP_SECONDS;
+                                            response.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::WidgetType::Button,
+                                                    true,
+                                                    format!(
+                                                        "strip frame {frame} of “{}” at {seconds:.1}s from the in-point",
+                                                        clip.title
+                                                    ),
+                                                )
+                                            });
                                             ui.painter().image(
                                                 texture.id(),
                                                 rect,
@@ -2333,21 +3150,40 @@ impl ClipfarmApp {
                                     do_preview = true;
                                 }
                                 ui.horizontal(|ui| {
-                                    if theme::secondary(ui, p, "Raw (trim only)").clicked() {
+                                    // Say what each button writes, not only that
+                                    // it writes: a stream copy, or a render at
+                                    // the quality picked below.
+                                    let raw = theme::secondary(ui, p, "Raw (trim only)");
+                                    raw.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            "Raw (trim only) · stream copy",
+                                        )
+                                    });
+                                    if raw.clicked() {
                                         do_export = Some(ExportKind::Raw);
                                     }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Render 9:16")
-                                                    .strong()
-                                                    .color(p.accent_ink),
-                                            )
-                                            .fill(p.accent)
-                                            .min_size(egui::vec2(0.0, 32.0)),
+                                    let render = ui.add(
+                                        egui::Button::new(
+                                            RichText::new("Render 9:16")
+                                                .strong()
+                                                .color(p.accent_ink),
                                         )
-                                        .clicked()
-                                    {
+                                        .fill(p.accent)
+                                        .min_size(egui::vec2(0.0, 32.0)),
+                                    );
+                                    render.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            format!(
+                                                "Render 9:16 · {} quality",
+                                                self.quality.label()
+                                            ),
+                                        )
+                                    });
+                                    if render.clicked() {
                                         do_export = Some(ExportKind::Rendered);
                                     }
                                 });
@@ -2356,13 +3192,20 @@ impl ClipfarmApp {
                                     for quality in
                                         [Quality::High, Quality::Balanced, Quality::Small]
                                     {
-                                        if ui
-                                            .selectable_label(
-                                                self.quality == quality,
-                                                RichText::new(quality.label()).size(10.5),
+                                        let response = ui.selectable_label(
+                                            self.quality == quality,
+                                            RichText::new(quality.label()).size(10.5),
+                                        );
+                                        // Say what the choice changes: the
+                                        // export preset, not just a word.
+                                        response.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::WidgetType::SelectableLabel,
+                                                true,
+                                                format!("{} export preset", quality.label()),
                                             )
-                                            .clicked()
-                                        {
+                                        });
+                                        if response.clicked() {
                                             self.quality = quality;
                                             self.config.export_preset = quality.label().to_string();
                                             if let Err(error) = self.config.save() {
@@ -2461,8 +3304,95 @@ impl ClipfarmApp {
             self.redo();
         }
 
+        if let Some((word_index, text)) = caption_word_edit {
+            self.push_undo("caption word");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    let mut flat: Vec<_> = clip
+                        .captions
+                        .iter_mut()
+                        .flat_map(|caption| caption.words.iter_mut())
+                        .collect();
+                    if let Some(word) = flat.get_mut(word_index) {
+                        word.text = text;
+                    }
+                    let words: Vec<_> = clip
+                        .captions
+                        .iter()
+                        .flat_map(|caption| caption.words.iter().cloned())
+                        .collect();
+                    clip.captions = clipfarm_core::captions::pop_lines(&words, 4);
+                }
+            }
+            self.save();
+        }
+        if let Some(word_index) = caption_word_hide {
+            self.push_undo("hide caption word");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    let mut words: Vec<_> = clip
+                        .captions
+                        .iter()
+                        .flat_map(|caption| caption.words.iter().cloned())
+                        .collect();
+                    if word_index < words.len() {
+                        words.remove(word_index);
+                    }
+                    clip.captions = clipfarm_core::captions::pop_lines(&words, 4);
+                }
+            }
+            self.save();
+        }
+        if let Some(aspect) = aspect_pick {
+            self.push_undo("aspect");
+            if let Some(project) = self.project.as_mut() {
+                if let Some(clip) = project.clips.get_mut(self.selected) {
+                    clip.settings.aspect = Some(aspect);
+                    clip.settings.vertical = aspect == clipfarm_core::model::Aspect::Portrait916;
+                }
+            }
+            self.save();
+        }
+        if let Some(name) = brand_pick {
+            self.push_undo("brand preset");
+            if let Some(preset) = clipfarm_core::brands::load_brand(&name) {
+                if let Some(project) = self.project.as_mut() {
+                    if let Some(clip) = project.clips.get_mut(self.selected) {
+                        preset.apply(&mut clip.settings);
+                    }
+                    project.settings.brand = Some(name);
+                }
+            }
+            self.save();
+        }
+        if let Some(enabled) = publish_toggle {
+            self.push_undo("publish");
+            if let Some(project) = self.project.as_mut() {
+                project.settings.publish_enabled = enabled;
+            }
+            self.save();
+        }
         if dirty {
             self.save();
+        }
+        if let Some(text) = copy_post {
+            ui.ctx().copy_text(text);
+            self.copied_at = Some(Instant::now());
+            self.toast("Copied the post copy.", true);
+            self.record_event(observe::Event {
+                kind: observe::EventKind::ShareCopied,
+                screen: Some(observe::Screen::Clips),
+                source_kind: None,
+                clip_count_bucket: None,
+                whisper_used: None,
+                llm_enabled: None,
+                failure_category: None,
+                refine_shape: None,
+                export_kind: None,
+                caption_on: None,
+                vertical: None,
+                encoder_bucket: None,
+            });
         }
         if do_refine {
             self.apply_refine();
@@ -2483,6 +3413,10 @@ impl ClipfarmApp {
             self.start_export_all(ExportKind::Rendered);
         }
         if filter_changed {
+            self.save_filter();
+        }
+        if do_clear_filter {
+            self.clip_filter = ClipFilter::default();
             self.save_filter();
         }
         if do_keep {
@@ -2531,9 +3465,17 @@ impl ClipfarmApp {
             .color(p.muted),
         );
         ui.add_space(16.0);
-        let (override_profiles, override_error) = match trends::load_override_result() {
-            Ok(profiles) => (profiles, None),
-            Err(error) => (None, Some(format!("{error:#}"))),
+        // Read the override once, not once per frame: this screen redraws on
+        // every scroll and keystroke, and the file only changes when a refresh
+        // finishes or the desk is reopened.
+        if self.trend_override.is_none() {
+            let loaded = trends::load_override_result().map_err(|error| format!("{error:#}"));
+            self.trend_override = Some(loaded);
+        }
+        let (override_profiles, override_error) = match self.trend_override.as_ref() {
+            Some(Ok(profiles)) => (profiles.clone(), None),
+            Some(Err(error)) => (None, Some(error.clone())),
+            None => (None, None),
         };
         if let Some(error) = &override_error {
             ui.colored_label(
@@ -2571,6 +3513,29 @@ impl ClipfarmApp {
                 .color(p.ink),
             );
             ui.label(RichText::new(&current.notes).size(12.5).color(p.muted));
+            let provenance = match current.refreshed_at.as_ref() {
+                Some(refreshed_at) => format!(
+                    "Source: {} · refreshed {} ({})",
+                    current.source,
+                    ago_text(*refreshed_at),
+                    refreshed_at.format("%Y-%m-%d %H:%M UTC")
+                ),
+                None => format!("Source: {}", current.source),
+            };
+            ui.label(RichText::new(provenance).size(11.0).color(p.faint));
+            // A failed refresh keeps the saved profiles, so say when the feed went
+            // stale instead of letting the desk look freshly fetched.
+            if let Some(failure) = trends::last_failure() {
+                ui.label(
+                    RichText::new(format!(
+                        "! last refresh failed {}: {}",
+                        ago_text(failure.at),
+                        compact(&failure.message, 140)
+                    ))
+                    .size(11.0)
+                    .color(p.amber),
+                );
+            }
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
@@ -2629,6 +3594,26 @@ impl ClipfarmApp {
             });
         }
         ui.add_space(10.0);
+        theme::kicker(ui, p, "Refresh from your own feed");
+        let running = self.job.is_some();
+        ui.horizontal(|ui| {
+            ui.add_enabled(
+                !running,
+                egui::TextEdit::singleline(&mut self.trend_url)
+                    .hint_text("https://example.com/trends.json")
+                    .desired_width(380.0),
+            );
+            if ui
+                .add_enabled(!running, egui::Button::new("Refresh"))
+                .on_hover_text("Fetch an HTTPS JSON feed and replace the saved profiles")
+                .clicked()
+            {
+                self.start_trend_refresh();
+            }
+            if running {
+                theme::spinner(ui, p, self.config.reduced_motion);
+            }
+        });
         ui.label(
             RichText::new(format!(
                 "Saved trend profiles: {}",
@@ -2637,6 +3622,67 @@ impl ClipfarmApp {
             .size(10.5)
             .color(p.faint),
         );
+        ui.add_space(12.0);
+        // Preview a local draft feed with the same validation a refresh applies,
+        // without saving it. The desk is where a feed is argued with.
+        theme::kicker(ui, p, "Preview a local feed file (nothing is saved)");
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.trend_preview_path)
+                    .hint_text("~/trends-draft.json")
+                    .desired_width(380.0),
+            );
+            if ui.button("Preview").clicked() {
+                let path = PathBuf::from(self.trend_preview_path.trim());
+                if self.trend_preview_path.trim().is_empty() {
+                    self.toast("Give a JSON file to preview.", false);
+                } else {
+                    self.trend_preview =
+                        Some(trends::preview_file(&path).map_err(|error| format!("{error:#}")));
+                }
+            }
+            if self.trend_preview.is_some() && theme::quiet(ui, p, "Clear preview").clicked() {
+                self.trend_preview = None;
+            }
+        });
+        if let Some(result) = &self.trend_preview {
+            match result {
+                Ok(profiles) => {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} valid profile(s). Saving would take a refresh from an HTTPS feed.",
+                            profiles.len()
+                        ))
+                        .size(11.0)
+                        .color(p.mint),
+                    );
+                    for profile in profiles {
+                        theme::flat_frame(p).show(ui, |ui| {
+                            ui.set_width(ui.available_width().min(880.0));
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&profile.id).size(11.5).strong().color(p.ink),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{:.0}–{:.0}s · cut every {:.1}s · {}",
+                                        profile.min_seconds,
+                                        profile.max_seconds,
+                                        profile.cut_every,
+                                        profile.caption_style.label()
+                                    ))
+                                    .size(10.5)
+                                    .color(p.muted),
+                                );
+                            });
+                        });
+                    }
+                }
+                Err(error) => {
+                    ui.label(RichText::new(compact(error, 220)).size(11.0).color(p.amber));
+                }
+            }
+        }
     }
 
     fn screen_tuning(&mut self, ui: &mut Ui, p: &Palette) {
@@ -2653,13 +3699,29 @@ impl ClipfarmApp {
         );
         ui.add_space(14.0);
 
+        // Measured, not guessed: the last frame's time is what decides whether the
+        // clip inspector needs a copy cache.
+        let frame_ms = ui.ctx().input(|input| input.unstable_dt) * 1000.0;
+        theme::flat_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(880.0));
+            ui.horizontal(|ui| {
+                theme::kicker(ui, p, "Frame");
+                ui.label(
+                    RichText::new(format!("{frame_ms:.1} ms last frame"))
+                        .size(11.0)
+                        .color(if frame_ms > 16.7 { p.amber } else { p.muted }),
+                );
+            });
+        });
+        ui.add_space(10.0);
+
         let mut recheck = false;
         let mut download_model = false;
         let mut adopt_tools = false;
         let mut update_ytdlp = false;
         if self.preflight.checking {
             ui.horizontal(|ui| {
-                ui.spinner();
+                theme::spinner(ui, p, self.config.reduced_motion);
                 ui.label(
                     RichText::new("Checking local tools…")
                         .size(12.0)
@@ -2746,6 +3808,11 @@ impl ClipfarmApp {
             if theme_changed && !self.config.follow_system_theme {
                 self.config.dark = Some(self.dark);
             }
+            ui.checkbox(
+                &mut self.config.reduced_motion,
+                RichText::new("Reduce motion: no animated transitions or scroll glides")
+                    .size(12.0),
+            );
             theme::kicker(ui, p, "Binary paths (blank = look on PATH)");
             {
                 let bundled = self
@@ -2935,7 +4002,7 @@ impl ClipfarmApp {
             ui.set_width(ui.available_width().min(1020.0));
             ui.horizontal(|ui| {
                 if checking {
-                    ui.spinner();
+                    theme::spinner(ui, p, self.config.reduced_motion);
                 } else {
                     ui.label(RichText::new("●").size(10.0).color(p.amber));
                 }
@@ -3037,6 +4104,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = clipfarm_core::models::download(&mut |fraction, message| {
@@ -3120,6 +4188,21 @@ impl ClipfarmApp {
                 command: PaletteCommand::ExportSelected(ExportKind::Rendered),
             });
             entries.push(PaletteEntry {
+                label: "Copy the selected clip's post copy".into(),
+                hint: "C · title, caption and hashtags".into(),
+                command: PaletteCommand::CopyPost,
+            });
+            entries.push(PaletteEntry {
+                label: "Write the cut list as an EDL".into(),
+                hint: "CMX 3600, every clip, for an outside editor".into(),
+                command: PaletteCommand::WriteEdl,
+            });
+            entries.push(PaletteEntry {
+                label: "Write the post copy beside the last export".into(),
+                hint: "a .txt sidecar, like share --write".into(),
+                command: PaletteCommand::WriteSidecar,
+            });
+            entries.push(PaletteEntry {
                 label: "Grab a frame strip at the playhead".into(),
                 hint: "four frames, to pick an in-point".into(),
                 command: PaletteCommand::FrameStrip,
@@ -3171,6 +4254,26 @@ impl ClipfarmApp {
                 });
             }
         }
+        if !self.palette_recent.is_empty() {
+            entries.push(PaletteEntry {
+                label: "Clear the recent commands".into(),
+                hint: "forget what the palette remembers".into(),
+                command: PaletteCommand::ClearRecents,
+            });
+        }
+        // `/plugins <id>`: one row per desk plugin with its live state.
+        for plugin in crate::plugins::PLUGINS.iter() {
+            let state = if self.plugins.enabled(plugin.id) {
+                "on"
+            } else {
+                "off"
+            };
+            entries.push(PaletteEntry {
+                label: format!("/plugins {} · {}", plugin.id, state),
+                hint: plugin.summary.into(),
+                command: PaletteCommand::TogglePlugin(plugin.id),
+            });
+        }
         entries.push(PaletteEntry {
             label: "Prune previews".into(),
             hint: "reclaim space, keep projects".into(),
@@ -3200,7 +4303,7 @@ impl ClipfarmApp {
         ordered
     }
 
-    fn run_palette(&mut self, command: PaletteCommand) {
+    fn run_palette(&mut self, ctx: &egui::Context, command: PaletteCommand) {
         match command {
             PaletteCommand::Screen(screen) => self.screen = screen,
             PaletteCommand::NewHarvest => {
@@ -3216,6 +4319,9 @@ impl ClipfarmApp {
             PaletteCommand::RenderAll => self.start_export_all(ExportKind::Rendered),
             PaletteCommand::ExportSelected(kind) => self.start_export(kind),
             PaletteCommand::FrameStrip => self.start_frame_strip(),
+            PaletteCommand::CopyPost => self.copy_selected_post(ctx),
+            PaletteCommand::WriteSidecar => self.write_selected_sidecar(),
+            PaletteCommand::WriteEdl => self.write_cutlist(),
             PaletteCommand::KeepFiltered => self.apply_bulk(ClipStatus::Kept),
             PaletteCommand::RejectFiltered => self.apply_bulk(ClipStatus::Rejected),
             PaletteCommand::StyleFiltered => self.style_filtered(),
@@ -3225,6 +4331,23 @@ impl ClipfarmApp {
             PaletteCommand::Redo => self.redo(),
             PaletteCommand::PrunePreviews => self.prune_previews(),
             PaletteCommand::RefreshProjects => self.refresh_projects(),
+            PaletteCommand::ClearRecents => {
+                self.palette_recent.clear();
+                self.config.palette_recent.clear();
+                let _ = self.config.save();
+                self.toast("Cleared the recent commands.", true);
+            }
+            PaletteCommand::TogglePlugin(id) => match self.plugins.toggle(id) {
+                Ok(on) => self.toast(
+                    format!(
+                        "plugin {id} is {} · {}",
+                        if on { "on" } else { "off" },
+                        self.plugins.list().join(" · ")
+                    ),
+                    true,
+                ),
+                Err(error) => self.toast(error, false),
+            },
         }
     }
 
@@ -3275,10 +4398,31 @@ impl ClipfarmApp {
                                 .hint_text("Type a command or a harvest…")
                                 .desired_width(f32::INFINITY),
                         );
-                        if self.palette_query.is_empty() {
+                        if self.palette_focus_requested || self.palette_query.is_empty() {
                             field.request_focus();
+                            self.palette_focus_requested = false;
                         }
+                        // Say how many commands match and which one Enter would
+                        // run, so ⌘K works without seeing the list.
+                        let announcement = match matches.get(self.palette_selected) {
+                            Some(index) => {
+                                format!("{} match(es) · {}", matches.len(), entries[*index].label)
+                            }
+                            None => format!("{} match(es) · nothing selected", matches.len()),
+                        };
+                        field.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::TextEdit,
+                                true,
+                                &announcement,
+                            )
+                        });
                         if field.changed() {
+                            self.palette_selected = 0;
+                        }
+                        if !self.palette_query.is_empty() && theme::quiet(ui, p, "Clear").clicked()
+                        {
+                            self.palette_query.clear();
                             self.palette_selected = 0;
                         }
                         ui.add_space(6.0);
@@ -3301,6 +4445,15 @@ impl ClipfarmApp {
                                         RichText::new(&entry.label).size(12.5),
                                     );
                                     ui.label(RichText::new(&entry.hint).size(10.5).color(p.faint));
+                                    // One announcement per row: label and hint
+                                    // together, so the row is read once.
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            format!("{} — {}", entry.label, entry.hint),
+                                        )
+                                    });
                                     if response.clicked() {
                                         chosen = Some(*index);
                                     }
@@ -3318,16 +4471,15 @@ impl ClipfarmApp {
 
         if escape {
             self.palette_open = false;
+            self.restore_palette_focus(ctx);
             return;
         }
 
-        if up || down {
-            if !matches.is_empty() {
-                if up {
-                    self.palette_selected = self.palette_selected.saturating_sub(1);
-                } else {
-                    self.palette_selected = (self.palette_selected + 1).min(matches.len() - 1);
-                }
+        if (up || down) && !matches.is_empty() {
+            if up {
+                self.palette_selected = self.palette_selected.saturating_sub(1);
+            } else {
+                self.palette_selected = (self.palette_selected + 1).min(matches.len() - 1);
             }
         }
         if enter {
@@ -3336,12 +4488,21 @@ impl ClipfarmApp {
         if let Some(index) = chosen {
             let command = entries[index].command.clone();
             let label = entries[index].label.clone();
+            // The clear command would otherwise be remembered as the newest one.
+            let forget = matches!(&command, PaletteCommand::ClearRecents);
             self.palette_open = false;
-            self.run_palette(command);
-            self.palette_recent.retain(|recent| *recent != label);
-            self.palette_recent.push(label);
-            if self.palette_recent.len() > 3 {
-                self.palette_recent.remove(0);
+            self.restore_palette_focus(ctx);
+            self.run_palette(ctx, command);
+            if !forget {
+                self.palette_recent.retain(|recent| *recent != label);
+                self.palette_recent.push(label);
+                if self.palette_recent.len() > 5 {
+                    self.palette_recent.remove(0);
+                }
+                // One small config write per palette command keeps the list across
+                // restarts; it is not on the frame path.
+                self.config.palette_recent = self.palette_recent.clone();
+                let _ = self.config.save();
             }
         }
     }
@@ -3362,6 +4523,7 @@ impl ClipfarmApp {
         let mut snapshot = project.clone();
         let config = self.config.clone();
         let quality = self.quality;
+        let total = snapshot.clips.len().max(1);
         let (tx, rx) = std::sync::mpsc::channel();
         cancel::reset();
         self.rx = Some(rx);
@@ -3372,24 +4534,27 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<clipfarm_core::BatchReport> {
                 let tools = Tools::discover(&config)?;
                 let indices: Vec<usize> = (0..snapshot.clips.len()).collect();
+                let mut report_progress = |fraction: f32, message: &str| {
+                    let step = (fraction * total as f32).ceil().clamp(1.0, total as f32) as usize;
+                    let _ = tx.send(JobEvent::Progress {
+                        stage: "export".into(),
+                        fraction,
+                        message: format!("clip {step}/{total} · {message}"),
+                    });
+                };
                 clipfarm_core::export_batch(
                     &tools,
                     &mut snapshot,
                     &indices,
                     kind,
                     quality,
-                    &mut |fraction, message| {
-                        let _ = tx.send(JobEvent::Progress {
-                            stage: "export".into(),
-                            fraction,
-                            message: message.to_string(),
-                        });
-                    },
+                    &mut report_progress,
                 )
             })();
             let event = match result {
@@ -3469,6 +4634,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<PathBuf> {
@@ -3498,6 +4664,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = clipfarm_core::updates::update_yt_dlp(&mut |fraction, message| {
@@ -3560,6 +4727,7 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<Vec<PathBuf>> {
@@ -3678,23 +4846,26 @@ impl ClipfarmApp {
             fraction: 0.0,
             started: Instant::now(),
             preview: false,
+            model: None,
         });
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<clipfarm_core::BatchReport> {
                 let tools = Tools::discover(&config)?;
+                let mut report_progress = |fraction: f32, message: &str| {
+                    let step = (fraction * count as f32).ceil().clamp(1.0, count as f32) as usize;
+                    let _ = tx.send(JobEvent::Progress {
+                        stage: "export".into(),
+                        fraction,
+                        message: format!("clip {step}/{count} · {message}"),
+                    });
+                };
                 clipfarm_core::export_batch(
                     &tools,
                     &mut snapshot,
                     &indices,
                     ExportKind::Rendered,
                     quality,
-                    &mut |fraction, message| {
-                        let _ = tx.send(JobEvent::Progress {
-                            stage: "export".into(),
-                            fraction,
-                            message: message.to_string(),
-                        });
-                    },
+                    &mut report_progress,
                 )
             })();
             let event = match result {
@@ -3788,6 +4959,173 @@ impl ClipfarmApp {
         }
     }
 
+    /// Copy the selected clip's post copy — title, caption and hashtags trimmed to
+    /// the harvest's platform — without leaving the keyboard or the room.
+    fn copy_selected_post(&mut self, ctx: &egui::Context) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let Some(clip) = project.clips.get(self.selected).cloned() else {
+            return;
+        };
+        let platform = project.platform;
+        let copy = Self::cached_post_copy(&mut self.copy_cache, &clip, platform);
+        ctx.copy_text(copy.text());
+        self.copied_at = Some(Instant::now());
+        self.toast("Copied the post copy.", true);
+        self.record_event(observe::Event {
+            kind: observe::EventKind::ShareCopied,
+            screen: Some(observe::Screen::Clips),
+            source_kind: None,
+            clip_count_bucket: None,
+            whisper_used: None,
+            llm_enabled: None,
+            failure_category: None,
+            refine_shape: None,
+            export_kind: None,
+            caption_on: None,
+            vertical: None,
+            encoder_bucket: None,
+        });
+    }
+
+    /// The selected clip's post copy, kept per clip and platform so the
+    /// inspector stops re-composing it every frame. The cache is keyed by the
+    /// clip's own text, so an edit rebuilds it on the next frame and nothing
+    /// stale survives a title change. The cache is passed separately so a
+    /// borrowed clip can be read while the inspector edits the project.
+    fn cached_post_copy(
+        cache: &mut PostCopyCache,
+        clip: &Clip,
+        platform: Platform,
+    ) -> clipfarm_core::share::PostCopy {
+        let key = (clip.id, platform.slug());
+        let inputs = (
+            clip.title.clone(),
+            clip.caption.clone(),
+            clip.hashtags.clone(),
+        );
+        if let Some((cached_inputs, copy)) = cache.get(&key) {
+            if *cached_inputs == inputs {
+                return copy.clone();
+            }
+        }
+        let copy =
+            clipfarm_core::share::compose(platform, &clip.title, &clip.caption, &clip.hashtags);
+        cache.insert(key, (inputs, copy.clone()));
+        copy
+    }
+
+    /// Write the selected clip's post copy as a `.txt` beside its most recent
+    /// export — the same file `clipfarm share --write` produces.
+    /// Write the plan's cut list as a CMX 3600 EDL beside the project.
+    ///
+    /// Same file the CLI writes with `clipfarm edl`, from the same function, so
+    /// the desk and the terminal cannot disagree about the cut. The desk uses
+    /// the default deck (High-Retention Zoom); the CLI is where a different deck
+    /// or a custom profile is chosen.
+    fn write_cutlist(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        if project.clips.is_empty() {
+            self.toast("Nothing to cut yet: analyze a video first.", false);
+            return;
+        }
+        let profile = clipfarm_core::style_profile::StyleProfile::default();
+        let text = clipfarm_core::edl(&project.clips, &profile, &project.name, 30.0);
+        let target = clipfarm_core::project::project_path(project.id)
+            .with_file_name(format!("{}-cutlist.edl", project.name.replace(' ', "-")));
+        match std::fs::write(&target, text) {
+            Ok(()) => self.toast(
+                format!(
+                    "Cut list written: {} clip(s), {}. The deck is {}.",
+                    project.clips.len(),
+                    target.display(),
+                    profile.name
+                ),
+                true,
+            ),
+            Err(error) => self.toast(format!("Could not write the cut list: {error}"), false),
+        }
+    }
+
+    fn write_selected_sidecar(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            return;
+        };
+        let Some(clip) = project.clips.get(self.selected).cloned() else {
+            return;
+        };
+        let platform = project.platform;
+        let Some(export) = clip.exports.last().cloned() else {
+            self.toast(
+                "Render or export the clip first; there is no file to write beside.",
+                false,
+            );
+            return;
+        };
+        let copy = Self::cached_post_copy(&mut self.copy_cache, &clip, platform);
+        let sidecar = export.path.with_extension("txt");
+        // Same contract as `share --write`: a sidecar someone edited is reported,
+        // never clobbered silently. Overwriting needs the CLI's --force.
+        match std::fs::read_to_string(&sidecar) {
+            Ok(existing) if existing == copy.text() => {
+                self.toast(
+                    format!("The sidecar beside {} already matches.", sidecar.display()),
+                    true,
+                );
+                return;
+            }
+            Ok(_) => {
+                self.toast(
+                    format!(
+                        "{} was edited by hand; `clipfarm share --write --force` overwrites it.",
+                        sidecar.display()
+                    ),
+                    false,
+                );
+                return;
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                self.toast(format!("Could not read the sidecar: {error}"), false);
+                return;
+            }
+            Err(_) => {}
+        }
+        match std::fs::write(&sidecar, copy.text()) {
+            Ok(()) => {
+                self.toast(
+                    format!("Post copy written beside {}.", sidecar.display()),
+                    true,
+                );
+                self.record_event(observe::Event {
+                    kind: observe::EventKind::ShareSidecar,
+                    screen: Some(observe::Screen::Clips),
+                    source_kind: None,
+                    clip_count_bucket: None,
+                    whisper_used: None,
+                    llm_enabled: None,
+                    failure_category: None,
+                    refine_shape: None,
+                    export_kind: None,
+                    caption_on: None,
+                    vertical: None,
+                    encoder_bucket: None,
+                });
+            }
+            Err(error) => self.toast(format!("Could not write the sidecar: {error}"), false),
+        }
+    }
+
+    /// Frame previews and strips are per-clip textures; keep only the selected
+    /// clip's so a long review session cannot grow the GPU textures without
+    /// bound.
+    fn prune_preview_caches(&mut self, keep: Uuid) {
+        self.frame_previews.retain(|id, _| *id == keep);
+        self.frame_strips.retain(|id, _| *id == keep);
+    }
+
     /// Mark the selected clip kept or rejected from the keyboard.
     fn mark_selected(&mut self, status: ClipStatus) {
         let Some(project) = self.project.as_ref() else {
@@ -3843,7 +5181,8 @@ impl ClipfarmApp {
     }
 
     /// `?` draws the shortcut list over the room; Esc closes it. The rows come
-    /// from the same table Tuning shows, so the overlay cannot drift.
+    /// from the same table Tuning shows, so the overlay cannot drift. The
+    /// palette-only actions are listed too, so nothing hides behind ⌘K.
     fn help(&mut self, ctx: &Context, p: &Palette) {
         if !self.help_open {
             return;
@@ -3867,10 +5206,110 @@ impl ClipfarmApp {
                                 ui.label(RichText::new(action).size(11.0).color(p.muted));
                             });
                         }
+                        ui.add_space(8.0);
+                        theme::kicker(ui, p, "In the command palette");
+                        for (label, hint) in [
+                            ("Render every clip", "the whole harvest, in order"),
+                            (
+                                "Copy the selected clip's post copy",
+                                "C does this without the palette",
+                            ),
+                            (
+                                "Write the post copy beside the last export",
+                                "a .txt sidecar, conflict-safe",
+                            ),
+                            (
+                                "Keep / reject / render the filtered clips",
+                                "when a filter is active",
+                            ),
+                            ("Prune previews", "reclaim space, keep projects"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("·").size(11.0).color(p.faint));
+                                ui.label(RichText::new(label).size(11.0).color(p.ink));
+                                ui.label(RichText::new(hint).size(10.0).color(p.faint));
+                            });
+                        }
                         ui.add_space(4.0);
                         ui.label(RichText::new("Esc closes this").size(10.0).color(p.faint));
                     });
                 });
+            });
+    }
+
+    /// One dismissal order, in one place: help overlay → the running job →
+    /// toasts. The palette handles its own Esc before this runs, so the palette
+    /// never loses its stop shortcut.
+    fn handle_escape(&mut self) {
+        if self.help_open {
+            self.help_open = false;
+            return;
+        }
+        if self.job.is_some() {
+            // A job in progress is the loudest thing on screen, so Esc stops it
+            // before it bothers with a toast.
+            cancel::request();
+            return;
+        }
+        self.toasts.clear();
+    }
+
+    /// Give the keyboard focus back to whatever had it before the palette
+    /// opened, so typing in a title survives a palette round-trip.
+    fn restore_palette_focus(&mut self, ctx: &Context) {
+        if let Some(id) = self.palette_return_focus.take() {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+    }
+
+    /// The last few messages as cards pinned top-right, so a failure is
+    /// unmissable; the bottom bar keeps showing the newest line.
+    fn toasts_overlay(&mut self, ctx: &Context, p: &Palette) {
+        if self.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("toasts"))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 14.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                let mut dismissed: Option<Instant> = None;
+                for toast in self.toasts.iter().rev() {
+                    let response = egui::Frame::default()
+                        .fill(p.card)
+                        .stroke(egui::Stroke::new(
+                            1.0_f32,
+                            if toast.good { p.mint } else { p.amber },
+                        ))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(&toast.text).size(11.5).color(p.ink));
+                        })
+                        .response;
+                    // A card announces what happened and leaves on a click, so
+                    // a screen reader hears the message and a mouse user can
+                    // clear the stack without waiting.
+                    let clicked = response.interact(Sense::click());
+                    clicked.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            format!(
+                                "{}: {}",
+                                if toast.good { "status" } else { "error" },
+                                compact(&toast.text, 96)
+                            ),
+                        )
+                    });
+                    if clicked.clicked() {
+                        dismissed = Some(toast.at);
+                    }
+                    ui.add_space(6.0);
+                }
+                if let Some(at) = dismissed {
+                    self.toasts.retain(|toast| toast.at != at);
+                }
             });
     }
 
@@ -3893,6 +5332,7 @@ impl ClipfarmApp {
             );
             if let Some(job) = &self.job {
                 ui.add_space(10.0);
+                theme::chip(ui, p.card_alt, p.muted, &job.stage);
                 ui.label(
                     RichText::new(format!("{}: {}", job.label, job.message))
                         .size(10.5)
@@ -3905,6 +5345,17 @@ impl ClipfarmApp {
                         .monospace()
                         .color(p.faint),
                 );
+                // A measured estimate from the fraction so far, not a promise:
+                // it appears once the job has made enough progress to have one.
+                if job.fraction > 0.02 && job.fraction < 1.0 {
+                    let elapsed = job.started.elapsed().as_secs_f32();
+                    let seconds_left = elapsed / job.fraction * (1.0 - job.fraction);
+                    ui.label(
+                        RichText::new(format!("~{}s left", seconds_left as u64))
+                            .size(10.0)
+                            .color(p.faint),
+                    );
+                }
                 ui.add_space(8.0);
                 if cancel::is_cancelled() {
                     ui.label(RichText::new("stopping…").size(10.5).color(p.amber));
@@ -3939,7 +5390,11 @@ impl eframe::App for ClipfarmApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll_jobs(ctx);
         self.start_due_frame_preview(ctx);
-        self.ensure_thumbnails(ctx);
+        // Only the clips room shows thumbnails, so nothing else pays for the
+        // window bookkeeping.
+        if self.screen == Screen::Clips {
+            self.ensure_thumbnails(ctx);
+        }
 
         // Headless verification mode: let the layout settle, ask the backend for
         // a framebuffer capture, write it, then exit. Used by CI and by anyone
@@ -3986,7 +5441,13 @@ impl eframe::App for ClipfarmApp {
             }
         }
         let p = theme::palette(self.dark);
-        theme::apply(ctx, &p);
+        // Rebuilding egui's whole style every frame costs more than the check it
+        // replaces; build it when the palette, reduced motion or zoom changed.
+        let theme_key = (self.dark, self.config.reduced_motion, ctx.zoom_factor());
+        if self.applied_theme != Some(theme_key) {
+            theme::apply(ctx, &p, self.config.reduced_motion);
+            self.applied_theme = Some(theme_key);
+        }
 
         let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
@@ -4004,8 +5465,13 @@ impl eframe::App for ClipfarmApp {
         // The palette opens from any state, including while a text field has
         // focus, so this check comes before the "is the user typing?" guard.
         if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K)) {
+            if !self.palette_open {
+                self.palette_return_focus = ctx.memory(|memory| memory.focused());
+                // Reopening keeps what was typed last time; the Clear button in
+                // the palette empties it on purpose.
+                self.palette_focus_requested = true;
+            }
             self.palette_open = !self.palette_open;
-            self.palette_query.clear();
             self.palette_selected = 0;
         }
         if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::R)) {
@@ -4092,13 +5558,14 @@ impl eframe::App for ClipfarmApp {
                     self.move_selected(1);
                 }
             }
-            // Plain K and R mark the selected clip kept or rejected; the command
-            // variants stay reserved for the palette and re-check.
+            // Plain K and R mark the selected clip kept or rejected, and C copies
+            // its post copy; the command variants stay reserved for the palette.
             if self.screen == Screen::Clips && self.project.is_some() {
-                let (kept, rejected) = ctx.input(|input| {
+                let (kept, rejected, copy_post) = ctx.input(|input| {
                     (
                         input.key_pressed(egui::Key::K) && !input.modifiers.command,
                         input.key_pressed(egui::Key::R) && !input.modifiers.command,
+                        input.key_pressed(egui::Key::C) && !input.modifiers.command,
                     )
                 });
                 if kept {
@@ -4106,6 +5573,9 @@ impl eframe::App for ClipfarmApp {
                 }
                 if rejected {
                     self.mark_selected(ClipStatus::Rejected);
+                }
+                if copy_post {
+                    self.copy_selected_post(ctx);
                 }
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Slash) && !input.modifiers.shift) {
@@ -4119,15 +5589,7 @@ impl eframe::App for ClipfarmApp {
                 self.start_export(ExportKind::Rendered);
             }
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && !self.palette_open {
-                if self.help_open {
-                    self.help_open = false;
-                } else if self.job.is_some() {
-                    // A job in progress is the loudest thing on screen, so Esc
-                    // stops it before it bothers with a toast.
-                    cancel::request();
-                } else {
-                    self.toasts.clear();
-                }
+                self.handle_escape();
             }
         }
 
@@ -4194,18 +5656,61 @@ impl eframe::App for ClipfarmApp {
         // Drawn last, above every panel and room.
         self.palette(ctx, &p);
         self.help(ctx, &p);
+        self.toasts_overlay(ctx, &p);
 
         if self.last_screen != self.screen {
             if self.last_screen == Screen::Clips {
                 self.save_filter();
             }
             self.last_screen = self.screen;
+            // Remember the room for the next launch; this is one small write per
+            // room change, never on the frame path.
+            self.config.screen = Some(self.screen.slug().to_string());
+            let _ = self.config.save();
         }
     }
 }
 
 fn frame_preview_ready(now: Instant, due: Instant, dragging: bool, busy: bool) -> bool {
     !dragging && !busy && now >= due
+}
+
+/// How many clips on each side of the selection hold a live thumbnail texture.
+const THUMBNAIL_HALF_WINDOW: usize = 64;
+
+/// Full-size PNG decodes per worker batch; the rest follow in later batches.
+const THUMBNAILS_PER_FRAME: usize = 8;
+
+/// How many decode workers may run at once.
+const THUMBNAIL_WORKERS: usize = 2;
+
+/// How long a scrub must stay still before the still is refreshed.
+const SCRUB_SETTLE_MS: u64 = 180;
+
+/// How soon the next background batch repaints.
+const REPAINT_SOON_MS: u64 = 120;
+
+/// How long a toast lives.
+const TOAST_LIFETIME_SECS: u64 = 9;
+
+/// Decode order inside the thumbnail window: nearest the selection first.
+fn thumbnail_priority(window_offset: usize, half_window: usize) -> usize {
+    window_offset.abs_diff(half_window)
+}
+
+/// "5m ago" for a stored timestamp; a future or sub-minute age is "just now".
+fn ago_text(when: chrono::DateTime<chrono::Utc>) -> String {
+    let elapsed = chrono::Utc::now().signed_duration_since(when);
+    let minutes = elapsed.num_minutes();
+    if minutes < 1 {
+        "just now".to_string()
+    } else if minutes < 60 {
+        format!("{minutes}m ago")
+    } else if minutes < 60 * 24 {
+        format!("{}h ago", elapsed.num_hours())
+    } else {
+        format!("{}d ago", elapsed.num_days())
+    }
 }
 
 fn quality_from_preset(preset: &str) -> Quality {
@@ -4236,7 +5741,11 @@ fn open_path(path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_preview_ready, quality_from_preset, Quality};
+    use super::{
+        ago_text, frame_preview_ready, quality_from_preset, thumbnail_priority,
+        THUMBNAIL_HALF_WINDOW,
+    };
+    use chrono::Utc;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -4252,9 +5761,37 @@ mod tests {
 
     #[test]
     fn persisted_export_preset_has_a_safe_fallback() {
-        assert_eq!(quality_from_preset("high"), Quality::High);
-        assert_eq!(quality_from_preset("balanced"), Quality::Balanced);
-        assert_eq!(quality_from_preset("small"), Quality::Small);
-        assert_eq!(quality_from_preset("unknown"), Quality::Balanced);
+        assert_eq!(
+            quality_from_preset("high"),
+            clipfarm_core::export::Quality::High
+        );
+        assert_eq!(
+            quality_from_preset("balanced"),
+            clipfarm_core::export::Quality::Balanced
+        );
+        assert_eq!(
+            quality_from_preset("small"),
+            clipfarm_core::export::Quality::Small
+        );
+        assert_eq!(
+            quality_from_preset("unknown"),
+            clipfarm_core::export::Quality::Balanced
+        );
+    }
+
+    #[test]
+    fn thumbnails_decode_nearest_the_selection_first() {
+        let half = THUMBNAIL_HALF_WINDOW;
+        assert_eq!(thumbnail_priority(half, half), 0);
+        assert!(thumbnail_priority(half + 3, half) < thumbnail_priority(0, half));
+    }
+
+    #[test]
+    fn ages_are_humanized() {
+        let now = Utc::now();
+        assert_eq!(ago_text(now), "just now");
+        assert_eq!(ago_text(now - chrono::Duration::seconds(301)), "5m ago");
+        assert_eq!(ago_text(now - chrono::Duration::hours(3)), "3h ago");
+        assert_eq!(ago_text(now - chrono::Duration::days(2)), "2d ago");
     }
 }

@@ -65,6 +65,15 @@ Mesa's software rasterizer is sufficient; the UI is not doing video compositing.
 [cargo-packager](https://github.com/crabnebula-dev/cargo-packager). Build installers
 locally or in CI.
 
+The metadata is what the native installer shows and needs, not decoration: the
+`category = "Video"` entry is the GNOME desktop category and the macOS
+`LSApplicationCategoryType`, `long-description` is the text the `.deb` and the
+bundle display, `license-file` points at the MIT licence, and
+`[package.metadata.packager.deb] depends` lists the X11/Wayland/GL libraries
+`eframe` needs at runtime. A `.deb` without those depends installs on a clean
+machine and the window never opens, so the release workflow generates the same
+`[deb]` block it builds with.
+
 ### Local packaging
 
 ```bash
@@ -181,10 +190,20 @@ so a release log says exactly how an installer was signed.
 - **macOS:** add `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD` and
   `APPLE_TEAM_ID` as repository secrets; the workflow fills
   `macos.signing-identity` and runs `notarytool` + `stapler` itself. Until then the
-  DMG is unsigned and not notarized.
+  DMG is unsigned and not notarized. Before upload, a release step mounts the
+  finished DMG and refuses it unless the `.app`'s `Info.plist` declares the
+  `12.0` floor and a licence file is inside the bundle.
 - **Windows:** add `WINDOWS_CERTIFICATE` (base64 `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
   and `WINDOWS_CERTIFICATE_THUMBPRINT`; the workflow imports the certificate and
-  fills the NSIS signing fields. Until then the NSIS installer is unsigned.
+  fills the NSIS signing fields. Until then the NSIS installer is unsigned. The
+  smoke test records the installed package's version in the job summary — and
+  refuses it unless it matches the version the artifact's file name carries.
+- **Both:** before upload the workflow proves what it built — the `.deb` installs
+  and runs on a clean Debian image, with its resolved `Depends` and the installed
+  package name and version written to the job summary, and the DMG's
+  `LSMinimumSystemVersion`, `CFBundleIdentifier` and licence file are read back
+  out of the finished image. The runtime libraries are mapped one by one to the
+  surface that needs them in [docs/BINARIES.md](BINARIES.md#3-packaging).
 - **Linux:** `.deb` does not require code signing for installation, but you may want to
   upload to a PPA or package repository if you want `apt` fetches to verify the package.
 
@@ -217,23 +236,23 @@ installers or the release itself.
 
 For a tag run or a versioned `workflow_dispatch`, the `attach` job downloads all installer
 artifacts, flattens them into one directory, generates manifests from the packaged files,
-and creates or updates the matching GitHub Release. Development-only dispatches publish
-workflow artifacts without creating a release.
+writes SHA-256 checksums, attests the release assets, and creates or updates the matching
+GitHub Release. Development-only dispatches publish workflow artifacts without creating a release.
 
 
 ### Verification status
 
-This rewrite was developed and verified on a headless Linux sandbox:
-
-- `cargo check --workspace` and `cargo test --workspace` pass.
-- The CLI was driven end-to-end against a real FFmpeg build: doctor, ingest, plan,
-  refine, raw export, 1080×1920 render.
-- The integration test fixtures and assertions are in
-  `crates/clipfarm-core/tests/ffmpeg_pipeline.rs`.
-- The UI was rendered headlessly (Xvfb + Mesa software GL, 1440×900) and captured in
-  `docs/screenshots/`. That pass caught and fixed a real layout leak: the clips
-  inspector inherited a horizontal layout and ran off-screen. It also exposed
-  invisible slider rails and a duplicated clip-card line.
+GitHub Actions on `main` is the standing verification path
+([.github/workflows/ci.yml](../.github/workflows/ci.yml)): formatting and manifest
+checks, Clippy plus the workspace tests on Linux and Windows, the real-FFmpeg pipeline
+test, the synthetic media profile with a two-run comparison, and the bundled-binary
+resolver against the staged binaries the installers ship. Earlier development passes
+also drove the CLI end-to-end against a real FFmpeg build (doctor, ingest, plan,
+refine, raw export, 1080×1920 render) and rendered the UI headlessly (Xvfb + Mesa
+software GL, 1440×900) into `docs/screenshots/`; that pass caught and fixed a real
+layout leak — the clips inspector inherited a horizontal layout and ran off-screen —
+and invisible slider rails. The integration fixtures live in
+`crates/clipfarm-core/tests/ffmpeg_pipeline.rs`.
 - A real window manager, HiDPI scaling, keyboard focus, file pickers and GPU drivers
   still need a manual pass on macOS, Windows and a desktop Linux session.
 - Screenshot mode is a verification aid, not a shipping feature:
@@ -273,3 +292,41 @@ A realistic mobile plan is later and narrower: share clips into the app for **re
 refinement** (Rust core compiled as a library), with ingest/processing on desktop, or a
 remote self-hosted compute node. The project JSON is already portable and would be the
 sync unit.
+
+
+## Accessibility and keyboard checklist
+
+The app cannot be driven by a screen reader on a headless CI runner, so this is the
+maintainer pass that CI cannot replace. Run it once per release on a machine with a
+display, in both themes:
+
+1. **Reach everything with the keyboard only.** `⌘/Ctrl+K` palette, `Tab` through the
+   farm fields, the clip grid, the inspector and the bottom bar. Nothing should need a
+   drag: `Alt+↑/↓` reorders, the trim sliders take arrow keys, and the frame slider
+   takes arrows too.
+2. **See where focus is.** Every focused control draws a visible focus ring on both
+   surfaces; report any control whose ring disappears against `card` or `card_alt`.
+3. **Hear what changed.** With a platform screen reader running, confirm a toast is
+   announced after keep/reject (`K`/`R`), copy post (`C`), export and stop, and that the
+   clip selection change is announced with its position in the filtered list.
+4. **Read the copy sheet without colour.** The post counts and any "trimmed to fit"
+   chip must be legible as text alone, not only as an amber tint.
+5. **Stop what is running.** `Esc` stops the job, dismissal order is overlay → palette →
+   toast, and the Stop button says the same thing as the shortcut.
+6. **Check contrast on the small type.** The 10.5–11 pt labels (`faint` on `card`) are
+   the ones most likely to fail; measure them rather than eyeballing.
+7. **Check the newer surfaces.** Toast cards top-right dismiss on a click and announce
+   status/error to a screen reader; the ⌘K palette keeps its last query with a working
+   Clear; the bottom bar's "~Ns left" estimate is legible in both themes; the loading
+   thumbnail placeholder announces which clip it waits for; the job bar's stage chip
+   reads as text alone.
+8. **Check the newest surfaces.** The sidebar names each room's `⌘1`–`⌘4`, the app
+   reopens in the room it was left in (`--screen` still wins), the raw/render buttons
+   announce "stream copy" and the chosen quality, the quality selectors announce the
+   export preset, strip frames announce their clip title, harvest-queue rows announce
+   their position and source, the In/Out and frame sliders announce their bounds, the
+   clips search field and the `⌘K` query announce what they narrow, and `clipfarm
+   observe --clear` deletes the local log in both its JSON and plain-table paths.
+
+Record the build, OS, theme and any failure in a release issue; automated runs only
+prove that the code compiles (see [Verification status](#verification-status)).

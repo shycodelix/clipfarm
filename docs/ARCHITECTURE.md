@@ -1,8 +1,8 @@
 # Architecture
 
-clipfarm is three Rust crates and a set of external, replaceable tools. The engine is
-synchronous, the UI owns one background job at a time, and every long operation reports
-progress through a callback.
+clipfarm has three product crates plus an isolated native Avante adapter, alongside
+external, replaceable tools. The media engine is synchronous, the UI owns one background
+job at a time, and every long operation reports progress through a callback.
 
 ```
 ┌────────────────────────────── clipfarm-app (egui/eframe) ─────────────────────────────┐
@@ -41,19 +41,25 @@ progress through a callback.
 | `filter` | the clips view: search, unexported / captions-off switches, plan / hook / length order |
 | `view` | the saved clips view per harvest: schema version, tolerant load, path in `<data>/views/` |
 | `metadata` | offline titles/captions/hashtags + optional local-LLM polish |
+| `share` | the post copy: per-platform title/caption/hashtag budgets, tag cleanup, the paste-ready sheet |
 | `trends` | bundled niche/platform profiles, bounded validated HTTPS refresh, local override and fallback diagnostics |
 | `refine` | natural-language instruction → explicit `RefineOp`s |
 | `undo` | the labelled undo/redo stack: cap, redo branch, no-op discard |
 | `export` | raw stream copy, 9:16 render, encoder selection, ceiling fallback |
 | `pipeline` | ingest → analyze orchestration, thumbnails, clip lookup, default paths |
+| `observe` | opt-in local usage log: bounded events, buckets and ids, never clip text |
+| `models` | whisper model discovery and a size-checked download into `<data>/models` |
+| `updates` | managed yt-dlp update: SHA-256 verification and rollback on a bad download |
+| `util` | human bytes/durations, atomic writes, progress parsing, slugify |
 | `llm` | minimal Ollama JSON client with a loopback guard |
 
 ### `clipfarm-cli`
 
 A thin `clap` front end: `doctor [--json] [--fix]`, `ingest` (one or more inputs,
 `--json`), `analyze`, `projects [--json]`, `clips [--search] [--unexported]
-[--sort plan|hook|length] [--json]`, `stats [--trend] [--json]`, `tags [--apply TAG] [--json]`, `refine`,
-`export`, `export-all [--search] [--unexported]`, `frame [--search]`, `profile-media [--samples 1..20]`, `models
+[--sort plan|hook|length] [--json]`, `stats [--trend] [--json]`, `tags [--apply TAG] [--json]`,
+`share [--platform] [--clip] [--json] [--write] [--only-exported] [--dry-run]`, `refine`,
+`export`, `export-all [--search] [--unexported]`, `frame [--search]`, `profile-media [--samples 1..20] [--json]`, `models
 [--download]`, `repair`, `update-ytdlp`, `prune [--dry-run]`, `view-reset`,
 `support`, `trends [--refresh HTTPS_URL]`, `paths`, `open [--screen farm|clips|trends|tuning]` (which launches
 the app binary the resolver finds) and `commands [--json]` (the command list generated
@@ -71,7 +77,30 @@ bounded to a 128-clip window around the selection; frame previews are debounced 
 scrubbing and discarded when the selection changes. Export quality and theme preference
 live in `config.json`.
 Every action is also a row in the `⌘/Ctrl+K` palette (`palette::matches` filters it),
-so the UI has one entry point instead of a growing set of shortcuts.
+so the UI has one entry point instead of a growing set of shortcuts. The clip
+inspector prints the post copy through `core::share`, so what `C` puts on the
+clipboard is exactly what `clipfarm share` prints and `--write` saves.
+
+## Avante adapter
+
+`clipfarm-avante` wraps the standalone `avante-engine` Rust crate at the immutable
+revision declared in the workspace manifest. Its Clipfarm-owned `Controls`, `Session`
+and `Snapshot` types keep upstream types behind a narrow native boundary, and the
+`CARTRIDGE_FORMAT` / `CARTRIDGE_VERSION` / `API_VERSION` constants name the contract
+that boundary guarantees. Linux and Windows workspace tests exercise deterministic
+stepping, the cartridge contract and a 1,000-step throughput baseline.
+
+That revision, the version `Cargo.lock` resolved and the adapter contract are stamped
+into `avante.manifest.json` by `npm run avante:sync`; `npm run avante:verify` (part of
+`verify:node` and therefore CI) fails when any of the three drifts. The script is
+offline and dependency-free, so a consumer can prove parity without network access.
+
+The adapter is not a dependency of `clipfarm-app` or `clipfarm-cli`; shipped binaries
+remain video-studio-only and do not include the engine, browser SDK, WASM artifacts or
+graphics runtime. The Avante repository remains the engine source of truth. Before
+linking Avante into a distributed Clipfarm binary, resolve the upstream license
+mismatch: the Rust crate manifest declares MIT while the SDK README describes the
+Rust crate as proprietary.
 
 ## Bundled binaries
 
@@ -139,6 +168,75 @@ source time; SRT generation subtracts `clip.start`.
    generated assets live under the data directory.
 5. **Refine cannot invent timeline state.** A fixed `RefineOp` enum is applied in order,
    clamped to source duration, and described back to the user.
+6. **Share budgets are data.** `share::limits` is the only place that decides how much
+   title, caption and tags a platform keeps; the app, the CLI sheet and the sidecar
+   writer all read it instead of hard-coding a character count.
+
+## Selection semantics and accessibility
+
+One clip is selected at a time (`selected`, an index into the plan order). Clicking a
+card selects it; in the clips room the left/right arrow keys walk the *filtered* list
+rather than the plan order, so a search never strands the selection on an invisible
+clip. Selection changes clear the frame previews, the strip, the "Copied ✓" feedback
+and the copy cache for other clips.
+
+Every clip card is a single accessible control: it carries a stable per-clip widget id
+(`("clip-order", clip.id)` for drag handles, a `push_id(clip.id)` scope otherwise) and
+announces "clip N of total, selected/not selected: title" instead of three loose
+labels. Frame-strip thumbnails announce "strip frame N at X.Xs from the in-point";
+the `?` overlay lists the palette-only actions beside the shortcuts. Keyboard-only
+paths are documented in Tuning's shortcut table (`?`): `C` copies
+the post copy, `K`/`R` mark kept/rejected, `Alt+↑/↓` reorder, and every one of those
+actions is also a command-palette row. Reduced motion (`reduced_motion` in config) sets
+egui's animation time to zero and programmatic scrolling to instant, swaps the animated
+spinner for a quiet label, so nothing
+animates for users who turn it off. Closing the command palette returns keyboard focus
+to whatever had it before it opened, and the palette keeps its last query (an explicit
+Clear empties it). `Esc` dismisses in one documented order — help overlay, then the
+running job (a stop, not a failure), then toasts — in `ClipfarmApp::handle_escape`; the
+palette handles its own Esc above every room. Toast cards dismiss on a click and
+announce status/error to a screen reader.
+
+## Per-frame work and caching
+
+Three caches keep the clips room cheap to draw:
+
+- **Post copy** (`copy_cache`): one composition per clip and platform, keyed by the
+  clip's own text, so a title edit rebuilds it next frame and nothing stale survives.
+- **Thumbnails** (`thumb_rx`): PNG pixels are decoded on worker threads — two in
+  flight, eight images per batch, nearest the selection first — and the UI thread only
+  uploads textures. Results for clips that left the window are dropped.
+- **Frame previews and strips** (`prune_preview_caches`): retained only for the
+  selected clip.
+
+The clip grid borrows `project.clips` instead of cloning it each frame; card clicks
+and drop-zone landings are recorded during the pass and applied after it. The
+palette's five recent commands live in `config.json` and are written only when a
+command runs, never per frame.
+
+Two caches have a shorter life than the frame: `PostCopyCache` (the type alias for
+the composed post copy per clip and platform) is rebuilt when the clip's own text
+changes, and `trend_override` reads `<data>/trends.json` once per session, dropping
+its copy when a refresh finishes so the desk shows what the refresh wrote.
+
+Every interactive control announces what it does, not only its label: the sidebar
+rooms say `⌘1`–`⌘4`, the export buttons say "stream copy" or the chosen quality,
+the quality selectors say "export preset", strip frames name their clip, the grab
+buttons say what they write, and harvest-queue rows say their position and source.
+A new control is not finished until it has the same announcement.
+
+## Local usage events
+
+`observe.rs` is the privacy boundary: opt-in, off by default, no network. Events are
+coarse and allowlisted — `app_started`, `harvest_started`, `harvest_completed`,
+`harvest_failed`, `clip_refined`, `clip_exported`, `share_copied`,
+`share_sidecar_written`, `trend_refreshed`, `trend_refresh_failed` — and everything
+they carry is a bounded enum (screen, source kind, clip-count bucket, failure
+category, refine shape, export kind, encoder bucket). No clip text, path, URL or
+error text is ever stored. The file is `<data>/observe.jsonl`, capped at 256 events
+and culled once every eight appends rather than after every one; `clipfarm observe
+--json` summarizes it locally and returns at most that cap, `clipfarm observe
+--clear` deletes it, and nothing reads it anywhere else.
 
 ## Concurrency
 

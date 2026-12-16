@@ -229,7 +229,7 @@ fn download_bytes(url: &str, progress: &mut dyn FnMut(f32, &str)) -> Result<Vec<
 /// that are not a checksum entry are skipped rather than ending the search.
 pub fn checksum_for(sums: &str, asset: &str) -> Option<String> {
     for line in sums.lines() {
-        let mut parts = line.trim().split_whitespace();
+        let mut parts = line.split_whitespace();
         let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
             continue;
         };
