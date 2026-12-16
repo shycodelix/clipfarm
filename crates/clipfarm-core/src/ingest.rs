@@ -44,6 +44,13 @@ pub fn ingest_local(tools: &Tools, path: &Path) -> Result<IngestResult> {
 
 /// Download a VOD with yt-dlp. This is the only network access clipfarm performs
 /// on ingest, and it is always a user-provided URL.
+///
+/// The master is the source's own best video+audio at **full resolution**:
+/// no height cap, so a 4K VOD lands as a 4K master and exports stay
+/// zero-downscale end to end. The format string is a named constant so a
+/// cap cannot silently creep back in.
+pub const DOWNLOAD_FORMAT: &str = "bv*+ba/b";
+
 pub fn ingest_url(
     tools: &Tools,
     url: &str,
@@ -58,6 +65,7 @@ pub fn ingest_url(
             "yt-dlp is not installed. Install it (pipx install yt-dlp) or drop a local file instead."
         )
     })?;
+    crate::cancel::check()?;
     ensure_dir(destination)?;
     let title_file = destination.join("title.txt");
     let _ = std::fs::remove_file(&title_file);
@@ -69,7 +77,7 @@ pub fn ingest_url(
             "--newline",
             "--no-warnings",
             "-f",
-            "bv*[height<=1080]+ba/b[height<=1080]/b",
+            DOWNLOAD_FORMAT,
             "--merge-output-format",
             "mp4",
             "--print-to-file",
@@ -103,6 +111,13 @@ pub fn ingest_url(
 
     let percent = regex::Regex::new(r"(\d{1,3}(?:\.\d+)?)%").expect("static regex");
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if crate::cancel::is_cancelled() {
+            // yt-dlp keeps downloading until it is told otherwise; a killed
+            // download leaves a `.part` file the next run replaces.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::cancel::Cancelled.into());
+        }
         if let Some(capture) = percent.captures(&line) {
             if let Some(value) = capture
                 .get(1)
@@ -190,6 +205,7 @@ pub fn ingest_any(
     destination: &Path,
     progress: &mut dyn FnMut(f32, &str),
 ) -> Result<IngestResult> {
+    crate::cancel::check()?;
     if is_url(input) {
         ingest_url(tools, input, destination, progress)
     } else {
@@ -211,5 +227,13 @@ mod tests {
         assert!(!is_url("/home/me/vod.mp4"));
         assert!(!is_url("not a url"));
         assert!(!is_url("ftp://example.com/file"));
+    }
+
+    #[test]
+    fn the_download_master_is_full_resolution() {
+        // Zero downscale starts at ingest: no height cap may return.
+        assert!(!DOWNLOAD_FORMAT.contains("height<="), "{DOWNLOAD_FORMAT}");
+        assert!(!DOWNLOAD_FORMAT.contains("<="), "{DOWNLOAD_FORMAT}");
+        assert!(DOWNLOAD_FORMAT.starts_with("bv*"), "{DOWNLOAD_FORMAT}");
     }
 }

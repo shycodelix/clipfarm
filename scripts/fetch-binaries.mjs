@@ -45,7 +45,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 
-const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MANIFEST_PATH = path.join(ROOT, "scripts", "binaries.manifest.json");
 const LOCK_PATH = path.join(ROOT, "scripts", "binaries.lock.json");
 const CACHE_DIR = path.join(ROOT, ".cache", "binaries");

@@ -7,7 +7,8 @@ use crate::util::write_atomic;
 
 /// Persistent, user-editable configuration. Every path is optional: unset means
 /// "let the resolver look", which checks the copy bundled by the installer, then
-/// `<data>/bin`, then `PATH`. Nothing here ever needs a cloud account.
+/// `<data>/bin`, then `PATH`. Verified managed yt-dlp updates are the exception:
+/// they take precedence over the bundled copy. Nothing here needs a cloud account.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -28,6 +29,12 @@ pub struct AppConfig {
     /// default the screenshots and the product were designed in.
     #[serde(default)]
     pub dark: Option<bool>,
+    /// Follow the operating system while retaining the last explicit light/dark choice.
+    #[serde(default)]
+    pub follow_system_theme: bool,
+    /// The app's last export quality preset: high, balanced, or small.
+    #[serde(default = "default_export_preset")]
+    pub export_preset: String,
     /// Local-only assistant. Any non-loopback endpoint is rejected at call time.
     #[serde(default = "default_llm_endpoint")]
     pub llm_endpoint: String,
@@ -41,6 +48,18 @@ pub struct AppConfig {
     /// identity.
     #[serde(default)]
     pub observe_enabled: bool,
+    /// Disable egui's animated transitions and programmatic scroll animation.
+    #[serde(default)]
+    pub reduced_motion: bool,
+    /// The room opened last, so a relaunch lands where the work is. `--screen`
+    /// still wins for a scripted launch; an unknown value opens the farm.
+    #[serde(default)]
+    pub screen: Option<String>,
+    /// The palette commands run most recently, newest last, so the one someone
+    /// repeats is a keystroke away after a restart too. Unknown labels are
+    /// ignored by the palette, so a stale entry cannot break it.
+    #[serde(default)]
+    pub palette_recent: Vec<String>,
 }
 
 fn default_llm_endpoint() -> String {
@@ -49,6 +68,19 @@ fn default_llm_endpoint() -> String {
 
 fn default_llm_model() -> String {
     "llama3.2".to_string()
+}
+
+fn default_export_preset() -> String {
+    "balanced".to_string()
+}
+
+/// A hand-edited or older config may name a preset this build does not know;
+/// the quality selector falls back instead of exporting at a surprise setting.
+fn sanitize_export_preset(preset: String) -> String {
+    match preset.as_str() {
+        "high" | "balanced" | "small" => preset,
+        _ => default_export_preset(),
+    }
 }
 
 impl Default for AppConfig {
@@ -61,10 +93,15 @@ impl Default for AppConfig {
             whisper_model: None,
             ollama: None,
             dark: None,
+            follow_system_theme: false,
+            export_preset: default_export_preset(),
             llm_endpoint: default_llm_endpoint(),
             llm_model: default_llm_model(),
             llm_enabled: false,
             observe_enabled: false,
+            reduced_motion: false,
+            screen: None,
+            palette_recent: Vec::new(),
         }
     }
 }
@@ -73,7 +110,8 @@ impl Default for AppConfig {
 fn env_path(names: &[&str]) -> Option<PathBuf> {
     names
         .iter()
-        .find_map(|name| std::env::var_os(name))
+        .copied()
+        .find_map(std::env::var_os)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
@@ -123,6 +161,7 @@ impl AppConfig {
         if let Ok(value) = std::env::var("CLIPFARM_LLM_MODEL") {
             config.llm_model = value;
         }
+        config.export_preset = sanitize_export_preset(config.export_preset);
         config
     }
 
@@ -150,13 +189,14 @@ impl AppConfig {
         binaries::locate_with_extra("ffprobe", self.ffprobe.clone(), &extra)
     }
 
+    /// A verified managed update takes precedence over the installer-bundled copy.
     pub fn locate_ytdlp(&self) -> Lookup {
-        binaries::locate("yt-dlp", self.yt_dlp.clone())
+        binaries::locate_managed_first("yt-dlp", self.yt_dlp.clone())
     }
 
     /// whisper.cpp has shipped under several executable names; all of them count.
     pub fn locate_whisper(&self) -> Lookup {
-        let mut lookup = binaries::locate("whisper-cli", self.whisper_cli.clone());
+        let lookup = binaries::locate("whisper-cli", self.whisper_cli.clone());
         if lookup.found.is_some() {
             return lookup;
         }
@@ -282,6 +322,16 @@ mod tests {
     fn llm_disabled_by_default() {
         let config = AppConfig::default();
         assert!(!config.llm_allowed());
+        assert!(!config.follow_system_theme);
+        assert_eq!(config.export_preset, "balanced");
+    }
+
+    #[test]
+    fn unknown_export_presets_fall_back_to_balanced() {
+        assert_eq!(sanitize_export_preset("high".into()), "high");
+        assert_eq!(sanitize_export_preset("small".into()), "small");
+        assert_eq!(sanitize_export_preset("ultra".into()), "balanced");
+        assert_eq!(sanitize_export_preset(String::new()), "balanced");
     }
 
     #[test]

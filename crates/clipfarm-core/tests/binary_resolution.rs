@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use clipfarm_core::binaries::{locate_in, plain_names, BinarySource};
+use clipfarm_core::binaries::{locate_in, locate_managed_first_in, plain_names, BinarySource};
 use tempfile::TempDir;
 
 fn stage(path: &Path) {
@@ -65,7 +65,14 @@ fn a_bundled_copy_is_found_without_guessing_the_triple() {
     let bundled = root.path().join("Contents/MacOS");
     stage(&bundled.join("ffprobe-aarch64-apple-darwin"));
 
-    let lookup = locate_in("ffprobe", None, &[bundled.clone()], &[], &[], None);
+    let lookup = locate_in(
+        "ffprobe",
+        None,
+        std::slice::from_ref(&bundled),
+        &[],
+        &[],
+        None,
+    );
     let hit = lookup.found.expect("the sidecar should be found");
     assert_eq!(hit.source, BinarySource::Bundled);
     assert!(hit.path.starts_with(&bundled));
@@ -82,7 +89,7 @@ fn the_managed_bin_folder_is_the_third_choice() {
         None,
         &[root.path().join("app")],
         &[],
-        &[managed.clone()],
+        std::slice::from_ref(&managed),
         None,
     );
     let hit = lookup.found.expect("the managed copy should be found");
@@ -100,7 +107,7 @@ fn path_is_only_the_last_resort() {
     let from_path = locate_in(
         "ffmpeg",
         None,
-        &[bundled.clone()],
+        std::slice::from_ref(&bundled),
         &[],
         &[],
         Some(path_var(&bin)),
@@ -138,7 +145,14 @@ fn a_miss_names_the_directories_and_the_fix() {
     let root = TempDir::new().expect("tempdir");
     let bundled = root.path().join("app");
 
-    let lookup = locate_in("ffmpeg", None, &[bundled.clone()], &[], &[], None);
+    let lookup = locate_in(
+        "ffmpeg",
+        None,
+        std::slice::from_ref(&bundled),
+        &[],
+        &[],
+        None,
+    );
     assert!(lookup.found.is_none());
     assert!(!lookup.tried.is_empty());
 
@@ -170,4 +184,34 @@ fn a_local_build_beats_the_bundled_copy_when_it_is_the_override() {
         None,
     );
     assert_eq!(lookup.found.expect("local build").path, local);
+}
+
+#[test]
+fn a_verified_managed_ytdlp_update_precedes_the_bundle_then_falls_back_to_it() {
+    let root = TempDir::new().expect("tempdir");
+    let bundled = root.path().join("app");
+    let managed = root.path().join("data-bin");
+    let managed_ytdlp = managed.join(plain("yt-dlp"));
+    let bundled_ytdlp = bundled.join("yt-dlp-x86_64-pc-windows-msvc.exe");
+    stage(&bundled_ytdlp);
+    stage(&managed_ytdlp);
+
+    let updated = locate_managed_first_in(
+        "yt-dlp",
+        None,
+        std::slice::from_ref(&bundled),
+        std::slice::from_ref(&managed),
+        None,
+    );
+    let hit = updated.found.expect("managed update should be selected");
+    assert_eq!(hit.path, managed_ytdlp);
+    assert_eq!(hit.source, BinarySource::Managed);
+
+    std::fs::remove_file(managed.join(plain("yt-dlp"))).expect("remove managed update");
+    let fallback = locate_managed_first_in("yt-dlp", None, &[bundled], &[managed], None);
+    let hit = fallback
+        .found
+        .expect("bundled copy should remain a fallback");
+    assert_eq!(hit.path, bundled_ytdlp);
+    assert_eq!(hit.source, BinarySource::Bundled);
 }

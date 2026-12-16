@@ -123,7 +123,7 @@ pub struct ToolStatus {
 
 /// What the bundled FFmpeg was probed for. Surfaced before a render starts so a
 /// caption-less or software-only build is visible, not a mid-export surprise.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Capabilities {
     /// First line of `ffmpeg -version`, when FFmpeg was found.
     pub ffmpeg_version: Option<String>,
@@ -131,16 +131,6 @@ pub struct Capabilities {
     pub libass: bool,
     /// Best hardware H.264 encoder this machine can actually open.
     pub hardware_encoder: Option<String>,
-}
-
-impl Default for Capabilities {
-    fn default() -> Self {
-        Self {
-            ffmpeg_version: None,
-            libass: false,
-            hardware_encoder: None,
-        }
-    }
 }
 
 /// The machine the report came from, so a bug report or a CI log says where a
@@ -153,12 +143,41 @@ pub struct Environment {
     pub config_path: String,
 }
 
+impl Environment {
+    /// The machine this process is on, without needing a config.
+    pub fn here() -> Environment {
+        Environment {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+            data_dir: crate::project::data_dir().display().to_string(),
+            config_path: AppConfig::path().display().to_string(),
+        }
+    }
+}
+
+/// A report that says the check is running. The startup check runs on a worker
+/// thread, so the window opens at once; the UI shows this until the real report
+/// arrives.
+pub fn pending() -> Preflight {
+    Preflight {
+        ready: false,
+        checking: true,
+        tools: Vec::new(),
+        capabilities: Capabilities::default(),
+        problems: vec!["checking the bundled tools…".to_string()],
+        searched: Vec::new(),
+        environment: Environment::here(),
+    }
+}
+
 /// The startup dependency check. It never fails: it always returns a report the
 /// UI and `clipfarm doctor --json` can render, including the exact paths that
 /// were tried when something is missing.
 #[derive(Debug, Clone, Serialize)]
 pub struct Preflight {
     pub ready: bool,
+    /// True while the app checks runtime dependencies on a worker thread.
+    pub checking: bool,
     pub tools: Vec<ToolStatus>,
     pub capabilities: Capabilities,
     /// Actionable sentences for anything *required* that is missing.
@@ -184,6 +203,7 @@ pub fn check_runtime_dependencies(config: &AppConfig) -> Preflight {
     }
     Preflight {
         ready: problems.is_empty(),
+        checking: false,
         tools: status_rows(
             &inventory,
             &config.llm_endpoint,
@@ -227,7 +247,11 @@ impl Tools {
                 .clone()
                 .map(|hit| (hit.path, hit.source.into())),
             whisper_cli: inventory.whisper.found.as_ref().map(|hit| hit.path.clone()),
-            whisper_source: inventory.whisper.found.as_ref().map(|hit| hit.source.into()),
+            whisper_source: inventory
+                .whisper
+                .found
+                .as_ref()
+                .map(|hit| hit.source.into()),
             whisper_model: inventory.whisper_model.clone(),
             ollama: inventory
                 .ollama
@@ -305,6 +329,59 @@ impl Tools {
     }
 }
 
+/// Probe every tool's version command at once. Each of the five probes spawns a
+/// process that can take seconds, and the startup report waits for all of them;
+/// run in parallel they finish in the time of the slowest. The result is a
+/// version per slot, in the fixed row order (FFmpeg, ffprobe, yt-dlp, whisper,
+/// Ollama), so the report's ordering never depends on which probe finished
+/// first. A slot with no tool resolved stays `None` and spawns nothing.
+fn version_probes(inventory: &Inventory) -> Vec<Option<String>> {
+    const VERSION_ARGS: &[&str] = &["-version"];
+    const YTDLP_VERSION_ARGS: &[&str] = &["--version"];
+    const WHISPER_PROBE_ARGS: &[&str] = &["--help"];
+    type Probe = Option<(PathBuf, &'static [&'static str])>;
+    let probes: [Probe; 5] = [
+        inventory
+            .ffmpeg
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), VERSION_ARGS)),
+        inventory
+            .ffprobe
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), VERSION_ARGS)),
+        inventory
+            .yt_dlp
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), YTDLP_VERSION_ARGS)),
+        inventory
+            .whisper
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), WHISPER_PROBE_ARGS)),
+        inventory
+            .ollama
+            .found
+            .as_ref()
+            .map(|hit| (hit.path.clone(), YTDLP_VERSION_ARGS)),
+    ];
+    let handles: Vec<_> = probes
+        .into_iter()
+        .map(|probe| {
+            std::thread::spawn(move || match probe {
+                Some((path, args)) => version_of(&path, args),
+                None => None,
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap_or(None))
+        .collect()
+}
+
 /// The one place tool rows are built, so the healthy and the broken paths can
 /// never drift apart.
 fn status_rows(
@@ -328,11 +405,15 @@ fn status_rows(
         inventory.ffprobe.diagnostic("ffprobe")
     );
 
+    // The five version probes ran in parallel; the rows below stay in the same
+    // order as before and read the finished results by slot.
+    let versions = version_probes(inventory);
+
     vec![
         ToolStatus {
             name: "FFmpeg",
             path: ffmpeg.map(|hit| hit.path.display().to_string()),
-            version: ffmpeg.and_then(|hit| version_of(&hit.path, &["-version"])),
+            version: versions.first().cloned().flatten(),
             required: true,
             hint: ffmpeg_hint,
             source: ffmpeg.map(|hit| hit.source.label()),
@@ -340,7 +421,7 @@ fn status_rows(
         ToolStatus {
             name: "ffprobe",
             path: ffprobe.map(|hit| hit.path.display().to_string()),
-            version: ffprobe.and_then(|hit| version_of(&hit.path, &["-version"])),
+            version: versions.get(1).cloned().flatten(),
             required: true,
             hint: ffprobe_hint,
             source: ffprobe.map(|hit| hit.source.label()),
@@ -348,7 +429,7 @@ fn status_rows(
         ToolStatus {
             name: "yt-dlp",
             path: yt_dlp.map(|hit| hit.path.display().to_string()),
-            version: yt_dlp.and_then(|hit| version_of(&hit.path, &["--version"])),
+            version: versions.get(2).cloned().flatten(),
             required: false,
             hint: format!(
                 "For URL ingest. Bundled by the installer; {}",
@@ -359,8 +440,11 @@ fn status_rows(
         ToolStatus {
             name: "whisper.cpp",
             path: whisper.map(|hit| hit.path.display().to_string()),
-            version: whisper
-                .and_then(|hit| version_of(&hit.path, &["--help"]).map(|_| "found".to_string())),
+            version: versions
+                .get(3)
+                .cloned()
+                .flatten()
+                .map(|_| "found".to_string()),
             required: false,
             hint: format!(
                 "Optional: word-level captions. Set CLIPFARM_WHISPER, or drop a build in {}. \
@@ -387,7 +471,7 @@ fn status_rows(
         ToolStatus {
             name: "Ollama",
             path: ollama.map(|hit| hit.path.display().to_string()),
-            version: ollama.and_then(|hit| version_of(&hit.path, &["--version"])),
+            version: versions.get(4).cloned().flatten(),
             required: false,
             hint: "Optional: local model server. Install from https://ollama.com/download, \
                    or set CLIPFARM_OLLAMA. clipfarm only talks to loopback."

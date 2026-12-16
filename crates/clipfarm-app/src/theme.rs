@@ -27,7 +27,7 @@ pub const DARK: Palette = Palette {
     card_alt: Color32::from_rgb(34, 37, 45),
     ink: Color32::from_rgb(242, 239, 233),
     muted: Color32::from_rgb(154, 160, 172),
-    faint: Color32::from_rgb(96, 101, 112),
+    faint: Color32::from_rgb(138, 144, 155),
     line: Color32::from_rgb(44, 48, 57),
     accent: Color32::from_rgb(255, 107, 74),
     accent_ink: Color32::from_rgb(26, 12, 8),
@@ -43,21 +43,41 @@ pub const LIGHT: Palette = Palette {
     card_alt: Color32::from_rgb(236, 231, 220),
     ink: Color32::from_rgb(26, 24, 22),
     muted: Color32::from_rgb(101, 96, 89),
-    faint: Color32::from_rgb(148, 141, 132),
+    faint: Color32::from_rgb(107, 102, 94),
     line: Color32::from_rgb(216, 209, 197),
-    accent: Color32::from_rgb(224, 76, 48),
+    accent: Color32::from_rgb(183, 54, 33),
     accent_ink: Color32::from_rgb(255, 250, 244),
-    mint: Color32::from_rgb(28, 122, 80),
-    amber: Color32::from_rgb(150, 96, 18),
+    mint: Color32::from_rgb(23, 110, 71),
+    amber: Color32::from_rgb(138, 84, 11),
 };
 
-pub fn palette(dark: bool) -> Palette {
-    if dark { DARK } else { LIGHT }
+pub const MOTION_UI_SECONDS: f32 = 0.10;
+pub const MOTION_REDUCED_SECONDS: f32 = 0.0;
+
+/// How long egui's transitions last. Reduced motion means zero: no fades and no
+/// programmatic scroll glide, so the interface only ever snaps.
+pub fn animation_time(reduced_motion: bool) -> f32 {
+    if reduced_motion {
+        MOTION_REDUCED_SECONDS
+    } else {
+        MOTION_UI_SECONDS
+    }
 }
 
-/// Apply typography and widget styling. Called every frame; cheap and keeps
-/// both themes consistent even after egui style changes elsewhere.
-pub fn apply(ctx: &Context, p: &Palette) {
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
+/// Apply typography and widget styling. The app calls this when the palette,
+/// reduced motion or zoom changes, not on every frame; it keeps both themes
+/// consistent and is cheap enough that a change is never noticed as a stall.
+/// When `reduced_motion` is on, animated transitions and scroll glides are
+/// disabled.
+pub fn apply(ctx: &Context, p: &Palette, reduced_motion: bool) {
     let mut visuals = if p.dark {
         egui::Visuals::dark()
     } else {
@@ -85,21 +105,42 @@ pub fn apply(ctx: &Context, p: &Palette) {
     };
     visuals.hyperlink_color = p.accent;
     visuals.window_stroke = egui::Stroke::new(1.0_f32, p.line);
+    // egui paints keyboard focus with the hovered visuals, so an accent stroke
+    // makes the focus ring visible on both surfaces.
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, p.accent);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     use egui::{FontFamily, FontId, TextStyle};
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(26.0, FontFamily::Proportional)),
+        (
+            TextStyle::Heading,
+            FontId::new(26.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+        (
+            TextStyle::Button,
+            FontId::new(13.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(11.5, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Monospace,
+            FontId::new(12.5, FontFamily::Monospace),
+        ),
     ]
     .into();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.slider_width = 170.0;
+    style.animation_time = animation_time(reduced_motion);
+    style.scroll_animation = if reduced_motion {
+        egui::style::ScrollAnimation::none()
+    } else {
+        egui::style::ScrollAnimation::duration(MOTION_UI_SECONDS)
+    };
     ctx.set_style(style);
 }
 
@@ -161,7 +202,7 @@ pub fn chip(ui: &mut Ui, fill: Color32, text_color: Color32, text: &str) -> Resp
 
 /// Lighten an sRGB color toward white by `t` (0 = unchanged, 1 = white).
 fn lighten(c: Color32, t: f32) -> Color32 {
-    let t = t.max(0.0).min(1.0);
+    let t = t.clamp(0.0, 1.0);
     Color32::from_rgb(
         (c.r() as f32 + (255.0 - c.r() as f32) * t) as u8,
         (c.g() as f32 + (255.0 - c.g() as f32) * t) as u8,
@@ -257,7 +298,7 @@ pub fn brand(ui: &mut Ui, p: &Palette, logomark_size: f32) -> f32 {
         egui::vec2(logomark_size, logomark_size),
         egui::Sense::hover(),
     );
-    mark(&ui.painter(), mark_rect, p);
+    mark(ui.painter(), mark_rect, p);
 
     let word = "clipfarm";
     let eyebrow = "local clip studio";
@@ -298,4 +339,116 @@ pub fn progress_bar(ui: &mut Ui, p: &Palette, fraction: f32, width: f32) {
         egui::vec2(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),
     );
     ui.painter().rect_filled(filled, 4.0, p.accent);
+}
+
+/// egui's spinner is an animation; a reduced-motion room gets a quiet word.
+pub fn spinner(ui: &mut Ui, p: &Palette, reduced_motion: bool) {
+    if reduced_motion {
+        ui.label(RichText::new("working…").size(11.0).color(p.muted));
+    } else {
+        ui.spinner();
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::{Color32, DARK, LIGHT};
+    use egui::Context;
+
+    fn luminance(color: Color32) -> f64 {
+        fn linear(channel: u8) -> f64 {
+            let channel = f64::from(channel) / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        }
+
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    fn contrast(foreground: Color32, background: Color32) -> f64 {
+        let (lighter, darker) = {
+            let foreground = luminance(foreground);
+            let background = luminance(background);
+            if foreground > background {
+                (foreground, background)
+            } else {
+                (background, foreground)
+            }
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn palette_text_colors_meet_wcag_aa_on_surfaces() {
+        for palette in [DARK, LIGHT] {
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                for foreground in [
+                    palette.ink,
+                    palette.muted,
+                    palette.faint,
+                    palette.accent,
+                    palette.mint,
+                    palette.amber,
+                ] {
+                    let ratio = contrast(foreground, background);
+                    assert!(
+                        ratio >= 4.5,
+                        "contrast {ratio:.2}:1 for {foreground:?} on {background:?}"
+                    );
+                }
+            }
+            let ratio = contrast(palette.accent_ink, palette.accent);
+            assert!(ratio >= 4.5, "accent label contrast {ratio:.2}:1");
+        }
+    }
+
+    /// Amber is the warning color; a warning nobody can read is worse than none.
+    #[test]
+    fn amber_is_legible_on_every_surface_in_both_palettes() {
+        for palette in [DARK, LIGHT] {
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                let ratio = contrast(palette.amber, background);
+                assert!(ratio >= 4.5, "amber on {background:?} is {ratio:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn reduced_motion_removes_the_animation_time() {
+        assert_eq!(super::animation_time(false), super::MOTION_UI_SECONDS);
+        assert_eq!(super::animation_time(true), super::MOTION_REDUCED_SECONDS);
+    }
+
+    /// Disabled text has no palette constant: egui derives it in
+    /// `Visuals::weak_text_color` as `gray_out(text_color)`, averaging the text
+    /// colour towards `widgets.noninteractive.weak_bg_fill`. Asking egui for the
+    /// value means the measurement follows the library instead of a copy of its
+    /// arithmetic, so a palette edit or an egui upgrade that dims disabled text
+    /// into unreadability fails here.
+    ///
+    /// The floor differs per theme on purpose. Disabled controls are exempt from
+    /// WCAG AA contrast, and egui's light default fade target is near-white
+    /// (`gray(248)`), which drags dark ink to a mid grey: the light palette lands
+    /// at 3.0 on `panel`, where disabled buttons actually sit. That is legible as
+    /// "not available right now" and is the accepted state; the test fails only
+    /// if it gets worse than 2.8, so a future change cannot silently flatten the
+    /// difference between enabled and disabled text.
+    #[test]
+    fn disabled_text_keeps_a_readable_grey_in_both_palettes() {
+        for (name, palette, floor) in [("dark", DARK, 4.0), ("light", LIGHT, 2.8)] {
+            let ctx = Context::default();
+            super::apply(&ctx, &palette, false);
+            let disabled = ctx.style().visuals.weak_text_color();
+            for background in [palette.bg, palette.panel, palette.card, palette.card_alt] {
+                let ratio = contrast(disabled, background);
+                assert!(
+                    ratio >= floor,
+                    "{name}: disabled text {disabled:?} on {background:?} is {ratio:.2}:1, below {floor}"
+                );
+            }
+        }
+    }
 }
