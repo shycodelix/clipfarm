@@ -23,13 +23,17 @@ pub fn update_yt_dlp(progress: &mut dyn FnMut(f32, &str)) -> Result<PathBuf> {
     crate::cancel::check()?;
     let asset = asset_for_platform()?;
     progress(0.0, "asking GitHub for the latest yt-dlp");
-    let release: serde_json::Value = ureq::get(RELEASE_URL)
-        .timeout(Duration::from_secs(60))
-        .set("User-Agent", "clipfarm-update")
-        .set("Accept", "application/vnd.github+json")
+    let mut response = ureq::get(RELEASE_URL)
+        .header("User-Agent", "clipfarm-update")
+        .header("Accept", "application/vnd.github+json")
+        .config()
+        .timeout_global(Some(Duration::from_secs(60)))
+        .build()
         .call()
-        .map_err(|error| anyhow!("Could not reach GitHub for the latest yt-dlp: {error}"))?
-        .into_json()
+        .map_err(|error| anyhow!("Could not reach GitHub for the latest yt-dlp: {error}"))?;
+    let release: serde_json::Value = response
+        .body_mut()
+        .read_json()
         .context("GitHub returned something that was not JSON")?;
 
     let tag = release
@@ -185,26 +189,34 @@ fn asset_for_platform() -> Result<&'static str> {
 }
 
 fn download_text(url: &str) -> Result<String> {
-    ureq::get(url)
-        .timeout(Duration::from_secs(60))
-        .set("User-Agent", "clipfarm-update")
+    let mut response = ureq::get(url)
+        .header("User-Agent", "clipfarm-update")
+        .config()
+        .timeout_global(Some(Duration::from_secs(60)))
+        .build()
         .call()
-        .map_err(|error| anyhow!("Could not read {url}: {error}"))?
-        .into_string()
+        .map_err(|error| anyhow!("Could not read {url}: {error}"))?;
+    response
+        .body_mut()
+        .read_to_string()
         .context("The checksum file was not text")
 }
 
 fn download_bytes(url: &str, progress: &mut dyn FnMut(f32, &str)) -> Result<Vec<u8>> {
     crate::cancel::check()?;
-    let response = ureq::get(url)
-        .timeout(Duration::from_secs(900))
-        .set("User-Agent", "clipfarm-update")
+    let mut response = ureq::get(url)
+        .header("User-Agent", "clipfarm-update")
+        .config()
+        .timeout_global(Some(Duration::from_secs(900)))
+        .build()
         .call()
         .map_err(|error| anyhow!("Could not download {url}: {error}"))?;
     let total: Option<u64> = response
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok());
-    let mut reader = response.into_reader();
+    let mut reader = response.body_mut().as_reader();
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {

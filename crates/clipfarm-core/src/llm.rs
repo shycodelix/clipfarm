@@ -27,18 +27,21 @@ pub fn complete_json(
         "format": "json",
         "options": { "temperature": 0.4 }
     });
-    let response = ureq::post(&url)
-        .timeout(timeout)
-        .set("Content-Type", "application/json")
+    let mut response = ureq::post(&url)
+        .header("Content-Type", "application/json")
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
         .send_json(body)
         .map_err(|error| match error {
-            ureq::Error::Status(code, _) => {
+            ureq::Error::StatusCode(code) => {
                 anyhow!("Local model returned HTTP {code}. Is `ollama serve` running?")
             }
             other => anyhow!("Could not reach local model at {url}: {other}"),
         })?;
     let payload: Value = response
-        .into_json()
+        .body_mut()
+        .read_json()
         .context("Local model returned something that was not JSON")?;
     let text = payload
         .get("response")
